@@ -268,7 +268,7 @@ Full license texts and any package-specific notices are available from the linke
 
 ### ZIP dataset
 
-The embedded ZIP dataset is licensed separately under Creative Commons Attribution 4.0 International (CC BY 4.0). Attribution: ZIP data from Ready APIs curated-us-zips, sourced from U.S. Census Bureau, USPS, and SimpleMaps. The dataset is pinned and its exclusions are documented in `data/licenses/zipcodes-data.md`.
+The embedded ZIP dataset is licensed separately under Creative Commons Attribution 4.0 International (CC BY 4.0). Attribution: ZIP data from Ready APIs curated-us-zips, sourced from U.S. Census Bureau, USPS, and SimpleMaps. The dataset is pinned and its exclusions are documented in `docs/dataset-attribution.md`.
 
 
 ## GeoIP data attribution

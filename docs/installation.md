@@ -27,6 +27,10 @@ The server initializes its SQLite database from the embedded dataset. It creates
 
 On a supported host, install a system service with `sudo zipcodes --service --install`; then manage it through the host service manager or use `--service start`, `--service stop`, `--service restart`, and `--service reload`. A non-root install on Linux with systemd creates a unit under `~/.config/systemd/user/`; on macOS it creates a LaunchAgent under `~/Library/LaunchAgents/`. These user services run as the calling account and cannot bind ports below 1024. User-service startup follows the user's login session; systemd lingering controls whether it survives logout. Use `--service --disable` to stop and disable the selected service, or `--service --uninstall` to remove it. Set the listener address and port explicitly for deployment. Run `zipcodes --service --help` for platform-specific details.
 
+On Windows, run `zipcodes.exe --service --install` from an elevated terminal. The installer registers and starts the service under its Virtual Service Account. The service reports startup and running state to the Service Control Manager; Stop or Shut down requests cancel the server context and allow its graceful shutdown path to finish. Use `zipcodes.exe --service stop` or the Windows Services console to stop it.
+
+For a Linux systemd host, `sudo scripts/install.sh` is an optional wrapper for a locally built server binary. It reads `binaries/zipcodes` by default or the path in `ZIPCODES_BINARY`, installs it at `/usr/local/bin/zipcodes`, and delegates service setup to the server's `--service --install` command.
+
 ## CLI
 
 The companion `zipcodes-cli` binary requires `--server URL`, `ZIPCODES_SERVER_PRIMARY`, or `server.primary` in its per-user `cli.yml`. No hosted service URL is defined by this repository; see the [CLI reference](cli.md).

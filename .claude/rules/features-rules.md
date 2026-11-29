@@ -12,7 +12,7 @@
 ## CRITICAL - ALWAYS DO
 - Keep notifications graceful without SMTP; use logs for operator events.
 - Run the persistent built-in scheduler with bounded retry, catch-up, safe recovery, and task isolation.
-- Make metrics endpoints bearer-token protected and keep GeoIP failure non-fatal.
+- Require per-service bearer tokens for metrics by default; allow unauthenticated scraping only with the explicit, firewalled internal-network exception, and keep GeoIP failure non-fatal.
 - Verify backup checksum, decryption, extraction, manifest, and database integrity.
 - Keep update channels, staging, rollback, and operator confirmations per spec.
 
@@ -21,5 +21,6 @@
 |---|---|---|
 | Where is backup retention configured? | `server.backup.retention`, not scheduler task settings. | PART 21 |
 | Is GeoIP required for ZIP lookup? | No; lookup works when GeoIP is unavailable. | PART 19 |
+| Can metrics skip bearer-token authentication? | Only when `server.metrics.auth.allow_unauthenticated` is explicitly enabled behind an internal firewall. | PART 20 |
 
 For complete details, see AI.md PART 17, 18, 19, 20, 21, 22.

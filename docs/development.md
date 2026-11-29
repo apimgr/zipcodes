@@ -14,7 +14,7 @@ Use Docker and Make. Go builds and checks run in `casjaysdev/go:latest`; the rep
 
 ## Tests and static analysis
 
-`make test` runs `go vet`, `staticcheck`, `govulncheck`, ShellCheck, `shfmt`, Go tests with coverage, and the configured coverage threshold in the Go container, then runs the basic Docker binary checks. Run the optional browser suite directly with `./tests/e2e.sh`. Run service lifecycle tests directly with `./tests/incus.sh [systemd|openrc|all]`; `INCUS_MODE=systemd` or `INCUS_MODE=openrc` selects one service manager, and `SKIP_BUILD=1` reuses existing binaries in `BINDIR`. `./tests/run_tests.sh` runs only the basic Docker checks. The GitHub CI workflow also runs the configured build, vulnerability, and secret-scanning jobs.
+`make test` runs `go vet`, `staticcheck`, `govulncheck`, ShellCheck, `shfmt`, Go tests with coverage, and the configured coverage threshold in the Go container, then runs the basic Docker binary checks. Run the optional browser suite directly with `./tests/e2e.sh`; it also runs the pinned axe-core layout and contrast matrix across registered pages, error pages, themes, directions, and the exact responsive viewport matrix. In debug mode, the operator-token-protected `/debug/components` page renders the shared component catalog in dark, light, and automatic themes, both text directions, and all size/state combinations in six translated locales. Its synthetic 25-row table and fixed long onion address, token, and name strings are stress fixtures for responsive wrapping, not credentials or live records. Run service lifecycle tests directly with `./tests/incus.sh [systemd|openrc|all]`; `INCUS_MODE=systemd` or `INCUS_MODE=openrc` selects one service manager, and `SKIP_BUILD=1` reuses existing binaries in `BINDIR`. `./tests/run_tests.sh` runs only the basic Docker checks. The GitHub CI workflow also runs the configured build, vulnerability, and secret-scanning jobs.
 
 ## Documentation
 
@@ -28,7 +28,7 @@ Install the Python packages from `docs/requirements.txt` in an isolated Python e
 
 ## Dataset
 
-The dataset updater is `scripts/update_zipcodes_data.py`. It reads the pinned Ready APIs curated-us-zips source revision and writes `src/data/zipcodes.json`. The data is licensed CC BY 4.0; source details, attribution, and exclusions are in `data/licenses/zipcodes-data.md`.
+The dataset updater is `scripts/update_zipcodes_data.py`. It reads the pinned Ready APIs curated-us-zips source revision and writes `src/data/zipcodes.json`. The data is licensed CC BY 4.0; source details, attribution, and exclusions are in [the dataset attribution guide](dataset-attribution.md).
 
 Do not add guessed ZIP records or infer area codes from coordinates, states, or counties. Update source attribution whenever the pinned dataset changes.
 

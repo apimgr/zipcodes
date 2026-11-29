@@ -63,7 +63,7 @@ There are no end-user accounts or human roles in the product. Anonymous visitors
 - Keep public discovery and documentation free of private configuration and credentials.
 - Do not imply that an instance provides a transport, contact channel, or public overlay address unless that capability is configured and available.
 
-ZIP records contain no personal information. The product may process a request's network address for service operation and optional approximate GeoIP lookup. Security reporting may contain sensitive researcher contact details and vulnerability information; those reports must remain confidential to maintainers.
+ZIP records contain no personal information. The product may process a request's network address for service operation, abuse prevention, and optional approximate GeoIP lookup. When automatic blocking is enabled, the address of a detected abusive client is stored in the server database until its temporary block expires; allowlisted addresses are excluded. Security reporting may contain sensitive researcher contact details and vulnerability information; those reports must remain confidential to maintainers.
 
 ### Trust boundaries & external services
 
@@ -81,27 +81,17 @@ No product-specific exception to AI.md. Public ZIP and GeoIP lookups are read-on
 
 - `GET /search`: no authentication; render ZIP search results as HTML from optional `q`, `zip`, `radius`, `lat`, and `lng` query values; return the search page and any matching ZIP records.
 - `GET /api/{api_version}/zipcodes/{code}`: no authentication; look up one five-digit ZIP; return the matching record in the standard API envelope or a validation/not-found error.
-- `GET /api/{api_version}/zipcodes/{code}.txt`: no authentication; return the matching ZIP record as plain text.
 - `GET /api/{api_version}/zipcodes/search?q={query}`: no authentication; search ZIP, city, state, or city/state and return matching records.
 - `GET /api/{api_version}/zipcodes/autocomplete?q={query}`: no authentication; return bounded matching suggestions.
 - `GET /api/{api_version}/zipcodes/city/{city}`: no authentication; list ZIP records for a city.
 - `GET /api/{api_version}/zipcodes/state/{state}`: no authentication; list ZIP records for a state abbreviation.
 - `GET /api/{api_version}/zipcodes/nearby?zip={zip}&radius={miles}` or `?lat={lat}&lng={lng}&radius={miles}`: no authentication; return ZIP records within the allowed radius of a ZIP or coordinate origin.
-- `GET /api/{api_version}/zipcodes/stats` and `GET /api/{api_version}/zipcodes/stats.txt`: no authentication; return dataset counts as JSON or plain text.
-- `GET /api/{api_version}/zipcodes/random` and `GET /api/{api_version}/zipcodes/random.txt`: no authentication; return one random record as JSON or plain text.
+- `GET /api/{api_version}/zipcodes/stats`: no authentication; return dataset counts as JSON or plain text through its representation suffix.
+- `GET /api/{api_version}/zipcodes/random`: no authentication; return one random record as JSON or plain text through its representation suffix.
 - `GET /api/{api_version}/zipcodes.json`: no authentication; download the complete embedded ZIP dataset as JSON.
-- `GET /api/{api_version}/cli/binaries/{filename}`: public by default; stream a verified, operator-provisioned CLI release binary; require Bearer authentication when `server.cli.binary_download.require_auth` is enabled.
+- `GET /api/{api_version}/cli/binaries/{filename}`: public by default; stream a verified, operator-provisioned CLI release binary; require Bearer authentication when the operator enables download protection.
 - `GET /api/{api_version}/me`: no authentication; return the request's caller IP and available approximate GeoIP fields.
-- `GET /api/{api_version}/geoip?ip={address}` and `GET /api/{api_version}/geoip.txt?ip={address}`: no authentication; look up an IP and return available location data as JSON or plain text; private/reserved IPs are not geolocated.
+- `GET /api/{api_version}/geoip?ip={address}`: no authentication; look up an IP and return available location data as JSON or plain text through its representation suffix; private/reserved IPs are not geolocated.
 - `POST /api/{api_version}/geoip/batch`: no authentication; accept a JSON list of up to 100 IP addresses and return a corresponding bounded list of location results.
-- `GET /api/{api_version}/server/healthz.txt`: no authentication; return the health check in plain text.
-- `GET /api/{api_version}/server/preferences/tokens`: primary-token Bearer authentication; return masked primary and linked token metadata.
-- `POST /api/{api_version}/server/preferences/tokens/primary`: no authentication; issue a new owner and primary token.
-- `POST /api/{api_version}/server/preferences/tokens/primary/reveal` and `POST /api/{api_version}/server/preferences/tokens/primary/rotate`: primary-token Bearer authentication; reveal or rotate the primary token.
-- `DELETE /api/{api_version}/server/preferences/tokens/primary`: primary-token Bearer authentication; revoke the owner and its resources.
-- `POST /api/{api_version}/server/preferences/tokens`: primary-token Bearer authentication; create a linked token with read or read-write scope (read-write by default).
-- `POST /api/{api_version}/server/preferences/tokens/{id}/reveal` and `POST /api/{api_version}/server/preferences/tokens/{id}/rotate`: primary-token Bearer authentication; reveal or rotate a linked token.
-- `PATCH /api/{api_version}/server/preferences/tokens/{id}`: primary-token Bearer authentication; rename a linked token or change its expiry.
-- `DELETE /api/{api_version}/server/preferences/tokens/{id}`: primary-token Bearer authentication; revoke a linked token.
-- `GET /server/docs/graphql`: no authentication; render the GraphQL documentation and query form.
-- `POST /server/docs/graphql`: CSRF-protected no-JavaScript query form; execute a read-only GraphQL query and render the JSON result in the page.
+- `POST /server/docs/graphql`: no authentication; accept the no-JavaScript GraphQL query form with CSRF protection and render the read-only query result.
+- `GET /debug/components`: operator Bearer token; available only when debug endpoints are enabled; render the shared UI component state and size gallery for review.
