@@ -78,13 +78,15 @@ On supported systems, install the service with `sudo zipcodes --service --instal
 
 ### Docker
 
-The production Compose file is `docker/docker-compose.yml`. It uses the published image and Docker-managed named volumes for configuration, database data, and logs.
+The production Compose file is `docker/docker-compose.yml`. It uses the published image and local `volumes/config` and `volumes/data` bind mounts. Keep the runtime directories outside the checkout by copying the Compose file into a deployment directory first.
 
 ```sh
-docker compose -f docker/docker-compose.yml up -d
+mkdir -p "$HOME/.local/share/zipcodes-compose/volumes/config" "$HOME/.local/share/zipcodes-compose/volumes/data"
+cp docker/docker-compose.yml "$HOME/.local/share/zipcodes-compose/docker-compose.yml"
+docker compose -f "$HOME/.local/share/zipcodes-compose/docker-compose.yml" up -d
 ```
 
-The default host port is `172.17.0.1:64580`. `docker compose down` keeps the named volumes; removing a volume deletes its stored data. See the [installation guide](docs/installation.md) before changing exposure or storage settings.
+The default host port is `172.17.0.1:64580`. `docker compose down` leaves the local bind-mounted data in place. See the [installation guide](docs/installation.md) before changing exposure or storage settings.
 
 ### Server setup
 

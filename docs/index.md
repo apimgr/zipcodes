@@ -4,10 +4,12 @@ Zipcodes is a public, read-only service for U.S. ZIP lookup, city/state search, 
 
 ## Quick start
 
-With Docker Compose:
+With Docker Compose (copy the file to a deployment directory so the local bind-mounted runtime data stays outside the checkout):
 
 ```sh
-docker compose -f docker/docker-compose.yml up -d
+mkdir -p "$HOME/.local/share/zipcodes-compose/volumes/config" "$HOME/.local/share/zipcodes-compose/volumes/data"
+cp docker/docker-compose.yml "$HOME/.local/share/zipcodes-compose/docker-compose.yml"
+docker compose -f "$HOME/.local/share/zipcodes-compose/docker-compose.yml" up -d
 ```
 
 Open `http://172.17.0.1:64580/` on the Docker host. The search page works without JavaScript. See the [installation guide](installation.md) for binary installation, persistent storage, and service setup.
