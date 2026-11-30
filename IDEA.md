@@ -80,6 +80,7 @@ No product-specific exception to AI.md. Public ZIP and GeoIP lookups are read-on
 ### API routes
 
 - `GET /search`: no authentication; render ZIP search results as HTML from optional `q`, `zip`, `radius`, `lat`, and `lng` query values; return the search page and any matching ZIP records.
+- `GET /api/{api_version}/homepage`: no authentication; return the canonical homepage data envelope used to render `/`; use the project-name title and empty description/sections when `IDEA.md` defines no homepage values.
 - `GET /api/{api_version}/zipcodes/{code}`: no authentication; look up one five-digit ZIP; return the matching record in the standard API envelope or a validation/not-found error.
 - `GET /api/{api_version}/zipcodes/search?q={query}`: no authentication; search ZIP, city, state, or city/state and return matching records.
 - `GET /api/{api_version}/zipcodes/autocomplete?q={query}`: no authentication; return bounded matching suggestions.
