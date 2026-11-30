@@ -6,14 +6,14 @@
 
 ## About
 
-Zipcodes is a public, read-only service for searching United States ZIP codes by code, city, state, or geographic distance. It provides a browser search page, REST and GraphQL APIs, optional caller GeoIP lookup, and a companion client.
+Zipcodes is a public, read-only service for searching United States ZIP codes by code, city, state, or geographic distance. It provides a browser search page, REST and GraphQL APIs, always-active local GeoIP lookup when database files are available, and a companion client.
 
 ## Features
 
 - Exact ZIP lookup, city/state search, autocomplete, statistics, and radius search.
 - Public read-only REST and GraphQL APIs with interactive documentation.
 - Server-rendered, mobile-friendly search pages that work without JavaScript.
-- Optional caller GeoIP lookup and optional Tor and I2P service exposure.
+- Always-active caller GeoIP lookup when local databases are available, plus optional Tor and I2P service exposure.
 - Companion CLI with interactive terminal mode and separate optional GUI builds.
 - Six embedded interface languages: English, Spanish, French, Arabic, German, and Italian.
 

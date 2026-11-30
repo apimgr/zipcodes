@@ -25,7 +25,7 @@ owner_token: zipcodes_owner_token_qwhzkfta
 - Exact ZIP lookup; search by ZIP, city, and state; autocomplete; state and city listings; random lookup; dataset statistics; and geographic radius search.
 - A public, read-only REST API and GraphQL API for ZIP data, with interactive API documentation.
 - A mobile-friendly browser interface for searching ZIP codes and viewing public service information. Core search and forms must work without JavaScript.
-- Optional approximate caller location lookup using GeoIP data. GeoIP results are informational and must not change ZIP records.
+- Approximate caller location lookup using GeoIP data. GeoIP is always active when its local datasets are available. It never mutates stored ZIP records; the AI.md per-country content-restriction policy may filter ZIP records from responses.
 - Public privacy, terms, security disclosure, contact, and service information pages.
 - A companion client for exact lookups and requests to a server selected by the user. The client must support command-line use and interactive terminal use; the TUI provides a screen-reader-compatible linear output mode. Separate optional builds may provide a native GUI.
 - English, Spanish, French, Arabic, German, and Italian interface translations. Arabic uses a right-to-left layout.
@@ -44,7 +44,7 @@ The checked-in dataset comes from Ready APIs curated-us-zips at commit `64ac28b6
 
 ### Roles & permissions
 
-There are no end-user accounts or human roles in the product. Anonymous visitors may use public search and service information. Anonymous API credentials may be used for owner-scoped client features, but they do not create accounts, profiles, or login sessions. A primary owner token has global owner scope; linked tokens default to read-write and may be created read-only, and neither scope changes the public, read-only ZIP data contract. A server operator configures and maintains an instance without a web administration panel. ZIP lookup data and GeoIP responses are publicly readable; security report contents and operator maintenance data remain private to maintainers.
+There are no end-user accounts or human roles in the product. Anonymous visitors may use public search and service information. Anonymous API credentials may be used for owner-scoped client features, but they do not create accounts, profiles, or login sessions. A primary owner token has global owner scope; linked tokens default to read-write and may be created read-only, and neither scope changes the public, read-only ZIP data contract. A server operator configures and maintains an instance without a web administration panel. ZIP lookup data and GeoIP responses are publicly readable unless a configured AI.md per-country content restriction filters a ZIP record from that response; security report contents and operator maintenance data remain private to maintainers.
 
 ### Data model & sensitivity
 
@@ -52,22 +52,22 @@ There are no end-user accounts or human roles in the product. Anonymous visitors
 - **GeoIP result:** queried IP address and any available country, region, city, coordinates, and ASN information. Location is approximate and must not be retained as a side effect of lookup.
 - **Contact and security report:** report category, submitted description, optional contact details, and tracking/status information. Security report contents and researcher contact details are confidential; public status contains progress only.
 
-**Business rules:** ZIP records are read-only; lookups return only source-backed records and never infer missing ZIP or area-code data. Radius searches are bounded by the selected server's configured maximum. Missing GeoIP data does not affect ZIP lookup.
+**Business rules:** ZIP records are read-only; lookups return only source-backed records and never infer missing ZIP or area-code data. A ZIP record is the declared `zipcode` public content resource; its immutable canonical ID is the five-digit ZIP, and its public item route is `/api/{api_version}/zipcodes/{code}`. AI.md per-country content restrictions may filter records from every response surface without changing the stored dataset. Private/internal client addresses are not looked up or country-blocked; when the Country database is available, they use the `UNKNOWN` content-restriction selector. Radius searches are bounded by the selected server's configured maximum. Missing GeoIP data does not affect ZIP lookup.
 
 ### Privacy, trust, and abuse requirements
 
 - Treat submitted requests and uploaded contact information as untrusted.
-- Do not store or expose a visitor's location as a side effect of GeoIP lookup. Missing GeoIP data must not prevent ZIP lookups.
+- Do not store or expose a visitor's location as a side effect of GeoIP lookup. Missing GeoIP data must not prevent ZIP lookups; content restrictions fail open when GeoIP data is unavailable.
 - Keep private vulnerability report contents confidential. Public report status may expose progress, but not the submitted report body.
 - Protect service availability from abusive request volume and unbounded geographic queries.
 - Keep public discovery and documentation free of private configuration and credentials.
 - Do not imply that an instance provides a transport, contact channel, or public overlay address unless that capability is configured and available.
 
-ZIP records contain no personal information. The product may process a request's network address for service operation, abuse prevention, and optional approximate GeoIP lookup. When automatic blocking is enabled, the address of a detected abusive client is stored in the server database until its temporary block expires; allowlisted addresses are excluded. Security reporting may contain sensitive researcher contact details and vulnerability information; those reports must remain confidential to maintainers.
+ZIP records contain no personal information. The product may process a request's network address for service operation, abuse prevention, and approximate GeoIP lookup. When automatic blocking is enabled, the address of a detected abusive client is stored in the server database until its temporary block expires; allowlisted addresses are excluded. Security reporting may contain sensitive researcher contact details and vulnerability information; those reports must remain confidential to maintainers.
 
 ### Trust boundaries & external services
 
-Search terms, ZIP and coordinate parameters, request headers, contact forms, and uploaded report material are untrusted. The embedded ZIP dataset is the pinned Ready APIs curated-us-zips source. Optional GeoIP databases come from ip-location-db and DB-IP and may be unavailable or stale. Configured email, webhook, and overlay services are external and are not implied to exist unless configured and healthy.
+Search terms, ZIP and coordinate parameters, request headers, contact forms, and uploaded report material are untrusted. The embedded ZIP dataset is the pinned Ready APIs curated-us-zips source. GeoIP databases come from ip-location-db and DB-IP and may be unavailable or stale. Configured email, webhook, and overlay services are external and are not implied to exist unless configured and healthy.
 
 ### Threat model & abuse cases
 
@@ -75,7 +75,7 @@ Protect report contents and researcher contact data from public disclosure; prot
 
 ### Security decisions & exceptions
 
-No product-specific exception to AI.md. Public ZIP and GeoIP lookups are read-only; owner-scoped credentials do not create user accounts or grant access to operator administration. GeoIP is informational and must not alter ZIP data or act as the sole access-control signal.
+No product-specific exception to AI.md. Public ZIP and GeoIP lookups are read-only; owner-scoped credentials do not create user accounts or grant access to operator administration. GeoIP never mutates ZIP data and must not act as the sole access-control signal; AI.md per-country content restrictions may filter public ZIP records from responses.
 
 ### API routes
 

@@ -1,6 +1,6 @@
 # Zipcodes
 
-Zipcodes is a public, read-only service for U.S. ZIP lookup, city/state search, and bounded geographic radius queries. It includes server-rendered search pages, a versioned REST API, GraphQL, OpenAPI documentation, optional caller GeoIP, and a companion CLI.
+Zipcodes is a public, read-only service for U.S. ZIP lookup, city/state search, and bounded geographic radius queries. It includes server-rendered search pages, a versioned REST API, GraphQL, OpenAPI documentation, always-active local GeoIP lookup, and a companion CLI.
 
 ## Quick start
 
