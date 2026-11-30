@@ -27,7 +27,7 @@ owner_token: zipcodes_owner_token_qwhzkfta
 - A mobile-friendly browser interface for searching ZIP codes and viewing public service information. Core search and forms must work without JavaScript.
 - Optional approximate caller location lookup using GeoIP data. GeoIP results are informational and must not change ZIP records.
 - Public privacy, terms, security disclosure, contact, and service information pages.
-- A companion client for exact lookups and requests to a server selected by the user. The client must support command-line use and interactive terminal use; separate optional builds may provide a native GUI.
+- A companion client for exact lookups and requests to a server selected by the user. The client must support command-line use and interactive terminal use; the TUI provides a screen-reader-compatible linear output mode. Separate optional builds may provide a native GUI.
 - English, Spanish, French, Arabic, German, and Italian interface translations. Arabic uses a right-to-left layout.
 - Public feeds and discovery documents that accurately describe the instance's available interfaces.
 
