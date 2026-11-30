@@ -31,7 +31,13 @@ On a supported host, install a system service with `sudo zipcodes --service --in
 
 On Windows, run `zipcodes.exe --service --install` from an elevated terminal. The installer registers and starts the service under its Virtual Service Account. The service reports startup and running state to the Service Control Manager; Stop or Shut down requests cancel the server context and allow its graceful shutdown path to finish. Use `zipcodes.exe --service stop` or the Windows Services console to stop it.
 
-For a Linux systemd host, `sudo scripts/install.sh` is an optional wrapper for a locally built server binary. It reads `binaries/zipcodes` by default or the path in `ZIPCODES_BINARY`, installs it at `/usr/local/bin/zipcodes`, and delegates service setup to the server's `--service --install` command.
+For a Linux systemd host, the installer is an optional wrapper for a locally built server binary. Pass the build's project temp directory explicitly because `sudo` may change `HOME`:
+
+```sh
+sudo env PROJECT_TMP_DIR="${PROJECT_TMP_DIR:-${TMPDIR:-$HOME/.local/tmp}/apimgr/zipcodes}" scripts/install.sh
+```
+
+The installer reads `${PROJECT_TMP_DIR}/go/bin/zipcodes`, or the path in `ZIPCODES_BINARY`, installs it at `/usr/local/bin/zipcodes`, and delegates service setup to the server's `--service --install` command.
 
 ## CLI
 
