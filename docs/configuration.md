@@ -8,6 +8,8 @@ The server reads `server.yml` and the `yaml.d/` area files from its selected con
 
 On startup, the server migrates recognized legacy settings from `server.yml` into their current area files and `secrets.yml`, preserving the effective merged values. It saves the original `server.yml` as `server.yml.bak` before writing migrated files atomically. Read-only configuration paths are left unchanged with one warning. Legacy scalar scheduler schedules are copied only for known task IDs; unknown or malformed entries stay in the original configuration and produce one warning.
 
+Legacy rotation material under `server.security` is imported into the database `app_secrets` table before its source entry is removed. Source precedence is `server.yml`, byte-sorted `yaml.d/` files, then `secrets.yml`; an existing `app_secrets` row remains authoritative. The legacy `installation_secret_previous_expires` and `encryption_key_previous_expires` keys become `installation_secret_previous_until` and `encryption_key_previous_until`.
+
 | Setting | Default | Purpose |
 |---|---:|---|
 | `server.address` | `[::]` | Listener address; falls back to IPv4 wildcard when IPv6 is unavailable |
