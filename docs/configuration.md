@@ -140,7 +140,7 @@ Legacy rotation material under `server.security` is imported into the database `
 | `server.restore.max_path_length` | `4096` | Maximum path length in bytes; restore does not apply a compression-ratio guard |
 | `server.scheduler.timezone` | `America/New_York` | IANA timezone used by scheduled cron tasks; log rotation always uses UTC |
 | `server.scheduler.catch_up_window` | `1h` | Maximum age of a missed scheduled run to execute on startup |
-| `server.scheduler.tasks.{id}.timeout` | `1h` | Maximum expected runtime; stale-lock leases are twice this value and never shorter than 10 minutes |
+| `server.scheduler.tasks.{id}.timeout` | `1h` | Task run deadline; cancellation is passed to context-aware work, and a run returning after the deadline fails. Stale-lock leases are twice this value and never shorter than 10 minutes |
 | `server.scheduler.tasks.geoip_update.schedule` | `0 3 * * 0` | Weekly GeoIP refresh schedule |
 | `server.scheduler.tasks.ssl_renewal.schedule` | `0 3 * * *` | Daily certificate renewal schedule; the renewal window remains fixed at 30 days |
 | `server.scheduler.tasks.blocklist_update.schedule` | `0 4 * * *` | Daily blocklist source refresh |
