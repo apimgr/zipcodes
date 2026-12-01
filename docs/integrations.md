@@ -38,7 +38,7 @@ GeoIP lookup is always active when local database files are available; its refre
 
 ## Email notifications
 
-Operator email uses the configured SMTP relay. On first run, an empty SMTP host triggers ordered detection of loopback, Docker bridge, default gateway, detected FQDN, public IPv4, and the `mail.` and `smtp.` FQDNs on ports 25, 465, and 587. A successful EHLO probe selects the relay. Startup and configuration reloads probe it again. If no working relay is available, email is disabled and messages are neither sent nor queued; ZIP lookup remains available.
+Operator email uses the configured SMTP relay. On first run, an empty SMTP host triggers ordered detection of loopback, Docker bridge, default gateway, detected FQDN, public IPv4, and the `mail.` and `smtp.` FQDNs on ports 25, 465, and 587. A successful EHLO probe selects the relay; the detected host and port appear in the startup banner and remain in memory for the process without being written to configuration. Startup and configuration reloads probe it again. If no working relay is available, email is disabled and messages are neither sent nor queued; ZIP lookup remains available.
 
 `server.notifications.email.smtp.tls: auto` uses implicit TLS only on port 465. On other ports the client starts with SMTP/EHLO and upgrades with STARTTLS when offered. Authentication credentials are never sent unless TLS is active. Explicit modes are `tls`, `starttls`, and `none`. Certificate verification is relaxed only for configured private IP literals; hostnames remain verified even if DNS resolves them to a private address. `SMTP_*` environment variables override the corresponding YAML settings.
 
@@ -50,7 +50,9 @@ Scheduled task failures send the `scheduler_error` template when that event is e
 
 ## Monitoring
 
-Prometheus metrics are served at `/server/metrics` and `/server/metrics/prometheus`; `/metrics` is enabled as a scrape-friendly alias by default. Grafana dashboard JSON is available at `/server/metrics/grafana`, and recent sanitized HTTP log events are available as Loki streams at `/server/metrics/loki`. The same service routes are mounted under the configured API version and `/api/metrics` aliases.
+Prometheus metrics are served at `/server/metrics` and `/server/metrics/prometheus`; `/metrics` is enabled as a scrape-friendly alias by default. Grafana dashboard JSON is available at `/server/metrics/grafana`. The read-only `/server/metrics/loki` endpoint reports outbound Loki delivery state, queue depth, last success time, and a stable failure code; it never returns log content or destination credentials. The same service routes are mounted under the configured API version and `/api/metrics` aliases.
+
+HTTP metric method labels retain `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `OPTIONS`, and `HEAD`; extension methods are grouped as `OTHER` so arbitrary method names cannot create unbounded metric series.
 
 The `rate_limit` cache metrics count a hit when a weighted counter already exists before an operation and a miss when the operation creates it. `cache_size` is the number of indexed active counter entries. `cache_bytes` is logical stored payload size: cache-key bytes plus serialized hash-field names and values, not Redis allocator or Go heap usage. Expired entries and Redis memory-evicted entries increment `cache_evictions_total` when the bounded index reconciliation detects and removes them. Redis reconciliation is scoped to the application's key prefix and checks at most 100 indexed keys per scrape. A one-time incremental scan indexes legacy rate-limit keys in batches of at most 100 per scrape. Size/byte gauges retain the last complete sample until the full verification cycle completes; while migration or verification is incomplete or errors, `cache_reconciliation_errors{cache="rate_limit"}` is set to 1. The Grafana dashboard includes rate-limit cache activity, size, bytes, and expiration panels.
 
