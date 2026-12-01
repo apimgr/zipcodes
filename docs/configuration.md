@@ -190,7 +190,7 @@ Legacy rotation material under `server.security` is imported into the database `
 | `server.privacy.data.sold` | `false` | Controls data-sharing statements and whether the conditional CCPA opt-out form is shown |
 | `server.privacy.data.stored_on_server` | `true` | States whether data is stored on the instance |
 | `server.privacy.data.sharing[]` | project defaults | Publicly listed data-sharing conditions, timing, and data categories |
-| `server.privacy.retention.*` | project defaults | Public retention statement and whether export/deletion options are available |
+| `server.privacy.retention.*` | `period` accepts one string or a language map; empty/unset uses translated built-in text; export and deletion are enabled | Public retention statement and whether export/deletion options are available |
 | `server.privacy.consent.*` | project defaults | Consent banner visibility, sold/not-sold message, policy link, button labels, and preferences link |
 | `server.privacy.cookies.{essential,preferences,analytics}.*` | project defaults | Cookie category descriptions and whether each nonessential category is offered |
 | `server.privacy.third_party.services[]` | `[]` | Third-party services listed by name, purpose, data sent, and HTTPS privacy-policy URL |
@@ -261,7 +261,7 @@ A database open, schema initialization, migration, or startup integrity-check fa
 
 When an elevated startup cannot create a private feature directory for assets, TLS, security data, Tor, or I2P, it logs a warning and continues. The affected feature may report degraded health or remain unavailable; the directory failure does not stop other listeners.
 
-The in-process scheduler is always active. Schedules accept five-field cron expressions, `@hourly`, `@daily`, `@weekly`, `@monthly`, and `@every` durations of ten seconds or longer. Task definitions and run history are stored in `server.db`; the scheduler uses the configured IANA timezone for scheduled cron tasks except `log_rotation`, which always uses UTC, and runs a missed task on startup only while it remains within `catch_up_window`. The critical log-rotation, security-cleanup, keyserver-retry, token-cleanup, and self-health tasks remain active even if an `enabled: false` value is present. The `database_check` probes both database connections, and `disk_check` measures the volumes containing the data, log, and backup directories.
+The in-process scheduler is always active. Schedules accept five-field cron expressions, `@hourly`, `@daily`, `@weekly`, `@monthly`, and `@every` durations of ten seconds or longer. Task definitions and run history are stored in `server.db`; the scheduler uses the configured IANA timezone for scheduled cron tasks except `log_rotation`, which always uses UTC, and runs a missed task on startup only while it remains within `catch_up_window`. At startup, abandoned runs and unrecognized historical task statuses are normalized to `interrupted` when their locks are free, belong to this process, or are stale; live locks held by another process remain untouched, and this normalization does not increment failure counts. The critical log-rotation, security-cleanup, keyserver-retry, token-cleanup, and self-health tasks remain active even if an `enabled: false` value is present. The `database_check` probes both database connections, and `disk_check` measures the volumes containing the data, log, and backup directories.
 
 ### TLS and Let's Encrypt
 
