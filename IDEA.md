@@ -52,7 +52,7 @@ There are no end-user accounts or human roles in the product. Anonymous visitors
 - **GeoIP result:** queried IP address and any available country, region, city, coordinates, and ASN information. Location is approximate and must not be retained as a side effect of lookup.
 - **Contact and security report:** report category, submitted description, optional contact details, and tracking/status information. Security report contents and researcher contact details are confidential; public status contains progress only.
 
-**Business rules:** ZIP records are read-only; lookups return only source-backed records and never infer missing ZIP or area-code data. A ZIP record is the declared `zipcode` public content resource; its immutable canonical ID is the five-digit ZIP, and its public item route is `/api/{api_version}/zipcodes/{code}`. AI.md per-country content restrictions may filter records from every response surface without changing the stored dataset. Private/internal client addresses are not looked up or country-blocked; when the Country database is available, they use the `UNKNOWN` content-restriction selector. Radius searches are bounded by the selected server's configured maximum. Missing GeoIP data does not affect ZIP lookup.
+**Business rules:** ZIP records are read-only; lookups return only source-backed records and never infer missing ZIP or area-code data. A ZIP record is the declared `zipcode` public content resource, and its immutable canonical ID is the five-digit ZIP. AI.md per-country content restrictions may filter records from every response surface without changing the stored dataset. Private/internal client addresses are not looked up or country-blocked; when the Country database is available, they use the `UNKNOWN` content-restriction selector. Radius searches are bounded by the selected server's configured maximum. Missing GeoIP data does not affect ZIP lookup.
 
 ### Privacy, trust, and abuse requirements
 
@@ -79,8 +79,6 @@ No product-specific exception to AI.md. Public ZIP and GeoIP lookups are read-on
 
 ### API routes
 
-- `GET /search`: no authentication; render ZIP search results as HTML from optional `q`, `zip`, `radius`, `lat`, and `lng` query values; return the search page and any matching ZIP records.
-- `GET /api/{api_version}/homepage`: no authentication; return the canonical homepage data envelope used to render `/`; use the project-name title and empty description/sections when `IDEA.md` defines no homepage values.
 - `GET /api/{api_version}/zipcodes/{code}`: no authentication; look up one five-digit ZIP; return the matching record in the standard API envelope or a validation/not-found error.
 - `GET /api/{api_version}/zipcodes/search?q={query}`: no authentication; search ZIP, city, state, or city/state and return matching records.
 - `GET /api/{api_version}/zipcodes/autocomplete?q={query}`: no authentication; return bounded matching suggestions.
@@ -90,9 +88,14 @@ No product-specific exception to AI.md. Public ZIP and GeoIP lookups are read-on
 - `GET /api/{api_version}/zipcodes/stats`: no authentication; return dataset counts as JSON or plain text through its representation suffix.
 - `GET /api/{api_version}/zipcodes/random`: no authentication; return one random record as JSON or plain text through its representation suffix.
 - `GET /api/{api_version}/zipcodes.json`: no authentication; download the complete embedded ZIP dataset as JSON.
-- `GET /api/{api_version}/cli/binaries/{filename}`: public by default; stream a verified, operator-provisioned CLI release binary; require Bearer authentication when the operator enables download protection.
 - `GET /api/{api_version}/me`: no authentication; return the request's caller IP and available approximate GeoIP fields.
 - `GET /api/{api_version}/geoip?ip={address}`: no authentication; look up an IP and return available location data as JSON or plain text through its representation suffix; private/reserved IPs are not geolocated.
-- `POST /api/{api_version}/geoip/batch`: no authentication; accept a JSON list of up to 100 IP addresses and return a corresponding bounded list of location results.
-- `POST /server/docs/graphql`: no authentication; accept the no-JavaScript GraphQL query form with CSRF protection and render the read-only query result.
-- `GET /debug/components`: operator Bearer token; available only when debug endpoints are enabled; render the shared UI component state and size gallery for review.
+- `POST /api/{api_version}/geoip/batch`: machine-only (no browser form); no authentication; accept a JSON list of up to 100 IP addresses and return a corresponding bounded list of location results.
+
+### Page routes
+
+| Path | Method | Description |
+|------|--------|-------------|
+| `/geoip` | GET | Show the request caller's approximate location and look up one entered IPv4 or IPv6 address without storing the result. |
+| `/search` | GET | Render ZIP search results as HTML from optional `q`, `zip`, `radius`, `lat`, and `lng` query values. |
+| `/server/docs/graphql` | POST | Submit the no-JavaScript GraphQL query form with CSRF protection and render the read-only result. |

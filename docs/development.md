@@ -19,10 +19,11 @@ Use Docker and Make. Go builds and checks run in `casjaysdev/go:latest`; the rep
 
 ## Documentation
 
-Build the MkDocs site with strict link checking before submitting documentation changes:
+Build the MkDocs site with strict link checking before submitting documentation changes. Set `PROJECT_TMP_DIR` to this project's stable OS temp root; the generated site must stay outside the checkout:
 
 ```sh
-mkdocs build --strict
+: "${PROJECT_TMP_DIR:?Set PROJECT_TMP_DIR to this project's temp root}"
+mkdocs build --strict --site-dir "$PROJECT_TMP_DIR/site"
 ```
 
 Install the Python packages from `docs/requirements.txt` in an isolated Python environment before running MkDocs locally.
