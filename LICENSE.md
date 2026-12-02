@@ -275,4 +275,4 @@ The embedded ZIP dataset is licensed separately under Creative Commons Attributi
 
 <a href="https://db-ip.com/">IP Geolocation by DB-IP</a>
 
-Country and ASN records are supplied by iptoasn.com under PDDL. City records are supplied by DB-IP under CC BY 4.0.
+Country and ASN records are supplied by sapics/ip-location-db under PDDL. City records are supplied by DB-IP under CC BY 4.0.
