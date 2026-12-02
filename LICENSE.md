@@ -253,6 +253,17 @@ This software embeds the following third-party Go dependencies. The linked licen
 | `google.golang.org/protobuf` | `v1.36.12` | BSD-3-Clause | [License](https://github.com/protocolbuffers/protobuf-go/blob/v1.36.12/LICENSE) |
 | `gopkg.in/ini.v1` | `v1.67.3` | Apache-2.0 | [License](https://github.com/go-ini/ini/blob/v1.67.3/LICENSE) |
 | `gopkg.in/ns1/ns1-go.v2/rest` | `v2.18.0` | Apache-2.0 | [License](https://github.com/ns1/ns1-go/blob/v2.18.0/LICENSE.txt) |
+| `github.com/charmbracelet/bubbletea` | `v1.3.10` | MIT | [License](https://github.com/charmbracelet/bubbletea/blob/v1.3.10/LICENSE) |
+| `github.com/charmbracelet/lipgloss` | `v1.1.0` | MIT | [License](https://github.com/charmbracelet/lipgloss/blob/v1.1.0/LICENSE) |
+| `github.com/charmbracelet/x/term` | `v0.2.1` | MIT | [License](https://github.com/charmbracelet/x/term/blob/v0.2.1/LICENSE) |
+| `github.com/cretz/bine` | `v0.2.0` | MIT | [License](https://github.com/cretz/bine/blob/v0.2.0/LICENSE) |
+| `github.com/gogpu/gogpu` | `v0.54.1` | MIT | [License](https://github.com/gogpu/gogpu/blob/v0.54.1/LICENSE) |
+| `github.com/gogpu/ui` | `v0.1.55` | MIT | [License](https://github.com/gogpu/ui/blob/v0.1.55/LICENSE) |
+| `github.com/microcosm-cc/bluemonday` | `v1.0.27` | BSD-3-Clause | [License](https://github.com/microcosm-cc/bluemonday/blob/v1.0.27/LICENSE.md) |
+| `github.com/pires/go-proxyproto` | `v0.16.0` | Apache-2.0 | [License](https://github.com/pires/go-proxyproto/blob/v0.16.0/LICENSE) |
+| `github.com/redis/go-redis/v9` | `v9.24.0` | BSD-2-Clause | [License](https://github.com/redis/go-redis/blob/v9.24.0/LICENSE) |
+| `github.com/tursodatabase/libsql-client-go` | `v0.0.0-20260528064733-9d5d30a29a60` | MIT | [License](https://github.com/tursodatabase/libsql-client-go/blob/v0.0.0-20260528064733-9d5d30a29a60/LICENSE) |
+| `github.com/yuin/goldmark` | `v1.8.7` | MIT | [License](https://github.com/yuin/goldmark/blob/v1.8.7/LICENSE) |
 | `gopkg.in/yaml.v2` | `v2.4.0` | Apache-2.0 | [License](https://github.com/go-yaml/yaml/blob/v2.4.0/LICENSE) |
 | `gopkg.in/yaml.v3` | `v3.0.1` | MIT | [License](https://github.com/go-yaml/yaml/blob/v3.0.1/LICENSE) |
 | `modernc.org/libc` | `v1.41.0` | BSD-3-Clause | [License](https://gitlab.com/cznic/libc/blob/v1.41.0/LICENSE-GO) |

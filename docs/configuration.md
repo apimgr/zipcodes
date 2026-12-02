@@ -386,7 +386,7 @@ Maintenance recovery currently covers database failures during initial startup. 
 
 ## Browser security headers
 
-Responses include the configured cross-origin headers, the project's fixed Permissions-Policy, Content-Security-Policy, Reporting API endpoints, and a UUID v4 `X-Request-ID`. A valid incoming `X-Request-ID`, `X-Correlation-ID`, or `X-Trace-ID` is reused in that order; an invalid value is replaced. HSTS is sent only over HTTPS when both `server.ssl.enabled` and `web.hsts.enabled` are true; `web.hsts.max_age_seconds: 0` disables it. `web.headers.nel` controls NEL reporting. `web.csp` extends or replaces individual CSP directives; development/debug runs use report-only mode when `mode` is empty, while production enforces the policy.
+Responses include the configured cross-origin headers, the project's fixed Permissions-Policy, Content-Security-Policy, Reporting API endpoints, and a UUID v4 `X-Request-ID`. A valid incoming `X-Request-ID`, `X-Correlation-ID`, or `X-Trace-ID` is reused in that order; an invalid value is replaced. HSTS is sent only over HTTPS when both `server.ssl.enabled` and `web.hsts.enabled` are true; `web.hsts.max_age_seconds: 0` disables it. `web.headers.nel` controls NEL reporting. `web.csp` extends or replaces individual CSP directives; `connect-src`, `frame-ancestors`, and `form-action` automatically include origins resolved by the CORS policy, including configured origins, `DOMAIN` hosts, and trusted-proxy hosts. Development/debug runs use report-only mode when `mode` is empty, while production enforces the policy.
 
 ## Logs
 

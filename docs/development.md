@@ -2,7 +2,7 @@
 
 ## Tooling
 
-Use Docker and Make. Go builds and checks run in `casjaysdev/go:latest`; the repository does not require a host Go installation. The Makefile sets `CGO_ENABLED=0` and uses Docker-mounted module and build caches.
+Use Docker and Make. Go builds and checks run in `casjaysdev/go:latest`; the repository does not require a host Go installation. The Makefile sets `CGO_ENABLED=0` and uses Docker-mounted module and build caches. `make test` runs `scripts/verify-licenses.sh` in the Go container to scan shipped dependencies and generate temporary license notices; reports and notices are removed when the check ends.
 
 ## Build
 
