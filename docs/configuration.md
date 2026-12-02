@@ -189,6 +189,8 @@ Public toasts give visitors feedback for their own actions only. The newest five
 | `server.notifications.email.from.email` | `no-reply@{fqdn}` | Sender address; when no FQDN is available, email delivery is disabled and a startup warning is logged |
 | `server.notifications.email.reply_to` | empty | Optional Reply-To address |
 | `server.notifications.email.events.*` | event-specific | Per-event operator email switches; SMTP must be configured and reachable |
+| `server.notifications.email.events.security_alert` | `true` | Sends abuse and flood security-alert email; webhook delivery remains independent of this email switch |
+| `server.notifications.email.events.ip_blocked` | `false` | Opts into email when request-flood protection creates a temporary IP block; plain rate-limit hits do not send this email |
 | `server.notifications.email.events.ssl_expiring` | `true` | SSL expiry warnings are always logged at 30 and 14 days; enabled email is sent at 7, 3, and 1 day before expiration |
 | `server.notifications.email.events.ssl_renewed` | `false` | Sends an optional email after successful application-managed certificate renewal; renewal is always logged |
 | `server.notifications.email.events.ssl_renewal_failed` | `true` | Sends an email when scheduled certificate renewal fails |
