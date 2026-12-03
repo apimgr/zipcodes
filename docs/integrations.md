@@ -12,6 +12,8 @@ Zipcodes exposes public read-only ZIP and GeoIP lookups, plus authenticated owne
 - A companion `zipcodes-cli` that connects to an operator-selected server.
 - `/.well-known/security.txt` for vulnerability reporting information.
 
+The service worker keeps only eligible public about/help pages as offline fallbacks. Each copy is keyed by the rendered theme, language, and consent variant; authenticated, personalized, and form pages are never cached. HTML continues to send `Cache-Control: no-store`; the worker uses the internal variant marker and clears stale copies when a response is no longer eligible.
+
 API clients can optionally use anonymous owner credentials to associate activity with an owner. A primary owner token manages linked tokens; linked tokens are for automation and cannot manage tokens. This is credential-based identity only: there are no user accounts, login sessions, or federated identity flows. See [API reference](api.md) and [Security](security.md) for token routes and handling.
 
 The project does not provide identity federation, user accounts, native app association links, or a hosted API address. The CLI server URL is supplied with `--server`, `ZIPCODES_SERVER_PRIMARY`, or `server.primary` in its `cli.yml`.
