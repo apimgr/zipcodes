@@ -79,18 +79,20 @@ No product-specific exception to AI.md. Public ZIP and GeoIP lookups are read-on
 
 ### API routes
 
-- `GET /api/{api_version}/zipcodes/{code}`: no authentication; look up one five-digit ZIP; return the matching record in the standard API envelope or a validation/not-found error.
-- `GET /api/{api_version}/zipcodes/search?q={query}`: no authentication; search ZIP, city, state, or city/state and return matching records.
-- `GET /api/{api_version}/zipcodes/autocomplete?q={query}`: no authentication; return bounded matching suggestions.
-- `GET /api/{api_version}/zipcodes/city/{city}`: no authentication; list ZIP records for a city.
-- `GET /api/{api_version}/zipcodes/state/{state}`: no authentication; list ZIP records for a state abbreviation.
-- `GET /api/{api_version}/zipcodes/nearby?zip={zip}&radius={miles}` or `?lat={lat}&lng={lng}&radius={miles}`: no authentication; return ZIP records within the allowed radius of a ZIP or coordinate origin.
-- `GET /api/{api_version}/zipcodes/stats`: no authentication; return dataset counts as JSON or plain text through its representation suffix.
-- `GET /api/{api_version}/zipcodes/random`: no authentication; return one random record as JSON or plain text through its representation suffix.
-- `GET /api/{api_version}/zipcodes.json`: no authentication; download the complete embedded ZIP dataset as JSON.
-- `GET /api/{api_version}/me`: no authentication; return the request's caller IP and available approximate GeoIP fields.
-- `GET /api/{api_version}/geoip?ip={address}`: no authentication; look up an IP and return available location data as JSON or plain text through its representation suffix; private/reserved IPs are not geolocated.
-- `POST /api/{api_version}/geoip/batch`: machine-only (no browser form); no authentication; accept a JSON list of up to 100 IP addresses and return a corresponding bounded list of location results.
+| Path | Method | Authentication | GraphQL field | Description |
+|------|--------|----------------|---------------|-------------|
+| `/api/{api_version}/zipcodes/{code}` | GET | None | `zipcodesCode` | Look up one five-digit ZIP and return its record. |
+| `/api/{api_version}/zipcodes/search` | GET | None | `zipcodesSearch` | Search ZIP, city, state, or city/state with pagination. |
+| `/api/{api_version}/zipcodes/autocomplete` | GET | None | `zipcodesAutocomplete` | Return bounded matching suggestions. |
+| `/api/{api_version}/zipcodes/city/{city}` | GET | None | `zipcodesCityCity` | List ZIP records for a city with pagination. |
+| `/api/{api_version}/zipcodes/state/{state}` | GET | None | `zipcodesStateState` | List ZIP records for a state abbreviation with pagination. |
+| `/api/{api_version}/zipcodes/nearby` | GET | None | `zipcodesNearby` | Return ZIP records within the allowed radius of a ZIP or coordinate origin. |
+| `/api/{api_version}/zipcodes/stats` | GET | None | `zipcodesStats` | Return dataset counts. |
+| `/api/{api_version}/zipcodes/random` | GET | None | `zipcodesRandom` | Return one random record. |
+| `/api/{api_version}/zipcodes.json` | GET | None | `zipcodes` | Return the complete embedded ZIP dataset as JSON. |
+| `/api/{api_version}/me` | GET | None | `me` | Return caller IP and available approximate GeoIP fields. |
+| `/api/{api_version}/geoip` | GET | None | `geoip` | Look up an IP; private/reserved IPs are not geolocated. |
+| `/api/{api_version}/geoip/batch` | POST | None | `postGeoipBatch` | Accept up to 100 IP addresses and return bounded location results. |
 
 ### Page routes
 

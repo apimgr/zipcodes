@@ -71,13 +71,28 @@ The server also publishes `/robots.txt`, `/sitemap.xml`, `/favicon.ico`, `/.well
 
 HTML pages support server-rendered search and require no JavaScript. Theme changes use a CSRF-protected same-origin form. Preferences form, sync, and API writes set theme, language, and application preference cookies only when the visitor has accepted the Preferences cookie category. Language resolution checks a supported `?lang=` value, then the language cookie, then the best supported `Accept-Language` match, and finally `server.i18n.default_language` (English by default). A saved language is managed from the preferences page and follows the same consent rule as other preference cookies.
 
-GraphQL is read-only. Its root query fields expose exact and prefix lookup, ZIP/city/state searches, autocomplete, nearby search, a random record, the ZIP dataset, dataset statistics, GeoIP lookup, and public server reads (`zipcode`, `search`, `autocomplete`, `nearby`, `random`, `dataset`, `stats`, `me`, `geoip`, `geoipBatch`, `apiRoot`, `homepage`, `about`, `help`, `helpMcp`, `health`, `privacy`, `terms`, `dpo`, `security`, `securityPolicy`, `securityThanks`, and `openapi`). Public server reads return the same JSON data as their corresponding REST GET operations; they are exposed as JSON scalar fields. ZIP records expose `zip`, `zipcode`, `zipCode`, `city`, `state`, `stateFull`, `county`, `timezone`, `areaCodes`, `latitude`, `longitude`, and nested `coordinates { latitude longitude }`. GraphQL introspection includes translated type and field descriptions based on the request language. The API accepts a GraphQL query by `GET` query parameter (with optional JSON `variables` and `operationName`) or `POST` with a JSON body or `application/graphql` body. A GET without `query` returns `422` with an `application/graphql-response+json` error map. For example:
+GraphQL is read-only. Public query names follow the OpenAPI operation IDs: the leading `get` is removed and the rest is lower camel case. ZIP operations include `zipcodesCode(code:)`, `zipcodesSearch(q:, page:, limit:)`, `zipcodesAutocomplete(q:, limit:)`, `zipcodesCityCity(city:, page:, limit:)`, `zipcodesStateState(state:, page:, limit:)`, `zipcodesNearby(zip:, lat:, lng:, radius:, page:, limit:)`, `zipcodesStats`, `zipcodesRandom`, and `zipcodes` for the full dataset. `me` and `geoip(ip:)` expose GeoIP data. Public server reads include `apiRoot`, `apiAutodiscover`, `apiHealthz`, `apiSwagger`, `homepage`, `serverAbout`, `serverDpo`, `serverHealthz`, `serverHelp`, `serverHelpMcp`, `serverPrivacy`, `serverSecurity`, `serverSecurityPolicy`, `serverSecurityThanks`, `serverSwagger`, and `serverTerms`. The batch GeoIP read is available as `postGeoipBatch(ips:)`. Public server reads return the `data` object from their corresponding REST operations. GraphQL object responses follow the OpenAPI data schema; `homepage` is a typed `HomepageData` object with typed sections and items, `serverAbout` is an `AboutData` object with `title`, `content`, and `format`, and `serverDpo` is a `DPOData` object with `name`, `email`, and `privacyUrl`. Resolver errors keep the REST error code and HTTP status in `extensions` and return `null` for the affected field. ZIP records expose the fields corresponding to the OpenAPI `Zipcode` schema: `zip`, `zipCode`, `city`, `state`, `stateFull`, `county`, `timezone`, `areaCodes`, `latitude`, and `longitude`. GraphQL introspection includes translated type and field descriptions based on the request language. The API accepts a GraphQL query by `GET` query parameter (with optional JSON `variables` and `operationName`) or `POST` with a JSON body or `application/graphql` body. A GET without `query` returns `422` with an `application/graphql-response+json` error map. For example:
 
 GeoIP GraphQL results expose `ip`, `country`, `countryCode`, `city`, `region`, `latitude`, `longitude`, `timezone`, `asn`, and `asnOrg`; `region` follows the same state1/state2 fallback as REST.
 
 ```graphql
+query GetHomepage {
+  homepage {
+    title
+    description
+    sections {
+      id
+      title
+      description
+      items { label url description }
+    }
+  }
+}
+```
+
+```graphql
 query GetZipcode {
-  zipcode(code: "90210") {
+  zipcodesCode(code: "90210") {
     zip
     city
     state
