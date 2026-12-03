@@ -33,6 +33,7 @@ This software embeds the following third-party Go dependencies. The linked licen
 | `cloud.google.com/go/auth/oauth2adapt` | `v0.3.0` | Apache-2.0 | [License](https://github.com/googleapis/google-cloud-go/blob/auth/oauth2adapt/v0.3.0/auth/oauth2adapt/LICENSE) |
 | `cloud.google.com/go/compute/metadata` | `v0.10.0` | Apache-2.0 | [License](https://github.com/googleapis/google-cloud-go/blob/compute/metadata/v0.10.0/compute/metadata/LICENSE) |
 | `github.com/AdamSLevy/jsonrpc2/v14` | `v14.1.0` | MIT | [License](https://github.com/AdamSLevy/jsonrpc2/blob/v14.1.0/LICENSE) |
+| `github.com/antlr4-go/antlr/v4` | `v4.13.0` | BSD-3-Clause | [License](https://github.com/antlr4-go/antlr/blob/v4.13.0/LICENSE) |
 | `github.com/Azure/azure-sdk-for-go/sdk/azcore` | `v1.23.3` | MIT | [License](https://github.com/Azure/azure-sdk-for-go/blob/sdk/azcore/v1.23.3/sdk/azcore/LICENSE.txt) |
 | `github.com/Azure/azure-sdk-for-go/sdk/azidentity` | `v1.15.0` | MIT | [License](https://github.com/Azure/azure-sdk-for-go/blob/sdk/azidentity/v1.15.0/sdk/azidentity/LICENSE.txt) |
 | `github.com/Azure/azure-sdk-for-go/sdk/internal` | `v1.13.0` | MIT | [License](https://github.com/Azure/azure-sdk-for-go/blob/sdk/internal/v1.13.0/sdk/internal/LICENSE.txt) |
