@@ -93,7 +93,7 @@ No product-specific exception to AI.md. Public ZIP and GeoIP lookups are read-on
 | `/api/{api_version}/zipcodes.json` | GET | None | `zipcodes` | Return the complete embedded ZIP dataset as JSON. |
 | `/api/{api_version}/me` | GET | None | `me` | Return caller IP and available approximate GeoIP fields. |
 | `/api/{api_version}/geoip` | GET | None | `geoip` | Look up an IP; private/reserved IPs are not geolocated. |
-| `/api/{api_version}/geoip/batch` | POST | None | `postGeoipBatch` | Accept up to 100 IP addresses and return bounded location results. |
+| `/api/{api_version}/geoip/batch` | POST | None | - (POST operation; GraphQL exposes public reads through query fields only) | Accept up to 100 IP addresses and return bounded location results. |
 
 ### Page routes
 

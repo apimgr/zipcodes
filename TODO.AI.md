@@ -8,7 +8,7 @@ These tasks track verified work against `AI.md`. They remain open until the impl
 
 ## UI and stylesheet contract
 
-- [ ] Complete the AI.md CSS lint gate. The project sizing declarations now use physical `width`/`height` and min/max forms instead of logical sizing properties; an embedded-stylesheet parser regression verifies that rule. The remaining parser-backed checks for cascade layers, `!important`, ID selectors, component specificity/descendant rules, token-bound values, and cataloged classes are not implemented.
+- [ ] Complete the AI.md CSS lint gate. The embedded stylesheet parser now checks cascade-layer declarations, `!important` placement, ID selectors, component specificity and bare-element descendants, physical sizing and direction-dependent properties, and literal/token-bound values; it exposed and fixed ID selectors, oversized component selectors, and forbidden descendants. Component-layer generic form/control selectors were replaced with existing classes, and shared chrome/layout rules moved from `public.css` into `components.css`; the documented class-catalog check and full selector-to-catalog audit remain open. Rerun page and browser layout coverage after these CSS changes.
 
 ## Runtime and integration behavior
 
