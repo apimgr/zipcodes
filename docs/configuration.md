@@ -105,13 +105,13 @@ Legacy rotation material under `server.security` is imported into the database `
 | `server.security.abuse_detection.auto_block_ip` | `true` | Persist a temporary block when a request flood is detected |
 | `server.security.abuse_detection.auto_alert` | `true` | Send an email alert when request-flood handling triggers; disabling it does not disable the block or audit event |
 | `server.security.blocklists.enabled` | `true` | Enables IP and domain blocklist checks |
-| `server.security.blocklists.auto_update` | `true` | Downloads enabled sources on the scheduled update task |
+| `server.security.blocklists.auto_update` | `true` | Enables recurring scheduled downloads; enabled sources without a usable local copy still download once at startup |
 | `server.security.blocklists.action` | `reject` | `reject` returns 403; `drop` closes blocked connections |
 | `server.security.blocklists.extra_sources` | `[]` | Additional HTTPS IP or domain feeds with unique lowercase IDs (1–64 characters); each source selects `auto`, `plain`, `cidr`, or `hosts` format (`auto` is the default; `cidr` and `hosts` require IP feeds). The FireHOL IPv4 feed is built in |
 
 Blocklist downloads are limited to 64 MiB transferred and 256 MiB after gzip decompression. A limit violation or invalid/empty source leaves the previous validated list in use.
 
-Blocklist source IDs start with a lowercase letter or digit, then use lowercase letters, digits, underscores, or hyphens; `firehol_level1` is reserved. `cidr` requires address/prefix entries, while `hosts` reads the IP address column from each hosts-file line. `auto` and `plain` accept one entry per line; trailing whitespace-separated text and semicolon comments are ignored.
+Blocklist source IDs start with a lowercase letter or digit, then use lowercase letters, digits, underscores, or hyphens; `firehol_level1` is reserved. `cidr` accepts addresses or address/prefix entries, while `hosts` reads only an unprefixed IP address from each hosts-file line. `auto` and `plain` accept one entry per line; trailing whitespace-separated text and semicolon comments are ignored. Each source update is limited to one attempt per hour unless the caller explicitly forces that source; forcing does not bypass download limits, parsing, validation, or atomic replacement. An oversized download retains the last good copy and records `last_error: too_large` in source status.
 | `data.security_dir` | `{data_dir}/security` | Directory for downloaded security datasets |
 | `data.cve.source` | NVD API v2 | NVD endpoint; records are stored in `cve/nvd.json` |
 | `data.cve.api_key` | empty | Optional NVD key; kept in `secrets.yml` |
