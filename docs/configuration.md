@@ -168,6 +168,7 @@ The built-in tasks `ssl_renewal`, `security_cleanup`, `keyserver_retry`, `token_
 | `server.scheduler.tasks.backup_hourly.schedule` | `@hourly` | Hourly incremental schedule |
 | `server.scheduler.tasks.update_check.enabled` | `true` | Enables the daily operator-only update check |
 | `server.scheduler.tasks.update_check.schedule` | `0 6 * * *` | Daily update check schedule |
+| `server.notifications.database_error.enabled` | `true` | Enables startup and scheduled database connection notifications |
 | `server.notifications.database_error.failures` | `3` | Consecutive database probe failures before notification |
 | `server.notifications.database_error.repeat` | `24h` | Minimum repeat interval while the database remains unavailable |
 | `server.notifications.webui.position` | `top-right` | Toast placement: `top-right`, `top-left`, `bottom-right`, or `bottom-left` |
