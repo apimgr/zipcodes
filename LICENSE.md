@@ -273,6 +273,22 @@ This software embeds the following third-party Go dependencies. The linked licen
 | `modernc.org/memory` | `v1.7.2` | BSD-3-Clause | [License](https://gitlab.com/cznic/memory/blob/v1.7.2/LICENSE-GO) |
 | `modernc.org/sqlite` | `v1.29.1` | BSD-3-Clause | [License](https://gitlab.com/cznic/sqlite/blob/v1.29.1/LICENSE) |
 | `software.sslmate.com/src/go-pkcs12` | `v0.7.4` | BSD-3-Clause | [License](https://github.com/SSLMate/go-pkcs12/blob/v0.7.4/LICENSE) |
+| `github.com/aymanbagabas/go-osc52/v2` | `v2.0.1` | MIT | Copyright (c) 2022 Ayman Bagabas. [License](https://github.com/aymanbagabas/go-osc52/blob/v2.0.1/LICENSE) |
+| `github.com/aymerick/douceur` | `v0.2.0` | MIT | Copyright (c) 2015 Aymerick JEHANNE. [License](https://github.com/aymerick/douceur/blob/v0.2.0/LICENSE) |
+| `github.com/charmbracelet/colorprofile` | `v0.2.3-0.20250311203215-f60798e515dc` | MIT | Copyright (c) 2020-2024 Charmbracelet, Inc. [License](https://github.com/charmbracelet/colorprofile/blob/f60798e515dc/LICENSE) |
+| `github.com/charmbracelet/x/ansi` | `v0.10.1` | MIT | Copyright (c) 2023 Charmbracelet, Inc. [License](https://github.com/charmbracelet/x/blob/ansi/v0.10.1/ansi/LICENSE) |
+| `github.com/charmbracelet/x/cellbuf` | `v0.0.13-0.20250311204145-2c3ea96c31dd` | MIT | Copyright (c) 2023 Charmbracelet, Inc. [License](https://github.com/charmbracelet/x/blob/2c3ea96c31dd/cellbuf/LICENSE) |
+| `github.com/coder/websocket` | `v1.8.12` | ISC | Copyright (c) 2023 Anmol Sethi. [License](https://github.com/coder/websocket/blob/v1.8.12/LICENSE.txt) |
+| `github.com/gorilla/css/scanner` | `v1.0.1` | BSD-3-Clause | Copyright (c) 2023 The Gorilla Authors. [License](https://github.com/gorilla/css/blob/v1.0.1/LICENSE) |
+| `github.com/lucasb-eyer/go-colorful` | `v1.2.0` | MIT | Copyright (c) 2013 Lucas Beyer. [License](https://github.com/lucasb-eyer/go-colorful/blob/v1.2.0/LICENSE) |
+| `github.com/mattn/go-runewidth` | `v0.0.16` | MIT | Copyright (c) 2016 Yasuhiro Matsumoto. [License](https://github.com/mattn/go-runewidth/blob/v0.0.16/LICENSE) |
+| `github.com/muesli/ansi` | `v0.0.0-20230316100256-276c6243b2f6` | MIT | Copyright (c) 2021 Christian Muehlhaeuser. [License](https://github.com/muesli/ansi/blob/276c6243b2f6/LICENSE) |
+| `github.com/muesli/cancelreader` | `v0.2.2` | MIT | Copyright (c) 2022 Erik Geiser and Christian Muehlhaeuser. [License](https://github.com/muesli/cancelreader/blob/v0.2.2/LICENSE) |
+| `github.com/muesli/termenv` | `v0.16.0` | MIT | Copyright (c) 2019 Christian Muehlhaeuser. [License](https://github.com/muesli/termenv/blob/v0.16.0/LICENSE) |
+| `github.com/rivo/uniseg` | `v0.4.7` | MIT | Copyright (c) 2019 Oliver Kuederle. [License](https://github.com/rivo/uniseg/blob/v0.4.7/LICENSE.txt) |
+| `github.com/xo/terminfo` | `v0.0.0-20220910002029-abceb7e1c41e` | MIT | Copyright (c) 2016 Anmol Sethi. [License](https://github.com/xo/terminfo/blob/abceb7e1c41e/LICENSE) |
+| `go.uber.org/atomic` | `v1.12.0` | MIT | Copyright (c) 2016 Uber Technologies, Inc. [License](https://github.com/uber-go/atomic/blob/v1.12.0/LICENSE.txt) |
+| `golang.org/x/exp/slices` | `v0.0.0-20260410095643-746e56fc9e2f` | BSD-3-Clause | Copyright (c) 2009 The Go Authors. [License](https://cs.opensource.google/go/x/exp/+/746e56fc:LICENSE) |
 
 BSD-3-Clause: neither the names of the copyright holders nor the names of their contributors may be used to endorse or promote products derived from this software without specific prior written permission.
 
