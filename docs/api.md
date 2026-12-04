@@ -131,12 +131,14 @@ Preference export/import is available at `/server/preferences/sync` and `/server
 
 Owner tokens identify an anonymous owner; they do not create user accounts. A primary token has `global` scope and can manage linked tokens. Linked tokens default to `read-write` or can be created with `read` scope; read scope permits GET, HEAD, and OPTIONS resource methods, and the MCP tool list contains only GET operations for read tokens. A read token calling an MCP write tool receives `403` with `WWW-Authenticate: Bearer error="insufficient_scope"`. Linked tokens cannot manage tokens. API token routes accept a primary owner token in `Authorization: Bearer …`; cookies are not used for these API routes. Missing credentials return `401`; valid linked credentials on a management route return `403` with the insufficient-scope challenge. The web token page uses the owner cookie and CSRF-protected POST forms, renders without JavaScript, and localizes its controls in English, Spanish, French, German, Arabic, and Italian.
 
+Restoring a primary token while this browser already holds another owner's primary token links the existing owner into the restored owner in one transaction. The previous primary remains usable as a linked read-write token, existing linked tokens keep their scope and expiry, and name conflicts receive a numeric suffix. The ZIP dataset is public reference data and is not moved between owners. If the combined active linked-token count exceeds the configured maximum, the merge is refused without changing either owner.
+
 The server-rendered token page supports these form actions:
 
 | Method | Route | Purpose |
 |---|---|---|
 | POST | `/server/preferences/token/create` | Issue a primary token for a new owner |
-| POST | `/server/preferences/token/restore` | Restore the browser using a primary token |
+| POST | `/server/preferences/token/restore` | Restore using a primary token; merge a different saved owner into it |
 | POST | `/server/preferences/token/forget` | Clear this browser's owner-token cookie without revoking the token |
 | POST | `/server/preferences/token/reveal` | Show the primary token |
 | POST | `/server/preferences/token/rotate` | Rotate the primary token |
