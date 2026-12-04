@@ -28,7 +28,7 @@ owner_token: zipcodes_owner_token_qwhzkfta
 - Approximate caller location lookup using GeoIP data. GeoIP is always active when its local datasets are available. It never mutates stored ZIP records; the AI.md per-country content-restriction policy may filter ZIP records from responses.
 - Public privacy, terms, security disclosure, contact, and service information pages.
 - Optional, operator-configured analytics for the supported providers; tracking remains off until a visitor consents to the Analytics category and is never loaded on Tor or I2P pages.
-- A companion client for exact lookups and requests to a server selected by the user. The client must support command-line use and interactive terminal use; the TUI provides a screen-reader-compatible linear output mode. Separate optional builds may provide a native GUI.
+- A companion client for exact lookups and requests to a server selected by the user. The client must support command-line use and interactive terminal use. Screen-reader users use the plain, line-oriented CLI output; the full-screen TUI redraw is not the screen-reader path. Separate optional builds may provide a native GUI.
 - English, Spanish, French, Arabic, German, and Italian interface translations. Arabic uses a right-to-left layout.
 - Public feeds and discovery documents that accurately describe the instance's available interfaces.
 
@@ -102,3 +102,20 @@ No product-specific exception to AI.md. Public ZIP and GeoIP lookups are read-on
 | `/geoip` | GET | Show the request caller's approximate location and look up one entered IPv4 or IPv6 address without storing the result. |
 | `/search` | GET | Render ZIP search results as HTML from optional `q`, `zip`, `radius`, `lat`, and `lng` query values. |
 | `/server/docs/graphql` | POST | Submit the no-JavaScript GraphQL query form with CSRF protection and render the read-only result. |
+
+### UI components
+
+| Component | Block and elements | Variants | States |
+|-----------|-------------------|----------|--------|
+| ZIP service status | `.status-banner`, `.status-icon`, `.status-text` | `.status-ok`, `.status-warning`, `.status-error`, `.status-info`, `.status-neutral` | Healthy, degraded, restart-required, or unavailable; announced with `role="status"`. |
+| Owner token management | `.token-management-layout`, `.token-list`, `.token-actions`, `.token-primary`, `.token-browser`, `.token-linked`, `.token-create`, `.token-revoke` | Primary, browser, and linked token sections | Raw token is shown only after creation, reveal, or rotation; destructive actions require confirmation. |
+| Preferences actions | `.preferences-actions`, `.preferences-reset` | Destructive reset action | Reset confirmation uses the native popover open state and submits only its Erase action. |
+| Contact honeypot | `.honeypot`, `.honeypot-field` | None | Visually off-screen, `aria-hidden`, `tabindex="-1"`, enabled for form submission, and excluded from keyboard navigation. |
+| Visitor feedback | `.flash-message`, `.toast-flash` | `.flash-success`, `.flash-info`, `.flash-warning`, `.flash-error` | One-time redirect feedback uses `.toast-visible` while entering and `.toast-removing` when dismissed; errors use `role="alert"` and other messages use `role="status"`. |
+| Submit loading label | `.submit-loading-original`, `.submit-loading-text` inside `.btn[data-action="submit-loading"]` | None | The button's `is-loading` state shows the translated action label while preserving its width. |
+| Update banner | `.update-banner` inside `.banner-dock` | None | Hidden until an installed-app update is available; labels are translated by the server. |
+| Component gallery preview | `.gallery-preview` | Dark/light/automatic theme and left-to-right/right-to-left direction | Debug-only fixture wrapper for component and layout conformance; `.is-closing` is the modal exit state. |
+| Page heading | `.page-title`, `.page-lead` inside `.page-header` | None | Optional lead text follows the page title. |
+| Footer link | `.site-footer-link` | None | Links retain the shared minimum touch target. |
+| Copy button | `.copy-btn` | None | `.copied` is a transient success state after copying to the clipboard. |
+| Cookie preference cancel action | `.cookie-preferences-cancel` | Secondary button | Visible only when JavaScript upgrades the native dialog; no-JavaScript form remains available. |
