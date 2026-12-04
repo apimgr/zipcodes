@@ -283,7 +283,7 @@ Public toasts give visitors feedback for their own actions only. The newest five
 | `server.seo.*` | Project defaults | Canonical URLs, robots directives, generated SEO/social tags, verification codes, sitemap limits, and feed title/item count |
 | `server.seo.meta_tags` | `{}` | Custom name/content metadata, limited to 20 entries; validation retains the first 20 valid names in byte order and warns for each excess entry |
 | `web.ui.theme` | `dark` | Default page theme (`dark`, `light`, or `auto`) |
-| `web.ui.accent` | empty | Optional accessible `#RRGGBB` accent color |
+| `web.ui.accent` | empty | Optional `#RRGGBB` accent color; runtime CSS derives dark and light colors that meet 4.5:1 contrast against the corresponding page backgrounds |
 | `web.robots.allow` | `[/]` | Public paths allowed by `robots.txt` and eligible for the sitemap |
 | `web.robots.deny` | `[/debug]` | Paths disallowed in `robots.txt` and excluded from the sitemap |
 | `web.announcements.enabled` | `true` | Enables the server-rendered site announcement banner |
@@ -293,10 +293,12 @@ Public toasts give visitors feedback for their own actions only. The newest five
 | `web.security.report_url` | empty | Optional private vulnerability reporting URL used by the security overview |
 | `web.security.policy` | empty | Optional Markdown text replacing the default disclosure policy |
 | `server.branding.title` | `Zipcodes API` | Public application name |
-| `server.branding.tagline` | `United States ZIP code lookup` | Public application tagline |
-| `server.branding.description` | Search and geographic data description | Public application description |
+| `server.branding.tagline` | `United States ZIP code lookup` | Public application tagline; a string applies to every language, or a language map resolves per request |
+| `server.branding.description` | Search and geographic data description | Public application description; a string applies to every language, or a language map resolves per request |
 | `server.branding.logo` | empty | Optional HTTPS/data URI or asset filename used as the site logo |
 | `server.branding.favicon` | empty | Optional HTTPS/data URI or asset filename used as the favicon |
+
+Localized tagline and description maps use language keys from `server.i18n.available_languages`. Each request selects the matching language, then `server.i18n.default_language`, then `en`, then the first configured map entry. Unknown language keys are ignored with a source-attributed warning. The resolved text is used in health responses, page metadata, `llms.txt`, and the web manifest. The branding title remains a single untranslated string.
 | `server.pages.help.content` | Project-specific help summary in Markdown | Appended to the server-rendered help page and returned as Markdown in its JSON API |
 | `server.pages.help.mcp` | Project-specific MCP tools and usage examples | Markdown shown in the MCP help page and JSON mirror |
 
@@ -367,6 +369,8 @@ web:
     theme: dark
     accent: ""
 ```
+
+When `web.ui.accent` is a valid color, `/static/css/runtime.css` uses it as the source for separate dark- and light-theme `--color-primary` values. It preserves the accent's hue and saturation while adjusting lightness in 1% steps until each value reaches 4.5:1 contrast against the theme background. The matching `--color-primary-bg` tint uses 15% opacity in dark mode and 12% in light mode. The generated stylesheet ETag changes when the accent changes.
 
 Header and footer content accepts sanitized HTML. The configured header fragment is appended as the final child of `<header>`, after the built-in header actions. The about, privacy, and terms entries accept `html`, `md`, or `txt`; each body may be a single string or a language map with a `default` fallback. Headings in every branding body are shifted down two levels (`#`/`<h1>` becomes `<h3>`, `<h2>` becomes `<h4>`, capped at `<h6>`), so operator content cannot add another page-level `<h1>`. `CONFIG_DIR`, `DATA_DIR`, and `LOG_DIR` select the respective directories; `DATABASE_DIR` selects the SQLite database directory, `CACHE_DIR` selects the cache directory, and `BACKUP_DIR` selects the backup directory. Failure to create or secure the runtime cache directory logs one warning and leaves this optional on-disk cache unavailable for that run; the server continues with its other services. `PORT` and `LISTEN` override the listener port and address. `PID_FILE` selects the PID file path unless `--pid` is provided; `server.pidfile: false` disables PID checks and writes, and container and Windows runs skip PID files. `MODE` and `DEBUG` follow the precedence described above, and `I2P_ENABLED` overrides `server.i2p.enabled` unless `--i2p` is explicitly provided. `DOMAIN` supplies the public hostname for absolute URL resolution. If the request host is not trusted, resolution proceeds through `DOMAIN`, `os.Hostname()`, `$HOSTNAME`, the first public IPv6 address, and then the first public IPv4 address. `server.fqdn` is reference-only and is never used to guess a URL host; if no host resolves, absolute URLs remain empty rather than using `localhost`. On first run only, `APPLICATION_NAME` and `APPLICATION_TAGLINE` seed `yaml.d/branding.yml`, `DATABASE_DRIVER` and `DATABASE_URL` seed the database connection, and `CACHE_URL` seeds the cache connection; saved settings take precedence on later starts. Command-line flags also accept configuration, data, log, address, and port values. On Linux, root defaults are `/etc/apimgr/zipcodes`, `/var/lib/apimgr/zipcodes`, and `/var/log/apimgr/zipcodes`; a non-root process uses XDG paths. macOS and Windows use their standard application support/data directories. Containers set `CONFIG_DIR=/config/zipcodes`, `DATA_DIR=/data/zipcodes`, `CACHE_DIR=/data/zipcodes/cache`, `LOG_DIR=/data/log/zipcodes`, `DATABASE_DIR=/data/db/sqlite`, and `BACKUP_DIR=/data/backups/zipcodes` unless an operator overrides them.
 

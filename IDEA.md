@@ -30,6 +30,7 @@ owner_token: zipcodes_owner_token_qwhzkfta
 - Optional, operator-configured analytics for the supported providers; tracking remains off until a visitor consents to the Analytics category and is never loaded on Tor or I2P pages.
 - A companion client for exact lookups and requests to a server selected by the user. The client must support command-line use and interactive terminal use. Screen-reader users use the plain, line-oriented CLI output; the full-screen TUI redraw is not the screen-reader path. Separate optional builds may provide a native GUI.
 - English, Spanish, French, Arabic, German, and Italian interface translations. Arabic uses a right-to-left layout.
+- Operators may provide a shared or language-specific tagline and description for public service information; the brand title remains a single name across languages.
 - Public feeds and discovery documents that accurately describe the instance's available interfaces.
 
 The checked-in dataset comes from Ready APIs curated-us-zips at commit `64ac28b620a39d9efabe39f91dc03181a13a8a76` and is licensed CC BY 4.0. It excludes APO/FPO/DPO ZIPs. The source does not contain telephone area-code assignments, so `area_codes` is empty until a suitable source is adopted.
