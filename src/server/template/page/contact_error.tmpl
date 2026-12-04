@@ -1,0 +1,4 @@
+{{define "content" -}}
+<p role="alert"{{if .Field}} data-field="{{.Field}}"{{end}}>{{.Message}}</p>
+<p><a href="{{path .BaseURL .ContactPath}}">{{t .Lang "contact.return_contact"}}</a></p>
+{{- end}}

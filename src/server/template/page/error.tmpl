@@ -1,0 +1,11 @@
+{{define "content" -}}
+<section class="section-card" aria-labelledby="error-page-heading">
+  <p class="badge badge-error">{{.StatusCode}}</p>
+  <h2 id="error-page-heading">{{.StatusText}}</h2>
+  {{if .Message}}<p role="alert">{{.Message}}</p>{{end}}
+  <div class="cluster">
+    <a class="btn btn-primary" href="{{path .BaseURL "/"}}">{{t .Lang "web.shell.go_home"}}</a>
+    <a class="btn btn-secondary" href="{{path .BaseURL "/server/contact"}}">{{t .Lang "nav.contact"}}</a>
+  </div>
+</section>
+{{- end}}

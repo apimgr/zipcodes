@@ -1,0 +1,12 @@
+{{define "content" -}}
+<p role="alert"{{if .Field}} data-field="{{.Field}}"{{end}}>{{.Message}}</p>
+<form class="stack" method="post" action="{{path .BaseURL .ContactPath}}">
+  <input type="hidden" name="step" value="submit">
+  <input type="hidden" name="form_token" value="{{.FormToken}}">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{range .Hidden}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
+  <div class="honeypot form-group" aria-hidden="true"><label class="form-group-label">{{t .Lang "contact.honeypot"}}<input class="input honeypot-field" name="website" tabindex="-1" autocomplete="off"></label></div>
+  {{template "contact-captcha" .Captcha}}
+  <button class="btn btn-primary" type="submit" data-action="submit-loading" data-loading-text="{{t $.Lang "common.loading"}}">{{t .Lang "contact.try_again"}}</button>
+</form>
+{{- end}}

@@ -1,0 +1,52 @@
+{{define "content" -}}
+<section class="section-card" aria-labelledby="geoip-caller-heading">
+  <h2 id="geoip-caller-heading">{{t .Lang "server_pages.geoip.caller_heading"}}</h2>
+  <p>{{t .Lang "server_pages.geoip.caller_description"}}</p>
+  {{if .Caller}}
+  <dl class="info-list">
+    <dt>{{t .Lang "server_pages.geoip.ip"}}</dt><dd><code class="ip-address long-string">{{.Caller.IP}}</code></dd>
+    {{if .Caller.Country}}<dt>{{t .Lang "server_pages.geoip.country"}}</dt><dd>{{.Caller.Country}}</dd>{{end}}
+    {{if .Caller.CountryCode}}<dt>{{t .Lang "server_pages.geoip.country_code"}}</dt><dd>{{.Caller.CountryCode}}</dd>{{end}}
+    {{if .Caller.City}}<dt>{{t .Lang "server_pages.geoip.city"}}</dt><dd>{{.Caller.City}}</dd>{{end}}
+    {{if .Caller.Region}}<dt>{{t .Lang "server_pages.geoip.region"}}</dt><dd>{{.Caller.Region}}</dd>{{end}}
+    {{if or (ne .Caller.Latitude 0.0) (ne .Caller.Longitude 0.0)}}<dt>{{t .Lang "server_pages.geoip.coordinates"}}</dt><dd>{{.Caller.Latitude}}, {{.Caller.Longitude}}</dd>{{end}}
+    {{if .Caller.Timezone}}<dt>{{t .Lang "server_pages.geoip.timezone"}}</dt><dd>{{.Caller.Timezone}}</dd>{{end}}
+    {{if .Caller.ASN}}<dt>{{t .Lang "server_pages.geoip.asn"}}</dt><dd>{{.Caller.ASN}}{{if .Caller.ASNOrg}} · {{.Caller.ASNOrg}}{{end}}</dd>{{end}}
+  </dl>
+  {{else}}
+  <p class="empty-state">{{t .Lang "server_pages.geoip.caller_unavailable"}}</p>
+  {{end}}
+</section>
+<section class="section-card" aria-labelledby="geoip-lookup-heading">
+  <h2 id="geoip-lookup-heading">{{t .Lang "server_pages.geoip.lookup_heading"}}</h2>
+  <p>{{t .Lang "server_pages.geoip.lookup_description"}}</p>
+  <form class="grid" method="get" action="{{path .BaseURL "/geoip"}}">
+    <div class="form-group">
+      <label class="form-group-label" for="geoip-ip">{{t .Lang "server_pages.geoip.ip_label"}}</label>
+      <input class="input" id="geoip-ip" name="ip" type="text" value="{{.LookupIP}}" maxlength="45" inputmode="text" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="geoip-ip-help{{if .Error}} geoip-error{{end}}"{{if .Error}} aria-invalid="true"{{end}}>
+      <p class="form-help" id="geoip-ip-help">{{t .Lang "server_pages.geoip.ip_help"}}</p>
+    </div>
+    <div class="form-actions"><button class="btn btn-primary" type="submit">{{t .Lang "server_pages.geoip.submit"}}</button></div>
+  </form>
+  {{if .Error}}<p class="alert alert-error" id="geoip-error" role="alert">{{.Error}}</p>{{end}}
+  {{if .HasLookup}}
+    {{if .Result}}
+    <section aria-labelledby="geoip-result-heading">
+      <h3 id="geoip-result-heading">{{t .Lang "server_pages.geoip.result_heading"}}</h3>
+      <dl class="info-list">
+        <dt>{{t .Lang "server_pages.geoip.ip"}}</dt><dd><code class="ip-address long-string">{{.Result.IP}}</code></dd>
+        {{if .Result.Country}}<dt>{{t .Lang "server_pages.geoip.country"}}</dt><dd>{{.Result.Country}}</dd>{{end}}
+        {{if .Result.CountryCode}}<dt>{{t .Lang "server_pages.geoip.country_code"}}</dt><dd>{{.Result.CountryCode}}</dd>{{end}}
+        {{if .Result.City}}<dt>{{t .Lang "server_pages.geoip.city"}}</dt><dd>{{.Result.City}}</dd>{{end}}
+        {{if .Result.Region}}<dt>{{t .Lang "server_pages.geoip.region"}}</dt><dd>{{.Result.Region}}</dd>{{end}}
+        {{if or (ne .Result.Latitude 0.0) (ne .Result.Longitude 0.0)}}<dt>{{t .Lang "server_pages.geoip.coordinates"}}</dt><dd>{{.Result.Latitude}}, {{.Result.Longitude}}</dd>{{end}}
+        {{if .Result.Timezone}}<dt>{{t .Lang "server_pages.geoip.timezone"}}</dt><dd>{{.Result.Timezone}}</dd>{{end}}
+        {{if .Result.ASN}}<dt>{{t .Lang "server_pages.geoip.asn"}}</dt><dd>{{.Result.ASN}}{{if .Result.ASNOrg}} · {{.Result.ASNOrg}}{{end}}</dd>{{end}}
+      </dl>
+    </section>
+    {{else}}
+    <p class="empty-state" role="status">{{t .Lang "server_pages.geoip.no_result"}}</p>
+    {{end}}
+  {{end}}
+</section>
+{{- end}}

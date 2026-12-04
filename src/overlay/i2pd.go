@@ -1,0 +1,145 @@
+package overlay
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"time"
+)
+
+func i2pdConfig(samPort int, logPath string) string {
+	return fmt.Sprintf(`daemon = false
+ipv4 = true
+ipv6 = false
+notransit = true
+floodfill = false
+log = file
+logfile = %s
+loglevel = warn
+
+[http]
+enabled = false
+[httpproxy]
+enabled = false
+[socksproxy]
+enabled = false
+[sam]
+enabled = true
+address = 127.0.0.1
+port = %d
+[bob]
+enabled = false
+[i2cp]
+enabled = false
+[i2pcontrol]
+enabled = false
+[upnp]
+enabled = false
+`, logPath, samPort)
+}
+
+func (s *I2PService) startI2PD(binary string) (string, error) {
+	configDir := filepath.Join(s.paths.Config, "i2p")
+	dataDir := filepath.Join(s.paths.Data, "i2p")
+	configPath := filepath.Join(configDir, "i2pd.conf")
+	tunnelConfig := filepath.Join(configDir, "tunnels.conf")
+	tunnelDir := filepath.Join(configDir, "tunnels.d")
+	pidPath := filepath.Join(dataDir, "i2pd.pid")
+	if err := reapStaleI2PD(pidPath, binary); err != nil {
+		return "", err
+	}
+	samPort, err := unusedPort()
+	if err != nil {
+		return "", err
+	}
+	if err := atomicPrivateWrite(configPath, []byte(i2pdConfig(samPort, filepath.Join(s.paths.Logs, "i2pd.log")))); err != nil {
+		return "", fmt.Errorf("write i2pd.conf: %w", err)
+	}
+	if err := atomicPrivateWrite(tunnelConfig, nil); err != nil {
+		return "", fmt.Errorf("write tunnels.conf: %w", err)
+	}
+	if err := os.RemoveAll(tunnelDir); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(tunnelDir, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(tunnelDir, 0o700); err != nil {
+		return "", err
+	}
+	cmd := exec.Command(binary, "--conf", configPath, "--tunconf", tunnelConfig, "--tunnelsdir", tunnelDir, "--datadir", dataDir, "--pidfile", pidPath)
+	setParentDeathSignal(cmd)
+	if err := cmd.Start(); err != nil {
+		return "", fmt.Errorf("start dedicated i2pd: %w", err)
+	}
+	exited := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(exited) }()
+	s.i2pd, s.i2pdExited = cmd, exited
+	address := fmt.Sprintf("127.0.0.1:%d", samPort)
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
+		conn, _, probeErr := samDial(ctx, address)
+		cancel()
+		if probeErr == nil {
+			_ = conn.Close()
+			return address, nil
+		}
+		select {
+		case <-exited:
+			return "", fmt.Errorf("i2pd exited before SAM became ready: %v", cmd.ProcessState)
+		case <-s.ctx.Done():
+			stopI2PD(cmd, exited)
+			return "", s.ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			stopI2PD(cmd, exited)
+			return "", errors.New("i2pd SAM port did not become ready within 60 seconds; inspect i2pd.log")
+		}
+	}
+}
+
+func unusedPort() (int, error) {
+	listener, port, err := allocateBackendListener()
+	if err != nil {
+		return 0, err
+	}
+	_ = listener.Close()
+	return port, nil
+}
+
+func atomicPrivateWrite(path string, data []byte) error {
+	file, err := os.CreateTemp(filepath.Dir(path), ".i2p-config-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(file.Name()) }()
+	if err := file.Chmod(0o600); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(file.Name(), path); err != nil {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(path))
+	if err == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
+	}
+	return nil
+}

@@ -1,0 +1,6 @@
+{{define "body" -}}
+  {{template "public/header" .}}
+  <main id="main-content" class="site-main{{if .IsHome}} page-home{{end}}">{{template "content" .}}</main>
+  {{template "public/footer" .}}
+  {{template "public/nav_drawer" .}}
+{{- end}}

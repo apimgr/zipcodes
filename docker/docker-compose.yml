@@ -15,12 +15,9 @@ services:
     pull_policy: always
     logging: *default-logging
     environment:
-      ADDRESS: 0.0.0.0
-      CONFIG_DIR: /config/zipcodes
-      DATA_DIR: /data/zipcodes
-      LOGS_DIR: /data/log/zipcodes
+      LISTEN: "[::]"
       PORT: 80
-      TZ: America/New_York
+      TZ: ${TZ:-America/New_York}
     volumes:
       - ./volumes/config:/config:z
       - ./volumes/data:/data:z

@@ -1,0 +1,10 @@
+{{define "content" -}}
+<section class="section-card" aria-labelledby="security-thanks">
+  <h2 id="security-thanks">{{t .Lang "server_pages.security.researchers"}}</h2>
+  {{if .Entries}}
+  <div class="table-wrapper"><table class="data-table"><thead><tr><th scope="col">{{t .Lang "server_pages.security.researcher"}}</th><th scope="col">{{t .Lang "server_pages.security.severity"}}</th><th scope="col">{{t .Lang "server_pages.security.disclosure_date"}}</th></tr></thead><tbody>
+    {{range .Entries}}<tr><th scope="row">{{.Credit}}</th><td>{{.Severity}}</td><td><time datetime="{{.Date}}">{{.Date}}</time></td></tr>{{end}}
+  </tbody></table></div>
+  {{else}}<p>{{t .Lang "server_pages.security.no_researchers"}}</p>{{end}}
+</section>
+{{- end}}

@@ -12,7 +12,8 @@ Zipcodes is a public, read-only service for searching United States ZIP codes by
 
 - Exact ZIP lookup, city/state search, autocomplete, statistics, and radius search.
 - Public read-only REST and GraphQL APIs with interactive documentation.
-- Server-rendered, mobile-friendly search pages that work without JavaScript.
+- A server-rendered homepage linking to the mobile-friendly ZIP search at `/search` and API documentation.
+- Contact and private security-report workflows that work without JavaScript.
 - Always-active caller GeoIP lookup when local databases are available, plus optional Tor and I2P service exposure.
 - Companion CLI with interactive terminal mode and separate optional GUI builds.
 - Six embedded interface languages: English, Spanish, French, Arabic, German, and Italian.
@@ -114,7 +115,7 @@ The server reads `server.yml`, byte-sorted `server.d/` drop-ins, and the separat
 - REST base: `/api/{api_version}` (default `v1`); discover the active version at `/api/autodiscover`.
 - OpenAPI JSON: `/api/{api_version}/server/swagger`; browser reference: `/server/docs/swagger`.
 - GraphQL: `/api/{api_version}/server/graphql`; browser interface: `/server/docs/graphql`.
-- Read-only ZIP search pages are available at `/` and `/search`.
+- The homepage is at `/`; read-only ZIP search is available at `/search` and works without JavaScript.
 
 The project does not publish a hosted API URL. See the [API reference](docs/api.md), [security guide](docs/security.md), and [integrations guide](docs/integrations.md) for discovery, authentication, monitoring, and reporting details.
 

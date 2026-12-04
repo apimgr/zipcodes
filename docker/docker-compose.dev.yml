@@ -1,4 +1,4 @@
-name: zipcodes-dev
+name: zipcodes
 
 x-logging: &default-logging
   options:
@@ -15,14 +15,11 @@ services:
     pull_policy: always
     logging: *default-logging
     environment:
-      ADDRESS: 0.0.0.0
-      CONFIG_DIR: /config/zipcodes
-      DATA_DIR: /data/zipcodes
       DEBUG: true
-      LOGS_DIR: /data/log/zipcodes
+      LISTEN: "[::]"
       MODE: development
       PORT: 80
-      TZ: America/New_York
+      TZ: ${TZ:-America/New_York}
     volumes:
       - ./volumes/config:/config
       - ./volumes/data:/data
@@ -35,9 +32,9 @@ services:
       retries: 3
       start_period: 90s
     networks:
-      - zipcodes-dev
+      - zipcodes
 
 networks:
-  zipcodes-dev:
-    name: zipcodes-dev
+  zipcodes:
+    name: zipcodes
     external: false

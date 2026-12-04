@@ -13,8 +13,9 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
+RUN go generate ./src/swagger
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -buildvcs=false -trimpath \
-    -ldflags "-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildDate=${BUILD_DATE}'" \
+    -ldflags "-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'" \
     -o /app/binary/zipcodes ./src
 
 FROM alpine:latest
@@ -25,7 +26,7 @@ ARG BUILD_EPOCH
 ARG COMMIT_ID
 ARG LICENSE=MIT
 
-RUN apk add --no-cache git curl bash tini tor ca-certificates tzdata
+RUN apk add --no-cache git curl bash tini tor i2pd ca-certificates tzdata
 
 COPY --from=builder /app/binary/zipcodes /usr/local/bin/zipcodes
 COPY docker/rootfs/ /

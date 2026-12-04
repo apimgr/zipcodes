@@ -1,0 +1,7 @@
+{{define "public/nav" -}}
+    <nav class="nav-links" id="navigation" aria-label="{{t .Lang "web.shell.main_navigation"}}">
+      <a class="nav-link" href="{{path .BaseURL "/"}}"{{if eq .CurrentPath "/"}} aria-current="page"{{end}}>{{t .Lang "web.shell.home"}}</a>
+      <a class="nav-link" href="{{path .BaseURL "/search"}}"{{if eq .CurrentPath "/search"}} aria-current="page"{{end}}>{{t .Lang "web.shell.zip_search"}}</a>
+    </nav>
+    <label class="nav-toggle" for="nav-toggle" aria-label="{{t .Lang "web.shell.open_navigation"}}">☰</label>
+{{- end}}

@@ -1,0 +1,10 @@
+{{define "content" -}}
+{{if .CustomPolicy}}
+<section class="section-card" aria-labelledby="security-policy-custom"><h2 id="security-policy-custom">{{t .Lang "server_pages.security.policy_title"}}</h2>{{.CustomPolicy}}</section>
+{{else}}
+<section class="section-card" aria-labelledby="scope"><h2 id="scope">{{t .Lang "server_pages.security.scope_title"}}</h2><p>{{t .Lang "server_pages.security.scope_text"}}</p></section>
+<section class="section-card" aria-labelledby="out-of-scope"><h2 id="out-of-scope">{{t .Lang "server_pages.security.out_of_scope_title"}}</h2><p>{{t .Lang "server_pages.security.out_of_scope_text"}}</p></section>
+<section class="section-card" aria-labelledby="disclosure"><h2 id="disclosure">{{t .Lang "server_pages.security.disclosure_title"}}</h2><p>{{t .Lang "server_pages.security.disclosure_text"}}</p><p><a href="{{path .BaseURL "/server/security"}}">{{t .Lang "server_pages.security.reporting_info"}}</a></p></section>
+<section class="section-card" aria-labelledby="safe-harbor"><h2 id="safe-harbor">{{t .Lang "server_pages.security.safe_harbor_title"}}</h2><p>{{t .Lang "server_pages.security.safe_harbor_text"}}</p></section>
+{{end}}
+{{- end}}

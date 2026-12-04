@@ -1,3 +1,6 @@
+# gitignore created on 09/03/26 at 14:53
+ignoredirmessage
+
 # ============================================
 # Binaries & Build Artifacts
 # ============================================
@@ -10,6 +13,7 @@ releases/
 *.test
 dist/
 build/
+site/
 
 # Build markers and status files
 .build_failed
@@ -69,6 +73,8 @@ backups/
 # Cache files
 cache/
 *.cache
+!src/cache/
+!src/cache/**
 
 # ============================================
 # Operating System Files
@@ -154,6 +160,7 @@ coverage.html
 !.env.example
 
 # Secret files
+**/secrets.yml
 *.pem
 *.key
 *.crt
@@ -310,4 +317,3 @@ Temporary Items
 # ignore work in progress files
 **/*.rewrite.sh
 **/*.refactor.sh
-

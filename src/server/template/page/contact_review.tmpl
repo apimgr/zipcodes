@@ -1,0 +1,16 @@
+{{define "content" -}}
+<section class="contact-review" aria-labelledby="review-heading">
+  <h2 id="review-heading">{{t .Lang "contact.confirm_details"}}</h2>
+  <p>{{t .Lang "contact.review_email"}}: <strong>{{.Email}}</strong></p>
+  <p>{{t .Lang "contact.review_type"}}: {{.Type}}</p>
+  <p>{{t .Lang "contact.review_subject"}}: {{.Subject}}</p>
+  <form class="stack" method="post" action="{{path .BaseURL .ContactPath}}">
+    <input type="hidden" name="step" value="confirm"><input type="hidden" name="review_token" value="{{.ReviewToken}}">
+    {{range .ConfirmFields}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
+    <label class="check"><input class="check-box" type="checkbox" name="confirmed" value="true" required><span class="check-label">{{t .Lang "contact.review_confirm"}} <span class="badge badge-error">{{t .Lang "common.required"}}</span></span></label>
+    <button class="btn btn-primary" type="submit" data-action="submit-loading" data-loading-text="{{t $.Lang "common.loading"}}">{{t .Lang "contact.confirm_details"}}</button>
+  </form>
+</section>
+<form id="contact-edit" method="post" action="{{path .BaseURL .ContactPath}}"><input type="hidden" name="step" value="edit"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-secondary" type="submit" data-action="submit-loading" data-loading-text="{{t $.Lang "common.loading"}}">{{t .Lang "contact.edit"}}</button></form>
+{{range .EditFields}}<input form="contact-edit" type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
+{{- end}}

@@ -1,0 +1,3 @@
+{{define "code-block" -}}
+<div class="code-block"><pre><code class="monospace-data">{{.Value}}</code></pre><button class="copy-btn" type="button" data-js-copy data-copy="{{.Value}}" data-copied-label="{{t .Lang "common.copied"}}" aria-live="polite">{{t .Lang "server_pages.mcp.copy"}}</button></div>
+{{- end}}

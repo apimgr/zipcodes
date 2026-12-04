@@ -1,0 +1,9 @@
+{{define "public/header" -}}
+  <input class="nav-checkbox" type="checkbox" id="nav-toggle" aria-label="{{t .Lang "web.shell.open_navigation"}}">
+  <header class="site-header">
+    <a class="site-brand" href="{{path .BaseURL "/"}}">{{if .BrandLogoURL}}<img class="icon-xl" src="{{path .BaseURL .BrandLogoURL}}" alt="{{.BrandTitle}}">{{else}}{{.BrandTitle}}{{end}}</a>
+    {{template "public/nav" .}}
+    {{template "public/actions_guest" .}}
+    {{if .BrandHeader}}<div class="site-banner">{{.BrandHeader}}</div>{{end}}
+  </header>
+{{- end}}

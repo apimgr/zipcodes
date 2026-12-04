@@ -7,16 +7,17 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+
+	"github.com/apimgr/zipcodes/src/common/i18n"
 )
 
 // MeHandler returns a request-scoped lookup for the caller's address.
 func MeHandler(w http.ResponseWriter, r *http.Request) {
 	ip := getClientIP(r)
-	location := &Location{IP: ip}
-	if parsed := net.ParseIP(ip); parsed != nil && isPublicAddress(parsed) {
-		if found, err := LookupIP(ip); err == nil && found != nil {
-			location = found
-		}
+	location, err := LookupOrIP(ip)
+	if err != nil {
+		writeGeoIPError(w, http.StatusBadRequest, i18n.FromContext(r.Context()))
+		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	encoder := json.NewEncoder(w)
@@ -33,9 +34,9 @@ func LookupHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Perform lookup
-	location, err := LookupIP(ip)
+	location, err := LookupOrIP(ip)
 	if err != nil {
-		writeGeoIPError(w, http.StatusServiceUnavailable)
+		writeGeoIPError(w, http.StatusBadRequest, i18n.FromContext(r.Context()))
 		return
 	}
 
@@ -51,15 +52,15 @@ func LookupTextHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Perform lookup
-	location, err := LookupIP(ip)
+	location, err := LookupOrIP(ip)
 	if err != nil {
-		http.Error(w, "GeoIP lookup is unavailable", http.StatusServiceUnavailable)
+		writeGeoIPError(w, http.StatusBadRequest, i18n.FromContext(r.Context()))
 		return
 	}
 
 	// Return text response
-	w.Header().Set("Content-Type", "text/plain")
-	response := formatTextResponse(location)
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	response := formatTextResponse(location, i18n.FromContext(r.Context()))
 	if _, err := w.Write([]byte(response)); err != nil {
 		return
 	}
@@ -68,7 +69,7 @@ func LookupTextHandler(w http.ResponseWriter, r *http.Request) {
 // BatchLookupHandler handles batch GeoIP lookups
 func BatchLookupHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		http.Error(w, i18n.T(i18n.FromContext(r.Context()), "errors.method_not_allowed", nil), http.StatusMethodNotAllowed)
 		return
 	}
 
@@ -77,20 +78,20 @@ func BatchLookupHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&request); err != nil {
-		writeGeoIPError(w, http.StatusBadRequest)
+		writeGeoIPError(w, http.StatusBadRequest, i18n.FromContext(r.Context()))
 		return
 	}
 
 	// Limit batch size
 	if len(request.IPs) > 100 {
-		writeGeoIPError(w, http.StatusBadRequest)
+		writeGeoIPError(w, http.StatusBadRequest, i18n.FromContext(r.Context()))
 		return
 	}
 
 	// Perform lookups
 	results := make([]*Location, 0, len(request.IPs))
 	for _, ip := range request.IPs {
-		location, err := LookupIP(ip)
+		location, err := LookupOrIP(ip)
 		if err != nil {
 			results = append(results, &Location{IP: ip})
 			continue
@@ -116,8 +117,12 @@ func getClientIP(r *http.Request) string {
 }
 
 // formatTextResponse formats a Location as plain text
-func formatTextResponse(loc *Location) string {
+func formatTextResponse(loc *Location, languages ...string) string {
 	var sb strings.Builder
+	language := "en"
+	if len(languages) > 0 {
+		language = languages[0]
+	}
 
 	sb.WriteString("IP: " + loc.IP + "\n")
 
@@ -131,6 +136,9 @@ func formatTextResponse(loc *Location) string {
 
 	if loc.City != "" {
 		sb.WriteString("City: " + loc.City + "\n")
+	}
+	if loc.Region != "" {
+		sb.WriteString(i18n.T(language, "server_pages.geoip.region", nil) + ": " + loc.Region + "\n")
 	}
 
 	if loc.Latitude != 0 || loc.Longitude != 0 {
@@ -207,11 +215,15 @@ func writeGeoIPJSON(w http.ResponseWriter, status int, data interface{}) {
 	_ = encoder.Encode(data)
 }
 
-func writeGeoIPError(w http.ResponseWriter, status int) {
+func writeGeoIPError(w http.ResponseWriter, status int, languages ...string) {
+	language := "en"
+	if len(languages) > 0 {
+		language = languages[0]
+	}
 	writeGeoIPJSON(w, status, map[string]interface{}{
 		"ok":      false,
 		"error":   "GEOIP_LOOKUP_FAILED",
-		"message": "The GeoIP lookup could not be completed.",
+		"message": i18n.T(language, "errors.service_unavailable", nil),
 		"details": map[string]interface{}{},
 	})
 }

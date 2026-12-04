@@ -1,0 +1,4 @@
+{{define "scripts" -}}
+  {{if not .NoJS}}{{.TrackingNoscript}}{{end}}
+  {{if not .NoJS}}<script{{if .CSPNonce}} nonce="{{.CSPNonce}}"{{end}} src="{{asset .BaseURL "/static/js/app.js" .BuildStamp}}" defer></script>{{end}}
+{{- end}}

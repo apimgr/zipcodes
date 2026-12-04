@@ -1,14 +1,110 @@
 package geoip
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/apimgr/zipcodes/src/common/health"
+	"github.com/oschwald/maxminddb-golang"
 )
+
+func TestGeoIPDatabaseHealthRegistry(t *testing.T) {
+	instanceMu.Lock()
+	previous := instance
+	instance = nil
+	instanceMu.Unlock()
+	t.Cleanup(func() {
+		instanceMu.Lock()
+		instance = previous
+		instanceMu.Unlock()
+	})
+	if got := DatabaseHealth(); len(got) != 0 {
+		t.Fatalf("health without a loaded instance = %#v", got)
+	}
+	if DatabaseAvailable("country") {
+		t.Fatal("unloaded country database reports available")
+	}
+	instanceMu.Lock()
+	instance = &GeoIP{}
+	instanceMu.Unlock()
+	if got := DatabaseHealth(); got["geoip_city_ipv4"] != "degraded" || got["geoip_city_ipv6"] != "degraded" || got["geoip_country"] != "degraded" || got["geoip_asn"] != "degraded" {
+		t.Fatalf("health without readers = %#v", got)
+	}
+	registry := health.NewRegistry()
+	if err := RegisterHealthChecks(registry); err != nil {
+		t.Fatal(err)
+	}
+	results := registry.Results()
+	if len(results) != 4 || results[0].Key != "geoip_city_ipv4" || results[0].Status != "degraded" || results[0].Critical || results[1].Key != "geoip_city_ipv6" || results[2].Key != "geoip_country" || results[3].Key != "geoip_asn" {
+		t.Fatalf("health registry results = %#v", results)
+	}
+	if err := RegisterHealthChecks(registry); err == nil {
+		t.Fatal("duplicate GeoIP checks were accepted")
+	}
+	directory := t.TempDir()
+	paths := [4]string{
+		filepath.Join(directory, "dbip-city-ipv4.mmdb"),
+		filepath.Join(directory, "dbip-city-ipv6.mmdb"),
+		filepath.Join(directory, "user-country.mmdb"),
+		filepath.Join(directory, "origin-asn.mmdb"),
+	}
+	databaseIDs := []string{"city_ipv4", "city_ipv6", "country", "asn"}
+	for index, path := range paths {
+		if err := os.WriteFile(path, []byte("test"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeLastUpdated(directory, databaseIDs[index], time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	instanceMu.Lock()
+	instance = &GeoIP{
+		cityIPv4DB: &maxminddb.Reader{}, cityIPv6DB: &maxminddb.Reader{}, countryDB: &maxminddb.Reader{}, asnDB: &maxminddb.Reader{},
+		paths: paths,
+	}
+	instanceMu.Unlock()
+	if got := DatabaseHealth(); got["geoip_city_ipv4"] != "ok" || got["geoip_city_ipv6"] != "ok" || got["geoip_country"] != "ok" || got["geoip_asn"] != "ok" {
+		t.Fatalf("health with current database files = %#v", got)
+	}
+	if !DatabaseAvailable("country") || DatabaseAvailable("unknown") {
+		t.Fatal("database availability did not reflect the loaded country reader")
+	}
+	if err := os.WriteFile(filepath.Join(directory, "country.update_failed"), []byte("2026-01-01T00:00:00Z\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := DatabaseHealth(); got["geoip_city_ipv4"] != "ok" || got["geoip_city_ipv6"] != "ok" || got["geoip_country"] != "degraded" || got["geoip_asn"] != "ok" {
+		t.Fatalf("independent health after country update failure = %#v", got)
+	}
+	if err := os.Remove(filepath.Join(directory, "country.update_failed")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeLastUpdated(directory, "city_ipv4", time.Now().UTC().Add(-22*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got := DatabaseHealth(); got["geoip_city_ipv4"] != "degraded" || got["geoip_city_ipv6"] != "ok" || got["geoip_country"] != "ok" || got["geoip_asn"] != "ok" {
+		t.Fatalf("independent health with stale IPv4 data = %#v", got)
+	}
+	if err := os.Remove(filepath.Join(directory, "asn.last_updated")); err != nil {
+		t.Fatal(err)
+	}
+	if got := DatabaseHealth(); got["geoip_city_ipv4"] != "degraded" || got["geoip_city_ipv6"] != "ok" || got["geoip_country"] != "ok" || got["geoip_asn"] != "degraded" {
+		t.Fatalf("independent health without ASN update marker = %#v", got)
+	}
+	instanceMu.Lock()
+	instance.paths[3] = filepath.Join(directory, "missing.mmdb")
+	instanceMu.Unlock()
+	if got := DatabaseHealth(); got["geoip_asn"] != "degraded" {
+		t.Fatalf("health with missing database file = %#v", got)
+	}
+}
 
 func TestGeoIPLookupLifecycle(t *testing.T) {
 	var nilGeoIP *GeoIP
@@ -44,15 +140,15 @@ func TestGeoIPLookupLifecycle(t *testing.T) {
 
 func TestGeoIPHandlersAndFormatting(t *testing.T) {
 	instance = nil
-	request := httptest.NewRequest(http.MethodGet, "/?ip=invalid", nil)
+	request := httptest.NewRequest(http.MethodGet, "/?ip=192.0.2.1", nil)
 	response := httptest.NewRecorder()
 	LookupHandler(response, request)
-	if response.Code != http.StatusServiceUnavailable {
+	if response.Code != http.StatusOK {
 		t.Fatalf("lookup status = %d", response.Code)
 	}
 	response = httptest.NewRecorder()
 	LookupTextHandler(response, request)
-	if response.Code != http.StatusServiceUnavailable {
+	if response.Code != http.StatusOK {
 		t.Fatalf("text lookup status = %d", response.Code)
 	}
 	if getClientIP(httptest.NewRequest(http.MethodGet, "/", nil)) == "" {
@@ -70,12 +166,26 @@ func TestGeoIPHandlersAndFormatting(t *testing.T) {
 		t.Fatalf("untrusted X-Real-IP was honored: %q", got)
 	}
 
-	location := &Location{IP: "192.0.2.1", Country: "Example", CountryCode: "EX", City: "Town", Latitude: 1.25, Longitude: -2.5, Timezone: "UTC", ASN: 42, ASNOrg: "Example Net"}
+	location := &Location{IP: "192.0.2.1", Country: "Example", CountryCode: "EX", City: "Town", Region: "Region One", Latitude: 1.25, Longitude: -2.5, Timezone: "UTC", ASN: 42, ASNOrg: "Example Net"}
 	formatted := formatTextResponse(location)
-	for _, field := range []string{"IP:", "Country: Example (EX)", "City: Town", "Coordinates: 1.25, -2.5", "Timezone: UTC", "ASN: 42 (Example Net)"} {
+	for _, field := range []string{"IP:", "Country: Example (EX)", "City: Town", "Region: Region One", "Coordinates: 1.25, -2.5", "Timezone: UTC", "ASN: 42 (Example Net)"} {
 		if !strings.Contains(formatted, field) {
 			t.Errorf("text response omitted %q: %s", field, formatted)
 		}
+	}
+	encoded, err := json.Marshal(location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(encoded, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result["region"] != "Region One" {
+		t.Errorf("JSON location region = %#v, want %q", result["region"], "Region One")
+	}
+	if _, exists := result["state2"]; exists {
+		t.Error("JSON location exposed raw state2 instead of the normalized region")
 	}
 	if formatFloat(1) != "1" || formatFloat(0) != "0" || formatUint(4) != "4" {
 		t.Fatal("number formatting mismatch")
@@ -107,17 +217,17 @@ func TestGeoIPHandlersAndFormatting(t *testing.T) {
 func TestDatabaseDownloadHelpers(t *testing.T) {
 	dir := t.TempDir()
 	paths := GetDatabasePaths(dir)
-	if !strings.Contains(paths.CityIPv4DB, filepath.Join("security", "geoip", "dbip-city-ipv4.mmdb")) {
+	if !strings.Contains(paths.CityIPv4DB, filepath.Join("security", "geoip", "dbip-city-ipv4.mmdb")) || filepath.Base(paths.CountryDB) != "user-country.mmdb" || filepath.Base(paths.ASNDB) != "origin-asn.mmdb" {
 		t.Fatalf("database path = %#v", paths)
 	}
 	if DatabasesExist(dir) {
 		t.Fatal("DatabasesExist true before files were created")
 	}
-	if err := os.MkdirAll(filepath.Dir(paths.CityIPv4DB), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(paths.CityIPv4DB), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{paths.CityIPv4DB, paths.CityIPv6DB, paths.CountryDB, paths.ASNDB} {
-		if err := os.WriteFile(path, []byte("db"), 0600); err != nil {
+		if err := os.WriteFile(path, []byte("db"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -130,7 +240,7 @@ func TestDatabaseDownloadHelpers(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = w.Write([]byte("database"))
+		_, _ = w.Write([]byte(r.URL.Path[1:]))
 	}))
 	defer server.Close()
 	destination := filepath.Join(t.TempDir(), "db.mmdb")
@@ -140,8 +250,129 @@ func TestDatabaseDownloadHelpers(t *testing.T) {
 	if err := downloadFile(server.URL+"/missing", filepath.Join(t.TempDir(), "missing.mmdb")); err == nil {
 		t.Fatal("downloadFile accepted HTTP 404")
 	}
+	destination = filepath.Join(t.TempDir(), "verified.mmdb")
+	validator := func(path string) bool {
+		data, err := os.ReadFile(path)
+		return err == nil && string(data) == "valid-mmdb"
+	}
+	if err := downloadValidatedFile(server.URL+"/valid-mmdb", destination, validator); err != nil {
+		t.Fatal(err)
+	}
+	if err := downloadValidatedFile(server.URL+"/invalid", destination, validator); err == nil {
+		t.Fatal("invalid MMDB candidate was accepted")
+	}
+	contents, err := os.ReadFile(destination)
+	if err != nil || string(contents) != "valid-mmdb" {
+		t.Fatalf("invalid candidate replaced existing database: %q, %v", contents, err)
+	}
 	if defaultTimeout <= 0 {
 		t.Fatal("invalid timeout")
 	}
 }
 
+func TestDownloadSelectedDatabasesContextStopsBeforeCreatingFiles(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	destination := filepath.Join(t.TempDir(), "geoip")
+	if _, err := DownloadSelectedDatabasesContext(ctx, destination, true, true, true); err != context.Canceled {
+		t.Fatalf("canceled download error = %v, want context.Canceled", err)
+	}
+	if _, err := os.Stat(destination); !os.IsNotExist(err) {
+		t.Fatalf("canceled download created destination: err=%v", err)
+	}
+}
+
+func TestDownloadSelectedDatabasesDoesNotWriteProgressToConsole(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalStdout := os.Stdout
+	os.Stdout = writer
+	t.Cleanup(func() {
+		os.Stdout = originalStdout
+		_ = writer.Close()
+		_ = reader.Close()
+	})
+
+	destination := filepath.Join(t.TempDir(), "geoip")
+	_, downloadErr := downloadSelectedDatabasesContext(context.Background(), destination, false, true, false, func(context.Context, string, string) error {
+		return os.ErrPermission
+	})
+
+	os.Stdout = originalStdout
+	if downloadErr == nil {
+		t.Fatal("failed download did not return an error")
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	output, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(output) != 0 {
+		t.Fatalf("GeoIP download wrote to console: %q", output)
+	}
+}
+
+func TestCityRegionPrefersTrimmedState1ThenState2(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		record cityRecord
+		want   string
+	}{
+		{name: "state1 wins", record: cityRecord{State1: "  First level  ", State2: "Second level"}, want: "First level"},
+		{name: "state2 fallback", record: cityRecord{State1: "  ", State2: "  Second level  "}, want: "Second level"},
+		{name: "both absent", record: cityRecord{State1: " ", State2: "\t"}, want: ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := cityRegion(test.record); got != test.want {
+				t.Fatalf("cityRegion(%+v) = %q, want %q", test.record, got, test.want)
+			}
+		})
+	}
+}
+
+func TestSaneMMDBMetadata(t *testing.T) {
+	valid := maxminddb.Metadata{
+		DatabaseType: "city ipv4", BinaryFormatMajorVersion: 2, IPVersion: 4,
+		NodeCount: 1, RecordSize: 24, BuildEpoch: 1,
+	}
+	if !saneMMDBMetadata(valid, time.Unix(2, 0)) {
+		t.Fatal("valid MMDB metadata was rejected")
+	}
+	invalid := valid
+	invalid.DatabaseType = ""
+	if saneMMDBMetadata(invalid, time.Unix(2, 0)) {
+		t.Fatal("empty database type was accepted")
+	}
+	invalid = valid
+	invalid.BuildEpoch = uint(time.Now().Add(48 * time.Hour).Unix())
+	if saneMMDBMetadata(invalid, time.Now()) {
+		t.Fatal("future build epoch was accepted")
+	}
+}
+
+func TestExpectedMMDBUsesSourceSpecificNamesTypesAndAddresses(t *testing.T) {
+	for _, test := range []struct {
+		filename string
+		typeName string
+		address  string
+	}{
+		{"dbip-city-ipv4.mmdb", "city ipv4", "8.8.8.8"},
+		{"dbip-city-ipv6.mmdb", "city ipv6", "2001:4860:4860::8888"},
+		{"user-country.mmdb", "Country (compat=GeoLite2-Country)", "8.8.8.8"},
+		{"origin-asn.mmdb", "ASN (compat=GeoLite2-ASN)", "8.8.8.8"},
+	} {
+		gotType, gotAddress, ok := expectedMMDB(test.filename)
+		if !ok || gotType != test.typeName || gotAddress.String() != test.address {
+			t.Errorf("expectedMMDB(%q) = %q, %v, %t; want %q, %s, true", test.filename, gotType, gotAddress, ok, test.typeName, test.address)
+		}
+	}
+	for _, filename := range []string{"iptoasn-country.mmdb", "iptoasn-asn.mmdb"} {
+		if _, _, ok := expectedMMDB(filename); ok {
+			t.Errorf("legacy source filename %q was accepted", filename)
+		}
+	}
+}

@@ -10,7 +10,7 @@ func TestModesAndPresentation(t *testing.T) {
 	if err := Initialize("dev"); err != nil {
 		t.Fatal(err)
 	}
-	if !IsDevelopment() || IsProduction() || !ShouldShowDebugEndpoints() || ShouldCacheTemplates() || ShouldCacheStaticFiles() || !ShouldEnableAutoReload() || !ShouldEnableProfiling() {
+	if !IsDevelopment() || IsProduction() || ShouldShowDebugEndpoints() || ShouldCacheTemplates() || ShouldCacheStaticFiles() || !ShouldEnableAutoReload() || ShouldEnableProfiling() {
 		t.Fatal("development mode flags are inconsistent")
 	}
 	if got := GetCacheHeaders(); got["Cache-Control"] != "no-cache, no-store, must-revalidate" {
@@ -22,7 +22,7 @@ func TestModesAndPresentation(t *testing.T) {
 	if detail := GetPanicRecoveryDetail("panic"); !strings.Contains(detail, "Panic: panic") {
 		t.Fatalf("panic detail = %q", detail)
 	}
-	if (Development).String() != "development" {
+	if Development.String() != "development" {
 		t.Fatal("mode string mismatch")
 	}
 	if err := Initialize("prod"); err != nil {
@@ -57,4 +57,45 @@ func TestModeEnvironmentInitialization(t *testing.T) {
 	if !IsDevelopment() {
 		t.Fatal("CLI mode did not take priority")
 	}
+}
+
+func TestDebugModeAndFlagPrecedence(t *testing.T) {
+	t.Setenv("MODE", "")
+	t.Setenv("DEBUG", "")
+	if err := Initialize("", "debug"); err != nil {
+		t.Fatal(err)
+	}
+	if !IsDebugMode() || !IsDebugEnabled() || !ShouldShowDebugEndpoints() || !ShouldEnableProfiling() {
+		t.Fatal("debug mode did not enable its default debug flag")
+	}
+	if GetLogLevel() != "debug" || !ShouldEnableAutoReload() || GetCacheHeaders()["Cache-Control"] != "no-cache, no-store, must-revalidate" {
+		t.Fatal("debug mode did not inherit development diagnostics")
+	}
+	t.Setenv("DEBUG", "false")
+	if err := Initialize("", "debug"); err != nil {
+		t.Fatal(err)
+	}
+	if !IsDebugMode() || IsDebugEnabled() {
+		t.Fatal("explicit DEBUG=false did not override debug mode default")
+	}
+	SetDebugEnabled(true)
+	if !ShouldShowDebugEndpoints() || !ShouldEnableProfiling() {
+		t.Fatal("explicit debug flag did not enable diagnostics")
+	}
+}
+
+func TestModeConfigFallbackAndCLIOverride(t *testing.T) {
+	t.Setenv("MODE", "")
+	t.Setenv("DEBUG", "false")
+	if err := Initialize("", "development"); err != nil || !IsDevelopment() {
+		t.Fatalf("config mode fallback = %s, %v", Get(), err)
+	}
+	if err := Initialize("production", "debug"); err != nil || !IsProduction() {
+		t.Fatalf("CLI mode precedence = %s, %v", Get(), err)
+	}
+	SetDebugEnabled(true)
+	if GetLogLevel() != "debug" || !strings.Contains(GetErrorDetail(errors.New("detail")), "Stack trace:") {
+		t.Fatal("debug flag did not enable diagnostics in production mode")
+	}
+	SetDebugEnabled(false)
 }

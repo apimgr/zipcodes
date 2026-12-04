@@ -1,0 +1,8 @@
+{{define "content" -}}
+<section class="section-card" aria-labelledby="report-status">
+  <h2 id="report-status">{{t .Lang "server_pages.security.triage_status"}}</h2>
+  <p>{{.Status}}</p>
+  {{if .Comment}}<h3>{{t .Lang "server_pages.security.maintainer_update"}}</h3><p>{{.Comment}}</p>{{end}}
+  {{if .DisclosureDate}}<h3>{{t .Lang "server_pages.security.expected_disclosure_date"}}</h3><p><time datetime="{{.DisclosureDate}}">{{.DisclosureDate}}</time></p>{{end}}
+</section>
+{{- end}}

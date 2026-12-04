@@ -1,0 +1,9 @@
+{{define "seo" -}}
+{{if .Description}}<meta name="description" content="{{.Description}}">{{end}}
+{{if .Keywords}}<meta name="keywords" content="{{.Keywords}}">{{end}}
+{{if .Author}}<meta name="author" content="{{.Author}}">{{end}}
+<meta name="robots" content="{{.Robots}}">
+<link rel="canonical" href="{{.Canonical}}">
+{{range .MetaTags}}<meta {{if .Property}}property{{else}}name{{end}}="{{.Key}}" content="{{.Value}}">{{end}}
+{{if .Structured}}<script{{if .CSPNonce}} nonce="{{.CSPNonce}}"{{end}} type="application/ld+json">{{.Structured}}</script>{{end}}
+{{- end}}

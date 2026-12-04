@@ -1,0 +1,13 @@
+{{define "content" -}}
+<section class="section-card" aria-labelledby="security-report">
+  <h2 id="security-report">{{t .Lang "server_pages.security.report_title"}}</h2>
+  <p>{{t .Lang "server_pages.security.report_intro"}}</p>
+  {{if .ReportURL}}<p><a href="{{path .BaseURL .ReportURL}}" rel="noopener noreferrer">{{t .Lang "server_pages.security.open_channel"}}</a></p>{{end}}
+  {{if .SubmitURL}}<p><a href="{{path .BaseURL .SubmitURL}}">{{t .Lang "server_pages.security.submit_report"}}</a></p>{{end}}
+  {{if .SecurityEmail}}<p>{{t .Lang "server_pages.security.contact_label"}} <a href="mailto:{{.SecurityEmail}}">{{.SecurityEmail}}</a></p>{{end}}
+  {{if .PGPURL}}<p><a href="{{path .BaseURL .PGPURL}}">{{t .Lang "server_pages.security.download_pgp"}}</a></p>{{end}}
+  <p><a href="{{path .BaseURL .SecurityTextURL}}">{{t .Lang "server_pages.security.read_security_txt"}}</a></p>
+  <p><a href="{{path .BaseURL .AbuseURL}}">{{t .Lang "server_pages.security.contact_requests"}}</a></p>
+</section>
+<section class="section-card" aria-labelledby="security-policy"><h2 id="security-policy">{{t .Lang "server_pages.security.policy_title"}}</h2><p>{{t .Lang "server_pages.security.policy_intro"}}</p><a href="{{path .BaseURL "/server/security/policy"}}">{{t .Lang "server_pages.security.read_policy"}}</a></section>
+{{- end}}

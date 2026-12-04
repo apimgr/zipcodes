@@ -1,0 +1,19 @@
+{{define "content" -}}
+<p>{{t .Lang "contact.purpose"}}</p>
+{{if .Choosing}}
+  {{if .EmailEnabled}}<nav aria-label="{{t .Lang "contact.report_types"}}"><ul>{{range .TypeLinks}}<li><a href="{{path $.BaseURL .Href}}">{{t $.Lang .LabelKey}}</a></li>{{end}}</ul></nav>{{else}}<p>{{t .Lang "contact.email_unavailable"}}</p>{{end}}
+  <section class="section-card" aria-labelledby="contact-security-issues"><h2 id="contact-security-issues">{{t .Lang "contact.security_issues"}}</h2><p>{{t .Lang "contact.security_policy"}} <a href="{{path .BaseURL .SecurityPath}}">{{t .Lang "contact.security_policy_link"}}</a>.</p></section>
+  <section class="section-card" aria-labelledby="contact-abuse-reports"><h2 id="contact-abuse-reports">{{t .Lang "contact.abuse_reports"}}</h2><p>{{t .Lang "contact.abuse_guidance"}}{{if .AbuseEmail}} {{t .Lang "contact.abuse_email_prefix"}} <a href="mailto:{{.AbuseEmail}}">{{.AbuseEmail}}</a>.{{end}}</p></section>
+{{else}}
+  <form class="stack" method="post" action="{{path .BaseURL .ContactPath}}">
+    {{if .Security}}<input type="hidden" name="security_id" value="{{.SecurityID}}">{{else}}<input type="hidden" name="type" value="{{.Type}}">{{end}}
+    <input type="hidden" name="form_token" value="{{.FormToken}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{template "contact-fields" .CommonFields}}
+    {{template "contact-fields" .Fields}}
+    <div class="honeypot form-group" aria-hidden="true"><label class="form-group-label">{{t .Lang "contact.honeypot"}}<input class="input honeypot-field" name="website" tabindex="-1" autocomplete="off"></label></div>
+    {{template "contact-captcha" .Captcha}}
+    <button class="btn btn-primary" type="submit" data-action="submit-loading" data-loading-text="{{t $.Lang "common.loading"}}">{{t .Lang "contact.send"}}</button>
+  </form>
+  <p><a href="{{path .BaseURL .SecurityPath}}">{{t .Lang "contact.security_pointer"}}</a></p>
+{{end}}
+{{- end}}

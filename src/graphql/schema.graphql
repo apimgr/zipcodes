@@ -1,0 +1,603 @@
+"The APIRootData GraphQL type in the public ZIP lookup schema."
+type APIRootData {
+  "The apiVersion field in the public ZIP lookup schema."
+  apiVersion: String
+  "The baseUrl field in the public ZIP lookup schema."
+  baseUrl: String
+  "The links field in the public ZIP lookup schema."
+  links: APIRootLinks
+  "The name field in the public ZIP lookup schema."
+  name: String
+  "The version field in the public ZIP lookup schema."
+  version: String
+}
+
+"The APIRootLinks GraphQL type in the public ZIP lookup schema."
+type APIRootLinks {
+  "The about field in the public ZIP lookup schema."
+  about: String
+  "The discovery field in the public ZIP lookup schema."
+  discovery: String
+  "The geoip field in the public ZIP lookup schema."
+  geoip: String
+  "The graphql field in the public ZIP lookup schema."
+  graphql: String
+  "The health field in the public ZIP lookup schema."
+  health: String
+  "The openapi field in the public ZIP lookup schema."
+  openapi: String
+  "The zipcodes field in the public ZIP lookup schema."
+  zipcodes: String
+}
+
+"The AboutData GraphQL type in the public ZIP lookup schema."
+type AboutData {
+  "The content field in the public ZIP lookup schema."
+  content: String
+  "The format field in the public ZIP lookup schema."
+  format: String
+  "The title field in the public ZIP lookup schema."
+  title: String
+}
+
+"The AutoDiscoverAPI GraphQL type in the public ZIP lookup schema."
+type AutoDiscoverAPI {
+  "The currentVersion field in the public ZIP lookup schema."
+  currentVersion: String
+}
+
+"The AutoDiscoverData GraphQL type in the public ZIP lookup schema."
+type AutoDiscoverData {
+  "The api field in the public ZIP lookup schema."
+  api: AutoDiscoverAPI
+  "The cliMinVersion field in the public ZIP lookup schema."
+  cliMinVersion: String
+  "The cliVersions field in the public ZIP lookup schema."
+  cliVersions: [StringEntry]
+  "The i2p field in the public ZIP lookup schema."
+  i2p: String
+  "The name field in the public ZIP lookup schema."
+  name: String
+  "The onion field in the public ZIP lookup schema."
+  onion: String
+  "The urls field in the public ZIP lookup schema."
+  urls: [String]
+  "The version field in the public ZIP lookup schema."
+  version: String
+}
+
+"The AutocompleteData GraphQL type in the public ZIP lookup schema."
+type AutocompleteData {
+  "The suggestions field in the public ZIP lookup schema."
+  suggestions: [String]
+}
+
+"The DPOData GraphQL type in the public ZIP lookup schema."
+type DPOData {
+  "The email field in the public ZIP lookup schema."
+  email: String
+  "The name field in the public ZIP lookup schema."
+  name: String
+  "The privacyUrl field in the public ZIP lookup schema."
+  privacyUrl: String
+}
+
+"The GeoIPLocation GraphQL type in the public ZIP lookup schema."
+type GeoIPLocation {
+  "The asn field in the public ZIP lookup schema."
+  asn: Int
+  "The asnOrg field in the public ZIP lookup schema."
+  asnOrg: String
+  "The city field in the public ZIP lookup schema."
+  city: String
+  "The country field in the public ZIP lookup schema."
+  country: String
+  "The countryCode field in the public ZIP lookup schema."
+  countryCode: String
+  "The ip field in the public ZIP lookup schema."
+  ip: String
+  "The latitude field in the public ZIP lookup schema."
+  latitude: Float
+  "The longitude field in the public ZIP lookup schema."
+  longitude: Float
+  "The region field in the public ZIP lookup schema."
+  region: String
+  "The timezone field in the public ZIP lookup schema."
+  timezone: String
+}
+
+"The HealthBuild GraphQL type in the public ZIP lookup schema."
+type HealthBuild {
+  commit: String
+  date: String
+}
+
+"The HealthCache GraphQL type in the public ZIP lookup schema."
+type HealthCache {
+  fallback: Boolean
+}
+
+"The HealthCheck GraphQL type in the public ZIP lookup schema."
+type HealthCheck {
+  message: String!
+  name: String!
+  status: String!
+}
+
+"The HealthData GraphQL type in the public ZIP lookup schema."
+type HealthData {
+  build: HealthBuild
+  checks: [HealthCheck]
+  dbLocality: String
+  dbType: String
+  features: HealthFeatures
+  goVersion: String
+  maintenance: HealthMaintenance
+  mode: String
+  pendingRestart: Boolean
+  project: HealthProject
+  restartReason: [String]
+  stats: [HealthStat]
+  status: String
+  timestamp: String
+  uptime: String
+  version: String
+}
+
+"The HealthFeatures GraphQL type in the public ZIP lookup schema."
+type HealthFeatures {
+  cache: HealthCache
+  geoip: String
+  i2p: HealthI2P
+  tor: HealthTor
+  zipcodes: Boolean
+}
+
+"The HealthI2P GraphQL type in the public ZIP lookup schema."
+type HealthI2P {
+  enabled: Boolean
+  hostname: String
+  provider: String
+  running: Boolean
+  state: String
+  status: String
+}
+
+"The HealthMaintenance GraphQL type in the public ZIP lookup schema."
+type HealthMaintenance {
+  message: String
+  reason: String
+  selfHealing: HealthSelfHealing
+  since: String
+}
+
+"The HealthProject GraphQL type in the public ZIP lookup schema."
+type HealthProject {
+  description: String
+  name: String
+  tagline: String
+}
+
+"The HealthSelfHealing GraphQL type in the public ZIP lookup schema."
+type HealthSelfHealing {
+  attempts: Int
+  enabled: Boolean
+  exhausted: Boolean
+  lastAttempt: String
+  nextAttempt: String
+}
+
+"The HealthStat GraphQL type in the public ZIP lookup schema."
+type HealthStat {
+  name: String!
+  value: Float
+}
+
+"The HealthTor GraphQL type in the public ZIP lookup schema."
+type HealthTor {
+  enabled: Boolean
+  hostname: String
+  running: Boolean
+  state: String
+  status: String
+}
+
+"The HelpData GraphQL type in the public ZIP lookup schema."
+type HelpData {
+  "The content field in the public ZIP lookup schema."
+  content: String
+  "The format field in the public ZIP lookup schema."
+  format: String
+  "The pages field in the public ZIP lookup schema."
+  pages: [HelpPage]
+  "The title field in the public ZIP lookup schema."
+  title: String
+}
+
+"The HelpPage GraphQL type in the public ZIP lookup schema."
+type HelpPage {
+  "The path field in the public ZIP lookup schema."
+  path: String
+  "The title field in the public ZIP lookup schema."
+  title: String
+}
+
+"The HomepageAction GraphQL type in the public ZIP lookup schema."
+type HomepageAction {
+  "The id field in the public ZIP lookup schema."
+  id: String
+  "The label field in the public ZIP lookup schema."
+  label: String
+  "The primary field in the public ZIP lookup schema."
+  primary: Boolean
+  "The url field in the public ZIP lookup schema."
+  url: String
+}
+
+"The HomepageData GraphQL type in the public ZIP lookup schema."
+type HomepageData {
+  "The actions field in the public ZIP lookup schema."
+  actions: [HomepageAction]
+  "The description field in the public ZIP lookup schema."
+  description: String
+  "The sections field in the public ZIP lookup schema."
+  sections: [HomepageSection]
+  "The title field in the public ZIP lookup schema."
+  title: String
+}
+
+"The HomepageItem GraphQL type in the public ZIP lookup schema."
+type HomepageItem {
+  "The description field in the public ZIP lookup schema."
+  description: String
+  "The id field in the public ZIP lookup schema."
+  id: String
+  "The label field in the public ZIP lookup schema."
+  label: String
+  "The url field in the public ZIP lookup schema."
+  url: String
+}
+
+"The HomepageSection GraphQL type in the public ZIP lookup schema."
+type HomepageSection {
+  "The description field in the public ZIP lookup schema."
+  description: String
+  "The id field in the public ZIP lookup schema."
+  id: String
+  "The items field in the public ZIP lookup schema."
+  items: [HomepageItem]
+  "The title field in the public ZIP lookup schema."
+  title: String
+}
+
+"The MCPHelpAuth GraphQL type in the public ZIP lookup schema."
+type MCPHelpAuth {
+  "The scheme field in the public ZIP lookup schema."
+  scheme: String
+}
+
+"The MCPHelpData GraphQL type in the public ZIP lookup schema."
+type MCPHelpData {
+  "The aliases field in the public ZIP lookup schema."
+  aliases: [String]
+  "The auth field in the public ZIP lookup schema."
+  auth: MCPHelpAuth
+  "The enabled field in the public ZIP lookup schema."
+  enabled: Boolean
+  "The project field in the public ZIP lookup schema."
+  project: String
+  "The scopeNote field in the public ZIP lookup schema."
+  scopeNote: String
+  "The tools field in the public ZIP lookup schema."
+  tools: [MCPHelpTool]
+  "The url field in the public ZIP lookup schema."
+  url: String
+}
+
+"The MCPHelpTool GraphQL type in the public ZIP lookup schema."
+type MCPHelpTool {
+  "The description field in the public ZIP lookup schema."
+  description: String
+  "The name field in the public ZIP lookup schema."
+  name: String
+}
+
+"The NearbyZipcode GraphQL type in the public ZIP lookup schema."
+type NearbyZipcode {
+  "The distanceMiles field in the public ZIP lookup schema."
+  distanceMiles: Float
+  "The zipcode field in the public ZIP lookup schema."
+  zipcode: Zipcode
+}
+
+"The PrivacyCCPA GraphQL type in the public ZIP lookup schema."
+type PrivacyCCPA {
+  "The applicable field in the public ZIP lookup schema."
+  applicable: Boolean
+  "The optOutUrl field in the public ZIP lookup schema."
+  optOutUrl: String
+  "The userOptedOut field in the public ZIP lookup schema."
+  userOptedOut: Boolean
+}
+
+"The PrivacyContent GraphQL type in the public ZIP lookup schema."
+type PrivacyContent {
+  "The consentMessage field in the public ZIP lookup schema."
+  consentMessage: String
+  "The dataUsage field in the public ZIP lookup schema."
+  dataUsage: String
+}
+
+"The PrivacyCookie GraphQL type in the public ZIP lookup schema."
+type PrivacyCookie {
+  "The description field in the public ZIP lookup schema."
+  description: String
+  "The enabled field in the public ZIP lookup schema."
+  enabled: Boolean
+}
+
+"The PrivacyCookies GraphQL type in the public ZIP lookup schema."
+type PrivacyCookies {
+  "The analytics field in the public ZIP lookup schema."
+  analytics: PrivacyCookie
+  "The essential field in the public ZIP lookup schema."
+  essential: PrivacyCookie
+  "The preferences field in the public ZIP lookup schema."
+  preferences: PrivacyCookie
+}
+
+"The PrivacyData GraphQL type in the public ZIP lookup schema."
+type PrivacyData {
+  "The ccpa field in the public ZIP lookup schema."
+  ccpa: PrivacyCCPA
+  "The content field in the public ZIP lookup schema."
+  content: PrivacyContent
+  "The cookies field in the public ZIP lookup schema."
+  cookies: PrivacyCookies
+  "The data field in the public ZIP lookup schema."
+  data: PrivacyDataDetails
+  "The retention field in the public ZIP lookup schema."
+  retention: PrivacyRetention
+  "The summary field in the public ZIP lookup schema."
+  summary: PrivacySummary
+  "The thirdParty field in the public ZIP lookup schema."
+  thirdParty: PrivacyThirdParty
+  "The tracking field in the public ZIP lookup schema."
+  tracking: PrivacyTracking
+}
+
+"The PrivacyDataDetails GraphQL type in the public ZIP lookup schema."
+type PrivacyDataDetails {
+  "The sharing field in the public ZIP lookup schema."
+  sharing: [PrivacySharing]
+  "The sold field in the public ZIP lookup schema."
+  sold: Boolean
+  "The storedOnServer field in the public ZIP lookup schema."
+  storedOnServer: Boolean
+}
+
+"The PrivacyRetention GraphQL type in the public ZIP lookup schema."
+type PrivacyRetention {
+  "The deletionAvailable field in the public ZIP lookup schema."
+  deletionAvailable: Boolean
+  "The exportAvailable field in the public ZIP lookup schema."
+  exportAvailable: Boolean
+  "The period field in the public ZIP lookup schema."
+  period: String
+}
+
+"The PrivacyService GraphQL type in the public ZIP lookup schema."
+type PrivacyService {
+  "The dataSent field in the public ZIP lookup schema."
+  dataSent: String
+  "The name field in the public ZIP lookup schema."
+  name: String
+  "The policyUrl field in the public ZIP lookup schema."
+  policyUrl: String
+  "The purpose field in the public ZIP lookup schema."
+  purpose: String
+}
+
+"The PrivacySharing GraphQL type in the public ZIP lookup schema."
+type PrivacySharing {
+  "The condition field in the public ZIP lookup schema."
+  condition: String
+  "The data field in the public ZIP lookup schema."
+  data: String
+  "The when field in the public ZIP lookup schema."
+  when: String
+}
+
+"The PrivacySummary GraphQL type in the public ZIP lookup schema."
+type PrivacySummary {
+  "The dataSold field in the public ZIP lookup schema."
+  dataSold: Boolean
+  "The dataStoredOnServer field in the public ZIP lookup schema."
+  dataStoredOnServer: Boolean
+  "The userControl field in the public ZIP lookup schema."
+  userControl: Boolean
+}
+
+"The PrivacyThirdParty GraphQL type in the public ZIP lookup schema."
+type PrivacyThirdParty {
+  "The services field in the public ZIP lookup schema."
+  services: [PrivacyService]
+}
+
+"The PrivacyTracking GraphQL type in the public ZIP lookup schema."
+type PrivacyTracking {
+  "The enabled field in the public ZIP lookup schema."
+  enabled: Boolean
+  "The type field in the public ZIP lookup schema."
+  type: String
+  "The typeName field in the public ZIP lookup schema."
+  typeName: String
+}
+
+"The Query GraphQL type in the public ZIP lookup schema."
+type Query {
+  "The apiAutodiscover field in the public ZIP lookup schema."
+  apiAutodiscover: AutoDiscoverData
+  "The apiRoot field in the public ZIP lookup schema."
+  apiRoot: APIRootData
+  "The geoip field in the public ZIP lookup schema."
+  geoip(ip: String!): GeoIPLocation
+  "The health field in the public ZIP lookup schema."
+  health: HealthData
+  "The homepage field in the public ZIP lookup schema."
+  homepage: HomepageData
+  "The me field in the public ZIP lookup schema."
+  me: GeoIPLocation
+  "The serverAbout field in the public ZIP lookup schema."
+  serverAbout: AboutData
+  "The serverDpo field in the public ZIP lookup schema."
+  serverDpo: DPOData
+  "The serverHelp field in the public ZIP lookup schema."
+  serverHelp: HelpData
+  "The serverHelpMcp field in the public ZIP lookup schema."
+  serverHelpMcp: MCPHelpData
+  "The serverPrivacy field in the public ZIP lookup schema."
+  serverPrivacy: PrivacyData
+  "The serverSecurity field in the public ZIP lookup schema."
+  serverSecurity: SecurityData
+  "The serverSecurityPolicy field in the public ZIP lookup schema."
+  serverSecurityPolicy: SecurityPolicyData
+  "The serverSecurityThanks field in the public ZIP lookup schema."
+  serverSecurityThanks: SecurityThanksData
+  "The serverTerms field in the public ZIP lookup schema."
+  serverTerms: TermsData
+  "The zipcodes field in the public ZIP lookup schema."
+  zipcodes: [Zipcode]
+  "The zipcodesAutocomplete field in the public ZIP lookup schema."
+  zipcodesAutocomplete(limit: Int, q: String!): AutocompleteData
+  "The zipcodesCityCity field in the public ZIP lookup schema."
+  zipcodesCityCity(city: String!, limit: Int, page: Int): [Zipcode]
+  "The zipcodesCode field in the public ZIP lookup schema."
+  zipcodesCode(code: String!): Zipcode
+  "The zipcodesNearby field in the public ZIP lookup schema."
+  zipcodesNearby(lat: Float, limit: Int, lng: Float, page: Int, radius: Float!, zip: String): [NearbyZipcode]
+  "The zipcodesRandom field in the public ZIP lookup schema."
+  zipcodesRandom: Zipcode
+  "The zipcodesSearch field in the public ZIP lookup schema."
+  zipcodesSearch(limit: Int, page: Int, q: String!): [Zipcode]
+  "The zipcodesStateState field in the public ZIP lookup schema."
+  zipcodesStateState(limit: Int, page: Int, state: String!): [Zipcode]
+  "The zipcodesStats field in the public ZIP lookup schema."
+  zipcodesStats: Stats
+}
+
+"The SecurityContact GraphQL type in the public ZIP lookup schema."
+type SecurityContact {
+  "The type field in the public ZIP lookup schema."
+  type: String
+  "The value field in the public ZIP lookup schema."
+  value: String
+}
+
+"The SecurityData GraphQL type in the public ZIP lookup schema."
+type SecurityData {
+  "The contacts field in the public ZIP lookup schema."
+  contacts: [SecurityContact]
+  "The expires field in the public ZIP lookup schema."
+  expires: String
+  "The pgp field in the public ZIP lookup schema."
+  pgp: SecurityPGP
+  "The policyUrl field in the public ZIP lookup schema."
+  policyUrl: String
+  "The reportUrl field in the public ZIP lookup schema."
+  reportUrl: String
+  "The securityTxtUrl field in the public ZIP lookup schema."
+  securityTxtUrl: String
+  "The thanksUrl field in the public ZIP lookup schema."
+  thanksUrl: String
+}
+
+"The SecurityPGP GraphQL type in the public ZIP lookup schema."
+type SecurityPGP {
+  "The available field in the public ZIP lookup schema."
+  available: Boolean
+  "The fingerprint field in the public ZIP lookup schema."
+  fingerprint: String
+  "The url field in the public ZIP lookup schema."
+  url: String
+}
+
+"The SecurityPolicyData GraphQL type in the public ZIP lookup schema."
+type SecurityPolicyData {
+  "The coordinatedDisclosure field in the public ZIP lookup schema."
+  coordinatedDisclosure: String
+  "The policy field in the public ZIP lookup schema."
+  policy: String
+  "The safeHarbor field in the public ZIP lookup schema."
+  safeHarbor: String
+  "The scope field in the public ZIP lookup schema."
+  scope: String
+}
+
+"The SecurityThanksData GraphQL type in the public ZIP lookup schema."
+type SecurityThanksData {
+  "The entries field in the public ZIP lookup schema."
+  entries: [SecurityThanksEntry]
+}
+
+"The SecurityThanksEntry GraphQL type in the public ZIP lookup schema."
+type SecurityThanksEntry {
+  "The credit field in the public ZIP lookup schema."
+  credit: String
+  "The date field in the public ZIP lookup schema."
+  date: String
+  "The severity field in the public ZIP lookup schema."
+  severity: String
+}
+
+"The Stats GraphQL type in the public ZIP lookup schema."
+type Stats {
+  "The totalCities field in the public ZIP lookup schema."
+  totalCities: Int
+  "The totalStates field in the public ZIP lookup schema."
+  totalStates: Int
+  "The totalZipcodes field in the public ZIP lookup schema."
+  totalZipcodes: Int
+}
+
+"The StringEntry GraphQL type in the public ZIP lookup schema."
+type StringEntry {
+  "The key field in the public ZIP lookup schema."
+  key: String!
+  "The value field in the public ZIP lookup schema."
+  value: String
+}
+
+"The TermsData GraphQL type in the public ZIP lookup schema."
+type TermsData {
+  "The content field in the public ZIP lookup schema."
+  content: String
+  "The format field in the public ZIP lookup schema."
+  format: String
+  "The title field in the public ZIP lookup schema."
+  title: String
+}
+
+"The Zipcode GraphQL type in the public ZIP lookup schema."
+type Zipcode {
+  "The areaCodes field in the public ZIP lookup schema."
+  areaCodes: [String]
+  "The city field in the public ZIP lookup schema."
+  city: String
+  "The county field in the public ZIP lookup schema."
+  county: String
+  "The latitude field in the public ZIP lookup schema."
+  latitude: Float
+  "The longitude field in the public ZIP lookup schema."
+  longitude: Float
+  "The state field in the public ZIP lookup schema."
+  state: String
+  "The stateFull field in the public ZIP lookup schema."
+  stateFull: String
+  "The timezone field in the public ZIP lookup schema."
+  timezone: String
+  "The zip field in the public ZIP lookup schema."
+  zip: String
+  "The zipCode field in the public ZIP lookup schema."
+  zipCode: Int
+}

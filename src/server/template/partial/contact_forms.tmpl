@@ -1,0 +1,17 @@
+{{define "contact-fields" -}}
+{{range .Fields}}
+  {{if eq .Type "checkbox"}}<label class="check"><input class="check-box" type="checkbox" name="{{.Name}}" value="true"{{if .Required}} required{{end}}{{if .Checked}} checked{{end}}><span class="check-label">{{if .Required}}<span class="badge badge-error">{{t $.Lang "common.required"}}</span> {{end}}{{t $.Lang .LabelKey}}</span></label>
+  {{else}}<div class="form-group"><label class="form-group-label" for="contact-{{.Name}}">{{t $.Lang .LabelKey}}{{if .Required}} <span class="badge badge-error">{{t $.Lang "common.required"}}</span>{{else if .Optional}} <span>{{t $.Lang "common.optional"}}</span>{{end}}</label>
+    {{if eq .Type "textarea"}}<textarea class="input" id="contact-{{.Name}}" name="{{.Name}}" maxlength="{{.MaxLength}}"{{if .Required}} required{{end}}>{{.Value}}</textarea>
+    {{else if eq .Type "select"}}<select class="input" id="contact-{{.Name}}" name="{{.Name}}"{{if .Required}} required{{end}}>{{range .Options}}<option value="{{.Value}}">{{t $.Lang .LabelKey}}</option>{{end}}</select>
+    {{else}}<input class="input" id="contact-{{.Name}}" name="{{.Name}}" type="{{.Type}}"{{if .MaxLength}} maxlength="{{.MaxLength}}"{{end}}{{if .Required}} required{{end}}{{if .Value}} value="{{.Value}}"{{end}}>{{if .Help}}<small class="form-group-help">{{t $.Lang .Help}}{{if .HelpURL}} <a href="{{path $.BaseURL .HelpURL}}">{{.HelpURL}}</a>{{end}}</small>{{end}}{{end}}</div>
+  {{end}}
+{{end}}
+{{- end}}
+{{define "contact-captcha" -}}
+<fieldset><legend>{{t .Lang "contact.captcha"}}</legend>
+  {{if or (eq .Provider "simple") .NoJS}}<p>{{.Question}}</p><input type="hidden" name="captcha_id" value="{{.ID}}"><div class="form-group"><label class="form-group-label" for="captcha-answer">{{t .Lang "contact.captcha_answer"}} <span class="badge badge-error">{{t .Lang "common.required"}}</span></label><input class="input" id="captcha-answer" name="captcha_answer" required></div>
+  {{else if eq .Provider "recaptcha"}}<div class="g-recaptcha" data-sitekey="{{.SiteKey}}"></div><noscript><p>{{.Question}}</p><input type="hidden" name="captcha_id" value="{{.ID}}"><div class="form-group"><label class="form-group-label" for="captcha-answer">{{t .Lang "contact.captcha_answer"}} <span class="badge badge-error">{{t .Lang "common.required"}}</span></label><input class="input" id="captcha-answer" name="captcha_answer" required></div></noscript><script{{if .CSPNonce}} nonce="{{.CSPNonce}}"{{end}} src="https://www.google.com/recaptcha/api.js" async defer></script>
+  {{else}}<div class="h-captcha" data-sitekey="{{.SiteKey}}"></div><noscript><p>{{.Question}}</p><input type="hidden" name="captcha_id" value="{{.ID}}"><div class="form-group"><label class="form-group-label" for="captcha-answer">{{t .Lang "contact.captcha_answer"}} <span class="badge badge-error">{{t .Lang "common.required"}}</span></label><input class="input" id="captcha-answer" name="captcha_answer" required></div></noscript><script{{if .CSPNonce}} nonce="{{.CSPNonce}}"{{end}} src="https://js.hcaptcha.com/1/api.js" async defer></script>{{end}}
+</fieldset>
+{{- end}}

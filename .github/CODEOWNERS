@@ -1,0 +1,20 @@
+# Global owners — review required for all changes.
+* @apimgr/casjay
+
+# Workflow and supply-chain changes require maintainer review.
+.github/ @apimgr/casjay
+.gitea/ @apimgr/casjay
+.forgejo/ @apimgr/casjay
+.gitlab-ci.yml @apimgr/casjay
+Jenkinsfile @apimgr/casjay
+renovate.json @apimgr/casjay
+docker/ @apimgr/casjay
+
+# Security-sensitive application code.
+src/security/ @apimgr/casjay
+src/pgp_commands.go @apimgr/casjay
+src/pgp_commands_test.go @apimgr/casjay
+src/server/contact_* @apimgr/casjay
+src/server/owner_tokens.go @apimgr/casjay
+src/config/secrets.go @apimgr/casjay
+src/update/ @apimgr/casjay

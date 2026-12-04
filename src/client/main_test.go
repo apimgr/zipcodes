@@ -1,20 +1,204 @@
 package main
 
 import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	clientgui "github.com/apimgr/zipcodes/src/client/gui"
+	clienttui "github.com/apimgr/zipcodes/src/client/tui"
+	"github.com/apimgr/zipcodes/src/common/display"
+	"github.com/apimgr/zipcodes/src/common/i18n"
 )
+
+func TestClientWindowTitlesUseSelectedLanguage(t *testing.T) {
+	if got := clientWindowTitle("es", "setup"); got != "Configuración de Zipcodes CLI" {
+		t.Fatalf("Spanish setup window title = %q", got)
+	}
+	if got, want := clientWindowTitle("es", "menu"), i18n.T("es", "client.menu.title", nil); got != want {
+		t.Fatalf("Spanish main window title = %q, want translated key %q", got, want)
+	}
+}
+
+func TestGUIUnavailableMessagesOmitInternalIdentifier(t *testing.T) {
+	for _, language := range []string{"en", "es", "fr", "de", "it", "ar"} {
+		for _, key := range []string{"gui_no_display", "gui_remote_session", "gui_build_unavailable"} {
+			message := i18n.T(language, "client.messages."+key, nil)
+			if strings.Contains(message, "gui_unavailable") {
+				t.Errorf("%s %s message contains internal identifier: %q", language, key, message)
+			}
+		}
+	}
+}
+
+func TestSetupCancellationUsesSelectedLanguage(t *testing.T) {
+	for name, cause := range map[string]error{
+		"GUI": clientgui.ErrSetupCancelled,
+		"TUI": clienttui.ErrSetupCancelled,
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := localizeSetupError(cause, "es")
+			if err == nil || err.Error() != i18n.T("es", "client.setup.cancel", nil) {
+				t.Fatalf("localized setup cancellation = %v", err)
+			}
+		})
+	}
+}
+
+func TestTUISetupRuntimeFailureUsesSelectedLanguageAndKeepsCause(t *testing.T) {
+	cause := errors.New("terminal read failed: /private/tty")
+	err := localizeTUIRuntimeError(cause, "es")
+	if err == nil || err.Error() != "No se pudo leer la entrada: se produjo un error subyacente del sistema" {
+		t.Fatalf("Spanish TUI setup runtime error = %v", err)
+	}
+	if strings.Contains(err.Error(), cause.Error()) || !errors.Is(err, cause) {
+		t.Fatalf("TUI setup runtime error exposed or lost its cause: %v", err)
+	}
+
+	localized := localizedClientFailure("es", "server_test_failed", cause)
+	if got := localizeTUIRuntimeError(localized, "es"); got != localized {
+		t.Fatalf("localized setup check error was wrapped again: %v", got)
+	}
+	if got := localizeTUIRuntimeError(clienttui.ErrSetupCancelled, "es"); !errors.Is(got, clienttui.ErrSetupCancelled) {
+		t.Fatalf("setup cancellation was replaced: %v", got)
+	}
+}
+
+func TestGUIRuntimeFailureUsesSelectedLanguageAndKeepsCause(t *testing.T) {
+	cause := errors.New("display provider failed: /private/graphics-device")
+	err := localizeGUIRuntimeError(cause, "es")
+	if err == nil || err.Error() != i18n.T("es", "client.messages.system_error", nil) {
+		t.Fatalf("localized GUI runtime error = %v", err)
+	}
+	if strings.Contains(err.Error(), cause.Error()) || !errors.Is(err, cause) {
+		t.Fatalf("GUI runtime error exposed or lost its cause: %v", err)
+	}
+	if got := localizeGUIRuntimeError(clientgui.ErrSetupCancelled, "es"); !errors.Is(got, clientgui.ErrSetupCancelled) {
+		t.Fatalf("GUI cancellation was replaced: %v", got)
+	}
+}
+
+func TestCLIStartupFailureUsesSelectedLanguageAndKeepsCause(t *testing.T) {
+	cause := errors.New("permission denied: /private/config")
+	err := localizedClientFailure("es", "config_create_failed", cause)
+	if err == nil || err.Error() != "No se pudo crear la configuración del CLI: se produjo un error subyacente del sistema" || strings.Contains(err.Error(), cause.Error()) || !errors.Is(err, cause) {
+		t.Fatalf("Spanish CLI config error = %v", err)
+	}
+}
+
+func TestInvalidServerSettingsFailureUsesSelectedLanguageAndHidesCause(t *testing.T) {
+	cause := errors.New("invalid duration from /private/config")
+	err := localizedServerSettingsFailure("fr", cause)
+	if got, want := err.Error(), i18n.T("fr", "client.messages.invalid_server_settings", nil); got != want {
+		t.Fatalf("localized server settings error = %q, want %q", got, want)
+	}
+	if strings.Contains(err.Error(), cause.Error()) || !errors.Is(err, cause) {
+		t.Fatalf("server settings error exposed or lost its cause: %v", err)
+	}
+}
+
+func TestStartOnLoginErrorIsLocalizedAndRetainsSentinel(t *testing.T) {
+	cause := errors.New("permission denied: /private/login-entry")
+	err := startOnLoginError{
+		message: i18n.T("es", "client.messages.login_startup_update_failed", map[string]any{"error": clientCauseMessage("es", cause)}),
+		cause:   cause,
+	}
+	if err.Error() != "No se pudo actualizar la configuración de inicio automático de sesión: se produjo un error subyacente del sistema" || strings.Contains(err.Error(), cause.Error()) {
+		t.Fatalf("Spanish login-startup error = %v", err)
+	}
+	if !errors.Is(err, clientgui.ErrStartOnLoginFailed) || !errors.Is(err, cause) {
+		t.Fatalf("login-startup error did not retain sentinel and cause: %v", err)
+	}
+}
+
+func TestTUISetupInvalidTokenUsesSelectedLanguageAndKeepsCause(t *testing.T) {
+	cause := withCLIExitCode(77, errInvalidAPIToken)
+	err := localizeSetupCheckError(cause, "es")
+	if err == nil || err.Error() != i18n.T("es", "client.messages.invalid_api_token", nil) {
+		t.Fatalf("Spanish TUI invalid-token error = %v", err)
+	}
+	if !errors.Is(err, errInvalidAPIToken) {
+		t.Fatalf("localized TUI invalid-token error lost its sentinel: %v", err)
+	}
+}
+
+func TestSetupChoiceValidationUsesSelectedLanguage(t *testing.T) {
+	_, err := promptSetupChoice(bufio.NewReader(strings.NewReader("maybe\n")), io.Discard, "Guardar", false, "es")
+	if err == nil || err.Error() != "Responde sí o no." {
+		t.Fatalf("Spanish setup choice error = %v", err)
+	}
+}
+
+func TestClientInputReadErrorsUseSelectedLanguageAndKeepCause(t *testing.T) {
+	cause := errors.New("terminal input failed: /private/device")
+	reader := failingClientInputReader{err: cause}
+	tests := []struct {
+		name string
+		run  func() error
+	}{
+		{
+			name: "setup server prompt",
+			run: func() error {
+				_, err := runServerSetupWizard(reader, io.Discard, &cliConfig{}, filepath.Join(t.TempDir(), "cli.yml"), "es")
+				return err
+			},
+		},
+		{
+			name: "setup choice prompt",
+			run: func() error {
+				_, err := promptSetupChoice(reader, io.Discard, "Guardar", true, "es")
+				return err
+			},
+		},
+		{
+			name: "line TUI",
+			run: func() error {
+				return runLineTUIWithToken(nil, "", "", reader, io.Discard, "dark", "", clientPreferences{language: "es"})
+			},
+		},
+	}
+	want := "No se pudo leer la entrada: se produjo un error subyacente del sistema"
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := test.run()
+			if err == nil || err.Error() != want || strings.Contains(err.Error(), cause.Error()) {
+				t.Fatalf("Spanish input error = %v, want %q without the system detail", err, want)
+			}
+			if !errors.Is(err, cause) {
+				t.Fatalf("input error does not preserve its cause: %v", err)
+			}
+		})
+	}
+}
+
+type failingClientInputReader struct {
+	err error
+}
+
+func (reader failingClientInputReader) Read([]byte) (int, error) {
+	return 0, reader.err
+}
 
 func TestRunLookupAndSaveServer(t *testing.T) {
 	configRoot := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", configRoot)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/zipcodes/90210" {
+		if r.URL.Path == "/api/autodiscover" {
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"api":{"current_version":"v2"}}}`)
+			return
+		}
+		if r.URL.Path != "/api/v2/zipcodes/90210" {
 			t.Errorf("request path = %q", r.URL.Path)
 		}
 		if got := r.Header.Get("Accept"); got != "application/json" {
@@ -28,7 +212,7 @@ func TestRunLookupAndSaveServer(t *testing.T) {
 	if err := run([]string{"--server", server.URL, "90210"}, &stdout, &stderr); err != nil {
 		t.Fatalf("run() error = %v; stderr=%s", err, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "Beverly Hills, CA") || !strings.Contains(stdout.String(), "310") {
+	if !strings.Contains(stdout.String(), "City: Beverly Hills") || !strings.Contains(stdout.String(), "State: CA") || !strings.Contains(stdout.String(), "310") {
 		t.Fatalf("lookup output = %q", stdout.String())
 	}
 	configPath := filepath.Join(configRoot, internalOrg, projectName, "cli.yml")
@@ -36,8 +220,294 @@ func TestRunLookupAndSaveServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("saved config: %v", err)
 	}
-	if info.Mode().Perm() != 0600 {
+	if info.Mode().Perm() != 0o600 {
 		t.Errorf("config permissions = %o, want 600", info.Mode().Perm())
+	}
+	configData, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read generated config: %v", err)
+	}
+	for _, setting := range []string{
+		"api_version: v1", "timeout: 30s", "retry: 3", "retry_delay: 1s",
+		"pager: auto", "quiet: false", "verbose: false", "enabled: true",
+		"theme: dark", "mouse: true", "unicode: true", "level: warn",
+		"rotate: weekly,50MB", "keep: none", "ttl: 5m", "max_size: 100MB",
+	} {
+		if !strings.Contains(string(configData), setting) {
+			t.Errorf("generated config does not include %q", setting)
+		}
+	}
+}
+
+func TestZIPCommandPathBuildsProjectRoutes(t *testing.T) {
+	tests := []struct {
+		args string
+		want string
+	}{
+		{"lookup 90210", "/api/v1/zipcodes/90210"},
+		{"search Beverly Hills", "/api/v1/zipcodes/search?q=Beverly+Hills"},
+		{"nearby 90210 10", "/api/v1/zipcodes/nearby?radius=10&zip=90210"},
+		{"city Beverly Hills", "/api/v1/zipcodes/city/Beverly%20Hills"},
+		{"state ca", "/api/v1/zipcodes/state/CA"},
+		{"autocomplete 902", "/api/v1/zipcodes/autocomplete?q=902"},
+		{"stats", "/api/v1/zipcodes/stats"},
+		{"random", "/api/v1/zipcodes/random"},
+		{"dataset", "/api/v1/zipcodes.json"},
+	}
+	for _, test := range tests {
+		t.Run(test.args, func(t *testing.T) {
+			got, err := zipCommandPath(strings.Fields(test.args), "v1")
+			if err != nil {
+				t.Fatalf("zipCommandPath() error = %v", err)
+			}
+			if got != test.want {
+				t.Fatalf("zipCommandPath() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestZIPCommandPathErrorUsesRequestedLanguage(t *testing.T) {
+	_, err := zipCommandPath([]string{"lookup", "abc"}, "v1", "es")
+	if err == nil || err.Error() != "Uso: lookup ZIPCODE" {
+		t.Fatalf("Spanish lookup usage error = %v", err)
+	}
+}
+
+func TestLoadCLIConfigUsesSharedBooleanParser(t *testing.T) {
+	configRoot := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configRoot)
+	configDir := filepath.Join(configRoot, internalOrg, projectName)
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(configDir, "cli.yml")
+	if err := os.WriteFile(path, []byte("lang: it\ndebug: totally\nupdate:\n  auto: non\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := loadConfigFor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Lang != "it" || !cfg.Debug || cfg.Update.Auto {
+		t.Fatalf("CLI settings = lang:%q debug:%t auto:%t", cfg.Lang, cfg.Debug, cfg.Update.Auto)
+	}
+}
+
+func TestInvalidCLIConfigBooleanWarningIncludesSourceLocation(t *testing.T) {
+	configRoot := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configRoot)
+	configDir := filepath.Join(configRoot, internalOrg, projectName)
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(configDir, "cli.yml")
+	if err := os.WriteFile(path, []byte("lang: en\ndebug: perhaps\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var output strings.Builder
+	previous := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	cfg, _, err := loadConfigFor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Debug {
+		t.Fatal("invalid CLI debug boolean did not use the default")
+	}
+	for _, want := range []string{"cli.yml:2", "debug", "using default"} {
+		if !strings.Contains(output.String(), want) {
+			t.Fatalf("invalid CLI boolean warning lacks %q: %s", want, output.String())
+		}
+	}
+}
+
+func TestRunAPISubcommandUsesConfiguredServerAndPreservesMethodBody(t *testing.T) {
+	configRoot := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configRoot)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/autodiscover" {
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"api":{"current_version":"v2"}}}`)
+			return
+		}
+		if r.URL.Path != "/api/v2/server/preferences" || r.Method != http.MethodPost {
+			t.Errorf("API request = %s %s", r.Method, r.URL.RequestURI())
+		}
+		if got := r.Header.Get("Content-Type"); got != "application/json" {
+			t.Errorf("Content-Type = %q", got)
+		}
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || payload["theme"] != "dark" {
+			t.Errorf("request payload = %#v, error = %v", payload, err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true,"data":{"saved":true}}`)
+	}))
+	defer api.Close()
+	var stdout, stderr strings.Builder
+	if err := run([]string{"--server", api.URL, "api", "post", "/api/v2/server/preferences", `{"theme":"dark"}`}, &stdout, &stderr); err != nil {
+		t.Fatalf("API request failed: %v; stderr=%s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"saved": true`) {
+		t.Fatalf("API output = %q", stdout.String())
+	}
+}
+
+func TestRunAPICommandRejectsAbsoluteAndInvalidRequests(t *testing.T) {
+	client := &http.Client{}
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{name: "absolute URL", method: "GET", path: "https://attacker.invalid/api/v2/server/healthz"},
+		{name: "non API path", method: "GET", path: "/server/healthz"},
+		{name: "dot segment", method: "GET", path: "/api/v2/../server/healthz"},
+		{name: "unsupported method", method: "TRACE", path: "/api/v2/server/healthz"},
+		{name: "invalid JSON", method: "POST", path: "/api/v2/server/preferences", body: "{"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := runAPICommand(client, "https://example.test", tc.method, tc.path, tc.body, "", io.Discard); err == nil {
+				t.Fatal("expected API request validation error")
+			}
+		})
+	}
+}
+
+func TestRunAPICommandKeepsErrorResponsesOffStdoutAndSetsExitCode(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = io.WriteString(w, `{"ok":false,"message":"invalid ZIP query"}`)
+	}))
+	defer server.Close()
+
+	var output strings.Builder
+	err := runAPICommand(server.Client(), server.URL, http.MethodGet, "/api/v1/zipcodes/search?q=bad", "", "", &output)
+	if err == nil || cliExitCode(err) != 65 || !strings.Contains(err.Error(), "invalid ZIP query") {
+		t.Fatalf("API error = %v, code = %d", err, cliExitCode(err))
+	}
+	if output.Len() != 0 {
+		t.Fatalf("error response leaked to stdout: %q", output.String())
+	}
+}
+
+func TestRunAPICommandLocalizesConnectionFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	serverURL := server.URL
+	server.Close()
+
+	err := runAPICommand(&http.Client{}, serverURL, http.MethodGet, "/api/v1/server/healthz", "", "", io.Discard, "fr")
+	if err == nil || cliExitCode(err) != 69 || !strings.Contains(err.Error(), "La requête API n’a pas pu aboutir") {
+		t.Fatalf("localized connection error = %v, code = %d", err, cliExitCode(err))
+	}
+}
+
+func TestRunAPICommandLocalizesOversizedResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, strings.Repeat("x", (8<<20)+1))
+	}))
+	defer server.Close()
+
+	err := runAPICommand(server.Client(), server.URL, http.MethodGet, "/api/v1/server/healthz", "", "", io.Discard, "es")
+	if err == nil || !strings.Contains(err.Error(), "supera el límite de 8 MiB") {
+		t.Fatalf("localized oversized response error = %v", err)
+	}
+}
+
+func TestNewHTTPClientLocalizesInvalidSettings(t *testing.T) {
+	tests := []struct {
+		name string
+		edit func(*cliConfig)
+		want string
+	}{
+		{name: "timeout", edit: func(cfg *cliConfig) { cfg.Server.Timeout = "bad" }, want: "server.timeout doit être une durée positive"},
+		{name: "retry", edit: func(cfg *cliConfig) { cfg.Server.Retry = 11 }, want: "server.retry doit être compris entre 0 et 10"},
+		{name: "retry delay", edit: func(cfg *cliConfig) { cfg.Server.RetryDelay = "-1s" }, want: "server.retry_delay doit être une durée positive ou nulle"},
+		{name: "cache ttl", edit: func(cfg *cliConfig) { cfg.Cache.Enabled = true; cfg.Cache.TTL = "bad" }, want: "cache.ttl doit être une durée positive"},
+		{name: "cache size", edit: func(cfg *cliConfig) { cfg.Cache.Enabled = true; cfg.Cache.MaxSize = "bad" }, want: "cache.max_size doit être une taille positive"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := defaultCLIConfig()
+			test.edit(cfg)
+			_, _, err := newHTTPClient(cfg, "fr")
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("localized validation error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestNewHTTPClientCacheDirectoryFailureIsLocalized(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("HOME", "")
+	cfg := defaultCLIConfig()
+	cfg.Cache.Enabled = true
+	_, _, err := newHTTPClient(cfg, "es")
+	if err == nil {
+		t.Fatal("newHTTPClient() succeeded without a cache directory")
+	}
+	if err.Error() != i18n.T("es", "client.messages.system_error", nil) {
+		t.Fatalf("cache directory error exposed a system diagnostic: %v", err)
+	}
+	if errors.Unwrap(err) == nil {
+		t.Fatal("cache directory error did not preserve its cause")
+	}
+}
+
+func TestCLIExitCodeUsesMostSpecificWrappedCode(t *testing.T) {
+	err := withCLIExitCode(69, withCLIExitCode(77, errors.New("authentication failed")))
+	if got := cliExitCode(err); got != 77 {
+		t.Fatalf("cliExitCode() = %d, want 77", got)
+	}
+	if got := cliExitCode(errors.New("general failure")); got != 1 {
+		t.Fatalf("fallback cliExitCode() = %d, want 1", got)
+	}
+}
+
+func TestRunValidatesAndStoresTokenOnlyInPrivateConfig(t *testing.T) {
+	configRoot := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configRoot)
+	const token = "own_example_token"
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/autodiscover":
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"api":{"current_version":"v1"}}}`)
+		case "/api/v1/server/auth/check":
+			if r.Header.Get("Authorization") != "Bearer "+token {
+				t.Errorf("token validation Authorization header = %q", r.Header.Get("Authorization"))
+			}
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"kind":"owner"}}`)
+		case "/api/v1/zipcodes/90210":
+			if r.Header.Get("Authorization") != "Bearer "+token {
+				t.Errorf("lookup Authorization header = %q", r.Header.Get("Authorization"))
+			}
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"zip":"90210","city":"Beverly Hills","state":"CA","county":"Los Angeles","latitude":34.09,"longitude":-118.41,"timezone":"America/Los_Angeles","area_codes":[]}}`)
+		default:
+			t.Errorf("unexpected request path %q", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+	var stdout, stderr strings.Builder
+	if err := run([]string{"--server", api.URL, "--token", token, "90210"}, &stdout, &stderr); err != nil {
+		t.Fatalf("token-authenticated lookup failed: %v; stderr=%q", err, stderr.String())
+	}
+	cfg, path, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Auth.Token != token {
+		t.Fatalf("saved auth.token = %q, want configured token", cfg.Auth.Token)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("CLI config permissions = %o, want 600", info.Mode().Perm())
 	}
 }
 
@@ -61,6 +531,86 @@ func TestRunRejectsArgumentsAndServerURLs(t *testing.T) {
 	}
 }
 
+func TestCLIValidationErrorUsesRequestedLanguage(t *testing.T) {
+	var stdout, stderr strings.Builder
+	err := run([]string{"--lang", "es", "12x45"}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "ZIPCODE debe ser un código postal de EE. UU. de cinco dígitos.") {
+		t.Fatalf("Spanish ZIP validation error = %v", err)
+	}
+}
+
+func TestCLIErrorSummaryAndHelpUseRequestedLanguage(t *testing.T) {
+	var output strings.Builder
+	if err := writeCLIError(&output, "es", "zipcodes-cli", withCLIExitCode(2, errors.New("falló la solicitud"))); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "Error: falló la solicitud") || !strings.Contains(output.String(), "Ejecuta 'zipcodes-cli --help' para ver el uso.") {
+		t.Fatalf("Spanish CLI error output = %q", output.String())
+	}
+}
+
+func TestWindowsHelperFailureUsesLocalizedGenericError(t *testing.T) {
+	cause := errors.New("service start failed: C:\\private\\install")
+	var output strings.Builder
+	if err := writeWindowsHelperError(&output, "es", "zipcodes-cli", cause); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "No se pudo reiniciar el CLI actualizado") || strings.Contains(output.String(), cause.Error()) {
+		t.Fatalf("Windows helper error output = %q; want localized output without system detail", output.String())
+	}
+}
+
+func TestFlagParseErrorsUseRequestedLanguageWithoutGoDiagnostic(t *testing.T) {
+	var stdout, stderr strings.Builder
+	err := run([]string{"--lang", "es", "--removed-flag"}, &stdout, &stderr)
+	if err == nil || err.Error() != "Los argumentos de la línea de comandos no son válidos." {
+		t.Fatalf("Spanish flag parse error = %v", err)
+	}
+	if err := writeCLIError(&stderr, "es", "zipcodes-cli", err); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stderr.String(), "Los argumentos de la línea de comandos no son válidos.") || strings.Contains(stderr.String(), "flag provided but not defined") {
+		t.Fatalf("flag parse output leaked the Go parser diagnostic: %q", stderr.String())
+	}
+}
+
+func TestCLITokenErrorsUseRequestedLanguage(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "invalid API token", err: withCLIExitCode(77, errInvalidAPIToken), want: "El token de API no es válido o ha caducado."},
+		{name: "empty token file", err: withCLIExitCode(66, fmt.Errorf("read token file: %w", errEmptyTokenFile)), want: "El archivo del token está vacío."},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var output strings.Builder
+			if err := writeCLIError(&output, "es", "zipcodes-cli", test.err); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(output.String(), test.want) {
+				t.Fatalf("Spanish token error output = %q; want %q", output.String(), test.want)
+			}
+		})
+	}
+}
+
+func TestHeadlessFirstRunExplainsConfigurationPath(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	metadataServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "public metadata is not a CLI server", http.StatusNotFound)
+	}))
+	defer metadataServer.Close()
+	previousSite := OfficialSite
+	OfficialSite = metadataServer.URL
+	defer func() { OfficialSite = previousSite }()
+	var stdout, stderr strings.Builder
+	err := runWithDisplayEnvInput([]string{"--lang", "es"}, strings.NewReader(""), &stdout, &stderr, display.DisplayEnv{Mode: display.DisplayModeHeadless})
+	if err == nil || cliExitCode(err) != 2 || !strings.Contains(err.Error(), "server.primary en cli.yml") {
+		t.Fatalf("headless first-run error = %v", err)
+	}
+}
+
 func TestRunHandlesServerErrorsAndInvalidResponses(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -70,11 +620,15 @@ func TestRunHandlesServerErrorsAndInvalidResponses(t *testing.T) {
 	}{
 		{name: "API error", code: http.StatusNotFound, body: `{"error":{"message":"ZIP code not found"}}`, want: "ZIP code not found"},
 		{name: "unsuccessful envelope", code: http.StatusOK, body: `{"ok":false}`, want: "unsuccessful"},
-		{name: "invalid JSON", code: http.StatusOK, body: `{`, want: "decode server response"},
+		{name: "invalid JSON", code: http.StatusOK, body: `{`, want: "server response could not be decoded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/autodiscover" {
+					_, _ = io.WriteString(w, `{"ok":true,"data":{"api":{"current_version":"v1"}}}`)
+					return
+				}
 				w.WriteHeader(tc.code)
 				_, _ = io.WriteString(w, tc.body)
 			}))
@@ -88,13 +642,24 @@ func TestRunHandlesServerErrorsAndInvalidResponses(t *testing.T) {
 	}
 }
 
+func TestLookupDecodeErrorUsesRequestedLanguage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{`)
+	}))
+	defer server.Close()
+	_, err := lookupZipWithToken(server.Client(), server.URL, "v1", "90210", "", "es")
+	if err == nil || !strings.Contains(err.Error(), "No se pudo decodificar la respuesta del servidor.") {
+		t.Fatalf("Spanish response decoding error = %v", err)
+	}
+}
+
 func TestRunHelpAndVersion(t *testing.T) {
 	var stdout, stderr strings.Builder
 	if err := run([]string{"--help"}, &stdout, &stderr); err != nil {
 		t.Fatalf("help error = %v", err)
 	}
-	if !strings.Contains(stderr.String(), "five-digit US ZIP code") {
-		t.Errorf("help = %q", stderr.String())
+	if !strings.Contains(stdout.String(), "five-digit US ZIP code") || !strings.Contains(stdout.String(), "screen readers: use CLI commands below") || stderr.Len() != 0 {
+		t.Errorf("help stdout = %q, stderr = %q", stdout.String(), stderr.String())
 	}
 	stdout.Reset()
 	if err := run([]string{"--version"}, &stdout, &stderr); err != nil {
@@ -102,5 +667,627 @@ func TestRunHelpAndVersion(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "dev") {
 		t.Errorf("version = %q", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "Built:") || !strings.Contains(stdout.String(), "OS/Arch:") {
+		t.Errorf("version labels missing: %q", stdout.String())
+	}
+	stdout.Reset()
+	if err := run([]string{"--lang", "es", "--version"}, &stdout, &stderr); err != nil {
+		t.Fatalf("localized version error = %v", err)
+	}
+	if !strings.Contains(stdout.String(), "Compilado:") || !strings.Contains(stdout.String(), "Sistema/arquitectura:") {
+		t.Errorf("Spanish version = %q", stdout.String())
+	}
+	stdout.Reset()
+	if err := run([]string{"-v"}, &stdout, &stderr); err != nil {
+		t.Fatalf("short version error = %v", err)
+	}
+	if !strings.Contains(stdout.String(), "dev") {
+		t.Errorf("short version = %q", stdout.String())
+	}
+}
+
+func TestRunVersionUnavailableBuildDateUsesSelectedLanguage(t *testing.T) {
+	previousBuildEpoch, previousBuildDate := BuildEpoch, BuildDate
+	BuildEpoch, BuildDate = "0", "N/A"
+	t.Cleanup(func() { BuildEpoch, BuildDate = previousBuildEpoch, previousBuildDate })
+
+	var stdout, stderr strings.Builder
+	if err := run([]string{"--lang", "es", "--version"}, &stdout, &stderr); err != nil {
+		t.Fatalf("version error = %v", err)
+	}
+	if !strings.Contains(stdout.String(), "Compilado: No disponible") || strings.Contains(stdout.String(), "Compilado: N/A") {
+		t.Fatalf("unavailable build date was not localized: %q", stdout.String())
+	}
+}
+
+func TestBuildDateUsesEpochAsUTCWholeSeconds(t *testing.T) {
+	previousBuildEpoch := BuildEpoch
+	BuildEpoch = "1765112713"
+	t.Cleanup(func() { BuildEpoch = previousBuildEpoch })
+	if got, want := buildDate(), "2025-12-07T13:05:13Z"; got != want {
+		t.Fatalf("buildDate() = %q, want %q", got, want)
+	}
+}
+
+func TestRunVersionOutputFailureIsLocalized(t *testing.T) {
+	err := run([]string{"--lang", "es", "--version"}, clientOutputFailure{}, io.Discard)
+	if err == nil || err.Error() != i18n.T("es", "client.messages.system_error", nil) {
+		t.Fatalf("Spanish version output failure = %v", err)
+	}
+	if !errors.Is(err, errors.Unwrap(err)) || errors.Unwrap(err) == nil || strings.Contains(err.Error(), "private output device detail") {
+		t.Fatalf("version output failure did not retain a hidden cause: %v", err)
+	}
+}
+
+func TestVerboseRequestDetailsUseSelectedLanguage(t *testing.T) {
+	trace := &requestTrace{
+		started:   time.Now().Add(-time.Second),
+		server:    "https://example.test",
+		requestID: "request-123",
+	}
+	var output strings.Builder
+	if err := writeVerboseDetails(&output, trace, "es"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Servidor:", "ID de solicitud:", "Tiempo transcurrido:", "https://example.test", "request-123"} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("Spanish verbose details missing %q: %q", want, output.String())
+		}
+	}
+}
+
+func TestClientDebugStatusUsesSelectedLanguage(t *testing.T) {
+	got := formatClientDebugStatus("es", "zipcodes-cli", "CLI", "example.test", "v1")
+	if got != "DEBUG cliente=zipcodes-cli modo=CLI servidor=example.test API=v1" {
+		t.Fatalf("Spanish debug status = %q", got)
+	}
+}
+
+func TestRunTUIRepeatsLookupsAndQuits(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	var lookups atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/autodiscover" {
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"api":{"current_version":"v1"}}}`)
+			return
+		}
+		lookups.Add(1)
+		_, _ = io.WriteString(w, `{"ok":true,"data":{"zip":"90210","city":"Beverly Hills","state":"CA","county":"Los Angeles","area_codes":["310"]}}`)
+	}))
+	defer api.Close()
+
+	var tuiOutput strings.Builder
+	if err := runTUI(api.Client(), api.URL, "v1", strings.NewReader("90210\nq\n"), &tuiOutput, "dark"); err != nil {
+		t.Fatalf("runTUI() error = %v", err)
+	}
+	if lookups.Load() != 1 || !strings.Contains(tuiOutput.String(), "City: Beverly Hills") || !strings.Contains(tuiOutput.String(), "State: CA") || !strings.Contains(tuiOutput.String(), "q to quit") {
+		t.Fatalf("TUI output or lookup count invalid: count=%d output=%q", lookups.Load(), tuiOutput.String())
+	}
+}
+
+func TestLineTUIQuitPromptUsesSelectedLanguage(t *testing.T) {
+	var output strings.Builder
+	preferences := clientPreferences{language: "es", colorMode: "no", mouse: false, unicode: true}
+	if err := runLineTUIWithToken(nil, "", "", strings.NewReader("q\n"), &output, "dark", "", preferences); err != nil {
+		t.Fatalf("runLineTUIWithToken() error = %v", err)
+	}
+	if got := output.String(); !strings.Contains(got, "Código postal (escribe q para salir): ") || strings.Contains(got, "q to quit") {
+		t.Fatalf("Spanish line-TUI prompt = %q", got)
+	}
+}
+
+func TestRunAutomaticallySelectsTUIAndRunsSetup(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	var discoveryRequests atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/autodiscover" {
+			t.Errorf("unexpected request path during setup: %s", r.URL.Path)
+			return
+		}
+		discoveryRequests.Add(1)
+		_, _ = io.WriteString(w, `{"ok":true,"data":{"api":{"current_version":"v1"}}}`)
+	}))
+	defer api.Close()
+
+	var output, stderr strings.Builder
+	environment := display.DisplayEnv{Mode: display.DisplayModeTUI, IsTerminal: true}
+	err := runWithDisplayEnvInput(nil, strings.NewReader(api.URL+"\n\n\n\nq\n"), &output, &stderr, environment)
+	if err != nil {
+		t.Fatalf("auto-selected TUI run failed: %v; stderr=%q", err, stderr.String())
+	}
+	if discoveryRequests.Load() != 2 || !strings.Contains(output.String(), "Server URL:") || !strings.Contains(output.String(), "ZIP code") {
+		t.Fatalf("setup/TUI flow = requests:%d output:%q", discoveryRequests.Load(), output.String())
+	}
+	cfg, _, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.Primary != api.URL {
+		t.Fatalf("setup server was not saved: %q", cfg.Server.Primary)
+	}
+}
+
+func TestRunRejectsRemovedUIModeFlag(t *testing.T) {
+	var stdout, stderr strings.Builder
+	err := run([]string{"--lang", "es", "--tui"}, &stdout, &stderr)
+	if err == nil || err.Error() != "Los argumentos de la línea de comandos no son válidos." || strings.Contains(stderr.String(), "flag provided but not defined") {
+		t.Fatalf("removed --tui flag error = %v", err)
+	}
+}
+
+func TestGUISessionProjectCommandUsesCurrentAPIVersion(t *testing.T) {
+	session := &guiSession{server: "https://first.example", apiVersion: "v1"}
+	path, err := session.projectCommandPath("lookup", "90210")
+	if err != nil || path != "/api/v1/zipcodes/90210" {
+		t.Fatalf("initial GUI command path = %q, %v", path, err)
+	}
+	session.mu.Lock()
+	session.server = "https://second.example"
+	session.apiVersion = "v2"
+	session.mu.Unlock()
+	path, err = session.projectCommandPath("lookup", "90210")
+	if err != nil || path != "/api/v2/zipcodes/90210" {
+		t.Fatalf("reconnected GUI command path = %q, %v", path, err)
+	}
+}
+
+func TestCLIHelpUsesRequestedLanguage(t *testing.T) {
+	var stdout, stderr strings.Builder
+	if err := runWithDisplayEnvInput([]string{"--lang", "fr", "--help"}, strings.NewReader(""), &stdout, &stderr, display.DisplayEnv{}); err != nil {
+		t.Fatalf("show French CLI help: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "Utilisation :") || !strings.Contains(stdout.String(), "URL de base du serveur") || !strings.Contains(stdout.String(), "Rechercher un code ZIP") || !strings.Contains(stdout.String(), "lecteurs d’écran") {
+		t.Fatalf("French CLI help is missing translated text: %s", stdout.String())
+	}
+}
+
+func TestSelectClientDisplayMode(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		configured   string
+		environment  display.DisplayEnv
+		command      bool
+		guiAvailable bool
+		want         display.DisplayMode
+		wantError    string
+	}{
+		{name: "command beats forced TUI", configured: "tui", environment: display.DisplayEnv{Mode: display.DisplayModeHeadless}, command: true, want: display.DisplayModeCLI},
+		{name: "auto terminal", configured: "auto", environment: display.DisplayEnv{Mode: display.DisplayModeTUI, IsTerminal: true}, want: display.DisplayModeTUI},
+		{name: "GUI build prefers native GUI", configured: "auto", environment: display.DisplayEnv{Mode: display.DisplayModeGUI, IsTerminal: true, HasDisplay: true}, guiAvailable: true, want: display.DisplayModeGUI},
+		{name: "static build falls back to TUI in auto mode", configured: "auto", environment: display.DisplayEnv{Mode: display.DisplayModeGUI, IsTerminal: true, HasDisplay: true}, want: display.DisplayModeTUI},
+		{name: "forced GUI does not fall back to TUI", configured: "gui", environment: display.DisplayEnv{Mode: display.DisplayModeGUI, IsTerminal: true, HasDisplay: true}, wantError: "native GUI is unavailable"},
+		{name: "forced GUI works with display and GUI build", configured: "gui", environment: display.DisplayEnv{Mode: display.DisplayModeGUI, IsTerminal: true, HasDisplay: true}, guiAvailable: true, want: display.DisplayModeGUI},
+		{name: "headless rejected", configured: "auto", environment: display.DisplayEnv{Mode: display.DisplayModeHeadless}, wantError: "interactive terminal"},
+		{name: "forced TUI needs terminal", configured: "tui", environment: display.DisplayEnv{Mode: display.DisplayModeCLI}, wantError: "requires an interactive terminal"},
+		{name: "dumb terminal cannot force TUI", configured: "tui", environment: display.DisplayEnv{IsTerminal: true, TerminalType: "dumb"}, wantError: "requires an interactive terminal"},
+		{name: "unknown config rejected", configured: "graphical", environment: display.DisplayEnv{}, wantError: "display.mode must be"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := selectClientDisplayMode(test.configured, test.environment, test.command, test.guiAvailable)
+			if test.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantError) {
+					t.Fatalf("selectClientDisplayMode() error = %v, want %q", err, test.wantError)
+				}
+				return
+			}
+			if err != nil || got != test.want {
+				t.Fatalf("selectClientDisplayMode() = %d, %v; want %d", got, err, test.want)
+			}
+		})
+	}
+}
+
+func TestSelectClientDisplayModeErrorUsesRequestedLanguage(t *testing.T) {
+	_, err := selectClientDisplayMode("graphical", display.DisplayEnv{}, false, false, "es")
+	if err == nil || !strings.Contains(err.Error(), "display.mode debe ser auto, gui o tui") {
+		t.Fatalf("Spanish display mode error = %v", err)
+	}
+}
+
+func TestRunAPIUIRequestUsesServerMessageForErrors(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"ok":false,"error":"FORBIDDEN","message":"owner token required","details":{}}`)
+	}))
+	defer server.Close()
+
+	response, err := runAPIUIRequest(server.Client(), server.URL, http.MethodGet, "/api/v1/server/private", "", "")
+	if err == nil || err.Error() != "owner token required" {
+		t.Fatalf("runAPIUIRequest() error = %v, want API message", err)
+	}
+	if response != "" {
+		t.Fatalf("runAPIUIRequest() response = %q, want empty error response", response)
+	}
+}
+
+func TestClientRequestsSendAcceptLanguage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Accept-Language"); got != "fr" {
+			t.Errorf("Accept-Language = %q, want fr on %s", got, r.URL.Path)
+		}
+		switch r.URL.Path {
+		case "/api/autodiscover":
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"api":{"current_version":"v1"}}}`)
+		case "/api/v1/server/auth/check", "/api/v1/test":
+			_, _ = io.WriteString(w, `{"ok":true,"data":{}}`)
+		case "/api/v1/zipcodes/90210":
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"zip":"90210","city":"Beverly Hills","state":"CA","county":"Los Angeles","latitude":34.09,"longitude":-118.41,"timezone":"America/Los_Angeles","area_codes":["310"]}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client := server.Client()
+	discovery, err := discoverAPIVersion(client, server.URL, "fr")
+	if err != nil {
+		t.Fatalf("discover API version: %v", err)
+	}
+	if err := validateAPIToken(client, server.URL, discovery.Data.API.CurrentVersion, "token", "fr"); err != nil {
+		t.Fatalf("validate token: %v", err)
+	}
+	if _, err := lookupZipWithToken(client, server.URL, discovery.Data.API.CurrentVersion, "90210", "", "fr"); err != nil {
+		t.Fatalf("lookup ZIP: %v", err)
+	}
+	if err := runAPICommand(client, server.URL, http.MethodGet, "/api/v1/test", "", "", io.Discard, "fr"); err != nil {
+		t.Fatalf("run generic API request: %v", err)
+	}
+}
+
+func TestClientRequestConstructionAndTransportFailuresUseSelectedLanguage(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		call func() error
+		want string
+	}{
+		{
+			name: "lookup request construction",
+			call: func() error {
+				_, err := lookupZipWithToken(http.DefaultClient, "http://%zz", "v1", "90210", "", "es")
+				return err
+			},
+			want: "No se pudo crear la solicitud de API:",
+		},
+		{
+			name: "discovery request construction",
+			call: func() error {
+				_, err := discoverAPIVersionWithToken(http.DefaultClient, "http://%zz", "", "es")
+				return err
+			},
+			want: "No se pudo crear la solicitud de API:",
+		},
+		{
+			name: "token validation request construction",
+			call: func() error {
+				return validateAPIToken(http.DefaultClient, "http://%zz", "v1", "token", "es")
+			},
+			want: "No se pudo crear la solicitud de API:",
+		},
+		{
+			name: "token validation transport failure",
+			call: func() error {
+				cause := errors.New("private transport diagnostic")
+				client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+					return nil, cause
+				})}
+				err := validateAPIToken(client, "https://example.test", "v1", "token", "es")
+				if !errors.Is(err, cause) {
+					t.Fatalf("transport cause not retained: %v", err)
+				}
+				return err
+			},
+			want: "No se pudo completar la solicitud API.",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := test.call()
+			if err == nil || !strings.HasPrefix(err.Error(), test.want) {
+				t.Fatalf("error = %v, want prefix %q", err, test.want)
+			}
+			if strings.Contains(err.Error(), "private transport diagnostic") {
+				t.Fatalf("localized error exposed transport details: %v", err)
+			}
+		})
+	}
+}
+
+func TestCLIHTTPFallbackUsesSelectedLanguage(t *testing.T) {
+	err := cliHTTPError(http.StatusServiceUnavailable, "", "es")
+	if err == nil || err.Error() != "El servidor respondió con HTTP 503." || cliExitCode(err) != 69 {
+		t.Fatalf("Spanish HTTP fallback = %v (exit %d)", err, cliExitCode(err))
+	}
+}
+
+func TestCompareVersions(t *testing.T) {
+	for _, test := range []struct {
+		left, right string
+		want        int
+	}{
+		{"1.2.3", "1.2.4", -1},
+		{"v1.2.3", "1.2.3", 0},
+		{"1.2.3", "1.2.3-rc.1", 1},
+		{"1.2.3-rc.1", "1.2.3-rc.2", -1},
+		{"dev", "1.0.0", -1},
+	} {
+		if got := compareVersions(test.left, test.right); got != test.want {
+			t.Errorf("compareVersions(%q, %q) = %d, want %d", test.left, test.right, got, test.want)
+		}
+	}
+}
+
+func TestRunRefusesCLIBelowServerMinimum(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/autodiscover" {
+			t.Errorf("lookup should not run for an unsupported CLI version: %s", r.URL.Path)
+			return
+		}
+		_, _ = io.WriteString(w, `{"ok":true,"data":{"api":{"current_version":"v1"},"cli_min_version":"999.0.0"}}`)
+	}))
+	defer api.Close()
+	var stdout, stderr strings.Builder
+	err := run([]string{"--lang", "es", "--server", api.URL, "90210"}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "el servidor requiere 999.0.0") || !strings.Contains(err.Error(), "--update yes") {
+		t.Fatalf("run() error = %v", err)
+	}
+}
+
+func TestWriteLookupFormats(t *testing.T) {
+	body := lookupResponse{}
+	body.Data.Zip = "90210"
+	body.Data.City = "Beverly Hills"
+	body.Data.State = "CA"
+	body.Data.StateFull = "California"
+	body.Data.County = "Los Angeles"
+	body.Data.Latitude = 34.0901
+	body.Data.Longitude = -118.4065
+	body.Data.AreaCodes = []string{"310", "424"}
+
+	var jsonOutput strings.Builder
+	if err := writeLookupFormat(&jsonOutput, body, "json"); err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(jsonOutput.String()), &decoded); err != nil {
+		t.Fatalf("JSON output is invalid: %v", err)
+	}
+	if decoded["zip"] != "90210" || decoded["city"] != "Beverly Hills" {
+		t.Fatalf("JSON output = %v", decoded)
+	}
+
+	var plainOutput strings.Builder
+	if err := writeLookupFormat(&plainOutput, body, "plain"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plainOutput.String(), "Beverly Hills, CA (California) (90210)") {
+		t.Fatalf("plain output = %q", plainOutput.String())
+	}
+
+	var tableOutput strings.Builder
+	if err := writeLookupFormat(&tableOutput, body, "table"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(tableOutput.String(), "State: CA (California)") {
+		t.Fatalf("table output = %q", tableOutput.String())
+	}
+	if err := writeLookupFormat(io.Discard, body, "xml"); err == nil {
+		t.Fatal("unsupported output format was accepted")
+	}
+}
+
+func TestResolveConfigPath(t *testing.T) {
+	configDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(configDir, "dev.yaml"), []byte("server:\n  primary: https://example.test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "default", want: filepath.Join(configDir, "cli.yml")},
+		{name: "profile auto detects yaml", input: "dev", want: filepath.Join(configDir, "dev.yaml")},
+		{name: "explicit extension", input: "dev.yaml", want: filepath.Join(configDir, "dev.yaml")},
+	} {
+		got, err := resolveConfigPath(test.input, configDir)
+		if err != nil || got != test.want {
+			t.Fatalf("resolveConfigPath(%q) = %q, %v; want %q", test.input, got, err, test.want)
+		}
+	}
+}
+
+func TestReadTokenFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(path, []byte("secret-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readTokenFile(path)
+	if err != nil || got != "secret-token" {
+		t.Fatalf("readTokenFile() = %q, %v", got, err)
+	}
+	if err := os.WriteFile(path, []byte("  \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readTokenFile(path); err == nil {
+		t.Fatal("empty token file was accepted")
+	}
+}
+
+func TestParseTruthyFlagAndSpaceSyntax(t *testing.T) {
+	for _, value := range []string{"true", "yes", "on", "1", "enable", "enabled", "yep", "yup", "yeah", "affirmative", "aye", "si", "oui", "da", "hai", "totally", "sure", "ok", "accept", "allow", "grant", "y", "t"} {
+		if got, ok := parseTruthy(value); !ok || !got {
+			t.Errorf("parseTruthy(%q) = %v, %v; want true, true", value, got, ok)
+		}
+	}
+	for _, value := range []string{"false", "no", "off", "0", "disable", "disabled", "nope", "nah", "nay", "negative", "nein", "non", "niet", "iie", "lie", "never", "noway", "deny", "reject", "block", "revoke", "n", "f"} {
+		if got, ok := parseTruthy(value); !ok || got {
+			t.Errorf("parseTruthy(%q) = %v, %v; want false, true", value, got, ok)
+		}
+	}
+	if _, ok := parseTruthy("sometimes"); ok {
+		t.Error("unknown boolean value was accepted")
+	}
+	got := normalizeBooleanFlagArgs([]string{"--debug", "no", "90210"}, "--debug")
+	if strings.Join(got, " ") != "--debug=no 90210" {
+		t.Fatalf("normalized boolean args = %v", got)
+	}
+}
+
+func TestClientLanguageAndColorResolution(t *testing.T) {
+	t.Setenv("LC_ALL", "de_DE.UTF-8")
+	t.Setenv("LANG", "fr_FR.UTF-8")
+	if got := resolveClientLanguage("", "ar"); got != "ar" {
+		t.Fatalf("config language = %q, want ar", got)
+	}
+	if got := resolveClientLanguage("it", "ar"); got != "it" {
+		t.Fatalf("flag language = %q, want it", got)
+	}
+	if got := resolveClientLanguage("unsupported", "ar"); got != "en" {
+		t.Fatalf("invalid explicit language = %q, want en", got)
+	}
+	if got := resolveClientLanguage("", ""); got != "de" {
+		t.Fatalf("LC_ALL language = %q, want de", got)
+	}
+	t.Setenv("LC_ALL", "")
+	if got := resolveClientLanguage("", ""); got != "fr" {
+		t.Fatalf("LANG language = %q, want fr", got)
+	}
+	if got := resolveColorMode("", "no", "yes"); got != "no" {
+		t.Fatalf("environment color mode = %q, want first output env value no", got)
+	}
+	if got := resolveColorMode("auto", "no", "yes"); got != "no" {
+		t.Fatalf("auto color mode did not defer to environment = %q, want no", got)
+	}
+	if got := resolveColorMode("auto", "auto", "yes"); got != "yes" {
+		t.Fatalf("auto color modes did not defer to config = %q, want yes", got)
+	}
+	if got := resolveColorMode("yes", "no", "no"); got != "yes" {
+		t.Fatalf("flag color mode = %q, want yes", got)
+	}
+	for _, value := range []string{"on", "off", "enabled", "disabled", "1", "0"} {
+		if !validColorMode(value) {
+			t.Errorf("validColorMode(%q) = false, want true", value)
+		}
+	}
+	t.Setenv("NO_COLOR", "1")
+	if enabled, err := resolveColorEnabled("auto", io.Discard, "en"); err != nil || enabled {
+		t.Fatalf("NO_COLOR auto behavior = %v, %v; want disabled", enabled, err)
+	}
+}
+
+func TestInvalidColorModeUsesSelectedLanguage(t *testing.T) {
+	if _, err := resolveColorEnabled("invalid", io.Discard, "es"); err == nil || err.Error() != "Modo de color no válido invalid; elija auto, on, off o un valor booleano reconocido." {
+		t.Fatalf("Spanish invalid color mode error = %v", err)
+	}
+}
+
+func TestSaveSetupConnectionCanSetNamedProfileAsDefault(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	defaultConfig, defaultPath, err := loadConfigFor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultConfig.Server.Primary = "https://old.example"
+	defaultConfig.Auth.Token = "old-token"
+	if err := saveConfig(defaultConfig, defaultPath); err != nil {
+		t.Fatal(err)
+	}
+	profileConfig, profilePath, err := loadConfigFor("work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveSetupConnection(profileConfig, profilePath, "https://new.example", "new-token", true); err != nil {
+		t.Fatal(err)
+	}
+	defaultConfig, _, err = loadConfigFor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	profileConfig, _, err = loadConfigFor("work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, cfg := range map[string]*cliConfig{"default": defaultConfig, "profile": profileConfig} {
+		if cfg.Server.Primary != "https://new.example" || cfg.Auth.Token != "new-token" {
+			t.Errorf("%s connection = %q/%q", name, cfg.Server.Primary, cfg.Auth.Token)
+		}
+	}
+}
+
+func TestPromptSetupChoiceUsesDefaultAndRejectsUnknownAnswer(t *testing.T) {
+	for _, test := range []struct {
+		input        string
+		defaultValue bool
+		want         bool
+		wantErr      bool
+	}{
+		{input: "\n", defaultValue: true, want: true},
+		{input: "no\n", defaultValue: true, want: false},
+		{input: "yes\n", want: true},
+		{input: "maybe\n", wantErr: true},
+	} {
+		got, err := promptSetupChoice(bufio.NewReader(strings.NewReader(test.input)), io.Discard, "Save", test.defaultValue)
+		if (err != nil) != test.wantErr || got != test.want {
+			t.Errorf("promptSetupChoice(%q, %t) = %t, %v", test.input, test.defaultValue, got, err)
+		}
+	}
+}
+
+func TestCLIUpdatePromptAndConsentRules(t *testing.T) {
+	tests := []struct {
+		name       string
+		env        display.DisplayEnv
+		mode       display.DisplayMode
+		action     string
+		auto       bool
+		wantPrompt bool
+		wantAuto   bool
+	}{
+		{name: "interactive terminal prompts", env: display.DisplayEnv{IsTerminal: true}, mode: display.DisplayModeCLI, wantPrompt: true},
+		{name: "dumb terminal honors automatic consent", env: display.DisplayEnv{IsTerminal: true, TerminalType: "dumb"}, mode: display.DisplayModeCLI, auto: true, wantAuto: true},
+		{name: "GUI prompts", mode: display.DisplayModeGUI, wantPrompt: true},
+		{name: "non-interactive auto-update requires consent", mode: display.DisplayModeHeadless, auto: true, wantAuto: true},
+		{name: "non-interactive update remains disabled by default", mode: display.DisplayModeHeadless},
+		{name: "explicit update bypasses prompt and auto", env: display.DisplayEnv{IsTerminal: true}, mode: display.DisplayModeCLI, action: "yes", auto: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := shouldPromptForCLIUpdate(test.env, test.action, test.mode); got != test.wantPrompt {
+				t.Errorf("shouldPromptForCLIUpdate() = %t, want %t", got, test.wantPrompt)
+			}
+			if got := shouldAutoUpdateCLI(test.auto, test.env, test.action, test.mode); got != test.wantAuto {
+				t.Errorf("shouldAutoUpdateCLI() = %t, want %t", got, test.wantAuto)
+			}
+		})
+	}
+}
+
+func TestCLIUpdateMessagesUseResolvedLanguage(t *testing.T) {
+	var prompt strings.Builder
+	if _, err := promptForCLIUpdate(strings.NewReader("\n"), &prompt, "1.2.3", "fr"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt.String(), "La mise à jour CLI 1.2.3 est disponible") {
+		t.Fatalf("French update prompt = %q", prompt.String())
+	}
+	var discovery discoveryResponse
+	discovery.Data.CLIVersions = map[string]cliVersionInfo{
+		"linux-amd64": {Version: "1.2.3", SHA256: strings.Repeat("a", 64)},
+	}
+	var output strings.Builder
+	if err := reportCLIUpdate(&output, "1.0.0", discovery, "linux", "amd64", "es"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "Actualización de CLI disponible: 1.2.3") || !strings.Contains(output.String(), "--update yes") {
+		t.Fatalf("Spanish update output = %q", output.String())
+	}
+	output.Reset()
+	if err := reportCLIUpdate(&output, "1.0.0", discoveryResponse{}, "linux", "amd64", "es"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "No hay ninguna actualización de CLI disponible") {
+		t.Fatalf("Spanish no-update output = %q", output.String())
 	}
 }

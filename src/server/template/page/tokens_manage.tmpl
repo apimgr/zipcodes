@@ -1,0 +1,38 @@
+{{define "token-action-form" -}}
+<form method="post" action="{{path .BaseURL .Action}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}">{{if .Confirm}}<div class="form-group"><label class="form-group-label" for="token-confirm-{{.LabelKey}}">{{.Confirm}}</label><input class="input" id="token-confirm-{{.LabelKey}}" name="confirm" maxlength="4" required></div>{{end}}<button class="{{.Class}}" type="submit" data-action="submit-loading" data-loading-text="{{t $.Lang "common.loading"}}">{{t .Lang (printf "tokens.%s" .LabelKey)}}</button></form>
+{{- end}}
+{{define "content" -}}
+<div class="token-management-layout">
+  <section class="section-card token-primary" id="primary" aria-labelledby="primary-token-heading">
+    <h2 id="primary-token-heading">{{t .Lang "tokens.primary_token"}}</h2>
+    <p><span class="badge badge-ok">{{t .Lang "tokens.status_active"}}</span></p>
+    {{if .PrimaryExists}}
+      <p class="copy-value"><code>{{.PrimaryMasked}}</code></p><p>{{t .Lang "tokens.full_access_items"}}</p>
+      {{if .PrimaryRaw}}<p class="copy-value"><code>{{.PrimaryRaw}}</code> {{if not $.NoJS}}<button class="copy-btn" type="button" data-js-copy data-copy="{{.PrimaryRaw}}" data-copied-label="{{t .Lang "common.copied"}}" aria-live="polite">{{t .Lang "tokens.copy"}}</button>{{end}}</p><p>{{t .Lang "tokens.shown_once"}}</p>{{end}}
+      {{template "token-action-form" .RevealPrimary}}
+      <details><summary>{{t .Lang "tokens.rotate"}}</summary><form class="stack" method="post" action="{{path .BaseURL "/server/preferences/token/rotate"}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label class="form-group-label" for="primary-confirm">{{.RotateConfirm}}</label><input class="input" id="primary-confirm" name="confirm" maxlength="4" required></div><button class="btn btn-secondary" type="submit" data-action="submit-loading" data-loading-text="{{t $.Lang "common.loading"}}">{{t .Lang "tokens.rotate"}}</button></form></details>
+    {{end}}
+  </section>
+  <section class="section-card token-browser" aria-labelledby="this-browser-heading"><h2 id="this-browser-heading">{{t .Lang "tokens.this_browser"}}</h2><p>{{t .Lang "tokens.this_browser_help"}}</p><details><summary class="btn btn-danger">{{t .Lang "tokens.forget_saved"}}</summary>{{template "token-action-form" .ForgetBrowser}}</details></section>
+  <section class="section-card token-linked" aria-labelledby="linked-tokens-heading"><h2 id="linked-tokens-heading">{{.LinkedHeading}}</h2>
+    {{if not .Linked}}<p class="empty-state">{{t .Lang "tokens.no_linked"}}</p>{{end}}
+    <ul class="token-list">
+      {{range .Linked}}
+      <li id="token-{{.ID}}"><h3>{{.Name}}</h3><p><span class="badge badge-{{.Badge}}">{{.StatusText}}</span> {{.ScopeText}}</p>
+        <p class="copy-value"><code>{{.Masked}}</code></p>
+        <dl><dt>{{t $.Lang "tokens.created"}}</dt><dd>{{.Created}}</dd><dt>{{t $.Lang "tokens.last_used"}}</dt><dd>{{.LastUsed}}</dd><dt>{{t $.Lang "tokens.expires"}}</dt><dd>{{.Expires}}</dd></dl>
+        <footer class="token-actions">
+          {{if .Raw}}<p class="copy-value"><code>{{.Raw}}</code> {{if not $.NoJS}}<button class="copy-btn" type="button" data-js-copy data-copy="{{.Raw}}" data-copied-label="{{t $.Lang "common.copied"}}" aria-live="polite">{{t $.Lang "tokens.copy"}}</button>{{end}}</p><p>{{t $.Lang "tokens.shown_once"}}</p>{{end}}
+          {{template "token-action-form" .Reveal}}
+          {{template "token-action-form" .Rotate}}
+          <details><summary>{{t $.Lang "tokens.edit"}}</summary><form class="stack" method="post" action="{{path $.BaseURL (printf "/server/preferences/tokens/%s/update" .ID)}}"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><div class="form-group"><label class="form-group-label" for="token-name-{{.ID}}">{{t $.Lang "tokens.name"}}</label><input class="input" id="token-name-{{.ID}}" name="name" value="{{.Name}}" maxlength="64" required></div><div class="form-group"><label class="form-group-label" for="token-expiry-{{.ID}}">{{t $.Lang "tokens.expires"}}</label><select class="input" id="token-expiry-{{.ID}}" name="expiry">{{range $.ExpiryOptions}}<option value="{{.Value}}">{{.Label}}</option>{{end}}</select></div><details><summary>{{t $.Lang "tokens.custom_date"}}</summary><div class="form-group"><label class="form-group-label" for="token-custom-expiry-{{.ID}}">{{t $.Lang "tokens.expires_on"}}</label><input class="input" id="token-custom-expiry-{{.ID}}" name="custom_expiry" type="date"></div></details><button class="btn btn-secondary" type="submit" data-action="submit-loading" data-loading-text="{{t $.Lang "common.loading"}}">{{t $.Lang "tokens.save"}}</button></form></details>
+          <details><summary class="btn btn-danger">{{t $.Lang "tokens.revoke"}}</summary>{{template "token-action-form" .Revoke}}</details>
+        </footer>
+      </li>
+      {{end}}
+    </ul>
+  </section>
+  <section class="section-card token-create" aria-labelledby="create-linked-heading"><h2 id="create-linked-heading">{{t .Lang "tokens.create_linked"}}</h2><form class="stack" method="post" action="{{path .BaseURL "/server/preferences/tokens"}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label class="form-group-label" for="linked-name">{{t .Lang "tokens.name"}}</label><input class="input" id="linked-name" name="name" maxlength="64" required></div><p>{{t .Lang "tokens.example_mcp"}}</p><div class="form-group"><label class="form-group-label" for="linked-scope">{{t .Lang "tokens.scope"}}</label><select class="input" id="linked-scope" name="scope"><option value="read-write">{{t .Lang "tokens.scope_read_write"}}</option><option value="read">{{t .Lang "tokens.scope_read"}}</option></select></div><div class="form-group"><label class="form-group-label" for="linked-expiry">{{t .Lang "tokens.expires"}}</label><select class="input" id="linked-expiry" name="expiry">{{range .ExpiryOptions}}<option value="{{.Value}}">{{.Label}}</option>{{end}}</select></div><details><summary>{{t .Lang "tokens.custom_expiry"}}</summary><div class="form-group"><label class="form-group-label" for="linked-custom-expiry">{{t .Lang "tokens.expires_on"}}</label><input class="input" id="linked-custom-expiry" name="custom_expiry" type="date"></div></details><button class="btn btn-primary" type="submit" data-action="submit-loading" data-loading-text="{{t $.Lang "common.loading"}}">{{t .Lang "tokens.create_token"}}</button></form></section>
+  <section class="section-card token-revoke" aria-labelledby="revoke-primary-heading"><h2 id="revoke-primary-heading">{{t .Lang "tokens.revoke_primary_title"}}</h2><p>{{.RevokePrimaryDescription}}</p><details><summary class="btn btn-danger">{{t .Lang "tokens.revoke_primary_action"}}</summary><form class="stack" method="post" action="{{path .BaseURL "/server/preferences/token/revoke"}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><div class="form-group"><label class="form-group-label" for="primary-revoke-confirm">{{.RevokePrimaryConfirm}}</label><input class="input" id="primary-revoke-confirm" name="confirm" maxlength="4" required></div><button class="btn btn-danger" type="submit" data-action="submit-loading" data-loading-text="{{t $.Lang "common.loading"}}">{{t .Lang "tokens.confirm_revoke"}}</button></form></details></section>
+</div>
+{{- end}}

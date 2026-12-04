@@ -1,0 +1,23 @@
+{{define "content" -}}
+  <section class="section-card" aria-labelledby="api-overview"><h2 id="api-overview">{{t .Lang "web.docs.swagger.overview"}}</h2><p>{{t .Lang "web.docs.swagger.overview_text"}}</p><p><code>GET {{apiPath .BaseURL .APIBasePath ""}}</code> {{t .Lang "web.docs.swagger.api_root"}}</p><p><a href="{{apiPath .BaseURL .APIBasePath "/server/swagger"}}">{{t .Lang "web.docs.swagger.openapi_link"}}</a>.</p></section>
+  <section class="section-card" aria-labelledby="zip-routes"><h2 id="zip-routes">{{t .Lang "web.docs.swagger.zip_lookups"}}</h2><div class="table-wrapper"><table class="data-table"><thead><tr><th scope="col">{{t .Lang "web.docs.method"}}</th><th scope="col">{{t .Lang "web.docs.description"}}</th></tr></thead><tbody>
+    <tr><td><code>GET {{apiPath .BaseURL .APIBasePath "/zipcodes/{code}"}}</code></td><td>{{t .Lang "web.docs.swagger.exact_lookup"}}</td></tr>
+    <tr><td><code>GET {{apiPath .BaseURL .APIBasePath "/zipcodes/{code}.txt"}}</code></td><td>{{t .Lang "web.docs.swagger.exact_text"}}</td></tr>
+    <tr><td><code>GET {{apiPath .BaseURL .APIBasePath "/zipcodes/search?q={query}"}}</code></td><td>{{t .Lang "web.docs.swagger.search"}}</td></tr>
+    <tr><td><code>GET {{apiPath .BaseURL .APIBasePath "/zipcodes/autocomplete?q={query}"}}</code></td><td>{{t .Lang "web.docs.swagger.autocomplete"}}</td></tr>
+    <tr><td><code>GET {{apiPath .BaseURL .APIBasePath "/zipcodes/city/{city}"}}</code></td><td>{{t .Lang "web.docs.swagger.city"}}</td></tr>
+    <tr><td><code>GET {{apiPath .BaseURL .APIBasePath "/zipcodes/state/{state}"}}</code></td><td>{{t .Lang "web.docs.swagger.state"}}</td></tr>
+    <tr><td><code>GET {{apiPath .BaseURL .APIBasePath "/zipcodes/nearby?zip={zip}&amp;radius={miles}"}}</code></td><td>{{t .Lang "web.docs.swagger.nearby"}}</td></tr>
+    <tr><td><code>GET {{apiPath .BaseURL .APIBasePath "/zipcodes/stats"}}</code></td><td>{{t .Lang "web.docs.swagger.stats"}}</td></tr>
+    <tr><td><code>GET {{apiPath .BaseURL .APIBasePath "/zipcodes/stats.txt"}}</code></td><td>{{t .Lang "web.docs.swagger.stats_text"}}</td></tr>
+    <tr><td><code>GET {{apiPath .BaseURL .APIBasePath "/zipcodes/random"}}</code></td><td>{{t .Lang "web.docs.swagger.random"}}</td></tr>
+    <tr><td><code>GET {{apiPath .BaseURL .APIBasePath "/zipcodes/random.txt"}}</code></td><td>{{t .Lang "web.docs.swagger.random_text"}}</td></tr>
+    <tr><td><code>GET {{apiPath .BaseURL .APIBasePath "/zipcodes.json"}}</code></td><td>{{t .Lang "web.docs.swagger.dataset"}}</td></tr>
+  </tbody></table></div></section>
+  <section class="section-card" aria-labelledby="geoip-routes"><h2 id="geoip-routes">{{t .Lang "web.health.geoip"}}</h2><div class="table-wrapper"><table class="data-table"><thead><tr><th scope="col">{{t .Lang "web.docs.method"}}</th><th scope="col">{{t .Lang "web.docs.description"}}</th></tr></thead><tbody>
+    <tr><td><code>GET {{apiPath .BaseURL .APIBasePath "/me"}}</code></td><td>{{t .Lang "web.docs.swagger.caller_ip"}}</td></tr>
+    <tr><td><code>GET {{apiPath .BaseURL .APIBasePath "/geoip?ip={address}"}}</code></td><td>{{t .Lang "web.docs.swagger.ip_lookup"}}</td></tr>
+    <tr><td><code>GET {{apiPath .BaseURL .APIBasePath "/geoip.txt?ip={address}"}}</code></td><td>{{t .Lang "web.docs.swagger.ip_text"}}</td></tr>
+    <tr><td><code>POST {{apiPath .BaseURL .APIBasePath "/geoip/batch"}}</code></td><td>{{t .Lang "web.docs.swagger.batch"}}</td></tr>
+  </tbody></table></div></section>
+{{- end}}

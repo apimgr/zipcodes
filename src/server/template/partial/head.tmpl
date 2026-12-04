@@ -1,0 +1,17 @@
+{{define "head" -}}
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  {{if .OfflineVariant}}<meta name="offline-variant" content="{{.OfflineVariant}}">{{end}}
+  {{template "seo" .SEO}}
+  <link rel="icon" href="{{path .BaseURL .FaviconURL}}">
+  {{if not .NoJS}}<link rel="manifest" href="{{asset .BaseURL "/manifest.json" .BuildStamp}}">{{end}}
+  <link rel="stylesheet" href="{{asset .BaseURL "/static/css/common.css" .BuildStamp}}">
+  <link rel="stylesheet" href="{{asset .BaseURL "/static/css/runtime.css" .RuntimeCSSStamp}}">
+  <link rel="stylesheet" href="{{asset .BaseURL "/static/css/components.css" .BuildStamp}}">
+  <link rel="stylesheet" href="{{asset .BaseURL "/static/css/public.css" .BuildStamp}}">
+  {{if .SwaggerTheme}}<link rel="stylesheet" href="{{asset .BaseURL "/static/css/swagger-theme.css" .BuildStamp}}">{{end}}
+  {{if .GraphQLTheme}}<link rel="stylesheet" href="{{asset .BaseURL "/static/css/graphql-theme.css" .BuildStamp}}">{{end}}
+  <title>{{.SEOPageTitle}}</title>
+  {{if not .NoJS}}{{.TrackingTags}}{{end}}
+{{- end}}

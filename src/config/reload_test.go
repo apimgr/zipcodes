@@ -1,0 +1,149 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestConfigReloadManagerKeepsLastGoodDropIn(t *testing.T) {
+	directory := t.TempDir()
+	dropIns := filepath.Join(directory, "server.d")
+	if err := os.Mkdir(dropIns, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(directory, "server.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  api_version: v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	brandingPath := filepath.Join(dropIns, "branding.yml")
+	if err := os.WriteFile(brandingPath, []byte("server:\n  branding:\n    title: Original\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewConfigReloadManager(configPath, DefaultConfig(), nil)
+	if err := os.WriteFile(brandingPath, []byte("server:\n  branding: [\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := manager.Reload(); err != nil || !changed {
+		t.Fatalf("Reload() = (%v, %v), want a successful changed snapshot", changed, err)
+	}
+	if got := manager.Current().Server.Branding.Title; got != "Original" {
+		t.Fatalf("branding title after invalid reload = %q, want last known-good value", got)
+	}
+}
+
+func TestConfigReloadManagerMarksRestartSettings(t *testing.T) {
+	directory := t.TempDir()
+	configPath := filepath.Join(directory, "server.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  api_version: v1\n  port: 8080\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewConfigReloadManager(configPath, DefaultConfig(), nil)
+	if err := os.WriteFile(configPath, []byte("server:\n  api_version: v1\n  port: 8081\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if !manager.PendingRestart() {
+		t.Fatal("port change did not set pending restart")
+	}
+	if got := manager.RestartSettings(); len(got) != 1 || got[0] != "server.port" {
+		t.Fatalf("restart settings = %v, want [server.port]", got)
+	}
+}
+
+func TestConfigReloadManagerUsesSharedBooleanParser(t *testing.T) {
+	directory := t.TempDir()
+	configPath := filepath.Join(directory, "server.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  ssl:\n    enabled: no\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewConfigReloadManager(configPath, DefaultConfig(), nil)
+	if err := os.WriteFile(configPath, []byte("server:\n  ssl:\n    enabled: yep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := manager.Reload(); err != nil || !changed {
+		t.Fatalf("Reload() = (%t, %v), want changed config", changed, err)
+	}
+	if !manager.Current().Server.SSL.Enabled {
+		t.Fatal("reload did not parse the shared truthy value")
+	}
+}
+
+func TestConfigReloadManagerRestoresWebhookURLsFromSecrets(t *testing.T) {
+	directory := t.TempDir()
+	configPath := filepath.Join(directory, "server.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  api_version: v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secretPath := filepath.Join(directory, "secrets.yml")
+	if err := os.WriteFile(secretPath, []byte("server:\n  contact:\n    general:\n      webhooks:\n        generic: https://old.example.test/hook\n        generic_secret: signing-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewConfigReloadManager(configPath, DefaultConfig(), nil)
+	if err := os.WriteFile(secretPath, []byte("server:\n  contact:\n    general:\n      webhooks:\n        generic: https://new.example.test/hook\n        generic_secret: signing-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := manager.Reload(); err != nil || !changed {
+		t.Fatalf("Reload() = (%v, %v), want changed", changed, err)
+	}
+	if got := manager.Current().Server.Contact.General.Webhooks["generic"]; got != "https://new.example.test/hook" {
+		t.Fatalf("reloaded webhook URL = %q, want updated secret-stored URL", got)
+	}
+	if got := manager.Current().Secrets.Server.Contact.General.Webhooks["generic_secret"]; got != "signing-secret" {
+		t.Fatalf("reloaded webhook signing secret = %q, want unchanged secret", got)
+	}
+}
+
+func TestConfigReloadManagerKeepsLastGoodSecretsWhenCurrentFileIsInvalid(t *testing.T) {
+	directory := t.TempDir()
+	configPath := filepath.Join(directory, "server.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  api_version: v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secretPath := filepath.Join(directory, "secrets.yml")
+	const token = "adm_0123456789abcdefghijklmnopqrstuv"
+	if err := os.WriteFile(secretPath, []byte("server:\n  token: "+token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	initial := DefaultConfig()
+	initial.Secrets.Server.Token = token
+	manager := NewConfigReloadManager(configPath, initial, nil)
+	if err := os.WriteFile(secretPath, []byte("server:\n  token: [invalid\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := manager.Reload(); err != nil || !changed {
+		t.Fatalf("Reload() = (%t, %v), want changed snapshot retaining last-good secrets", changed, err)
+	}
+	current := manager.Current().Secrets
+	if current.Unavailable || current.InvalidToken || current.Server.Token != token {
+		t.Fatalf("invalid edit displaced last-good secrets: %+v", current)
+	}
+}
+
+func TestConfigReloadManagerRecoversUnavailableSecretsAfterRepair(t *testing.T) {
+	directory := t.TempDir()
+	configPath := filepath.Join(directory, "server.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  api_version: v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secretPath := filepath.Join(directory, "secrets.yml")
+	if err := os.WriteFile(secretPath, []byte("server:\n  token: [invalid\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	initial := DefaultConfig()
+	initial.Secrets = SecretsConfig{Unavailable: true, ErrorLine: 2}
+	manager := NewConfigReloadManager(configPath, initial, nil)
+	const token = "adm_0123456789abcdefghijklmnopqrstuv"
+	if err := os.WriteFile(secretPath, []byte("server:\n  token: "+token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := manager.Reload(); err != nil || !changed {
+		t.Fatalf("Reload() = (%t, %v), want repaired secrets snapshot", changed, err)
+	}
+	current := manager.Current().Secrets
+	if current.Unavailable || current.InvalidToken || current.Server.Token != token {
+		t.Fatalf("repaired secrets did not become available: %+v", current)
+	}
+}

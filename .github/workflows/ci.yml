@@ -2,94 +2,61 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.claude/**'
   pull_request:
-    branches: [main, master]
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.claude/**'
   schedule:
+    # Weekly security run (Monday 06:00 UTC) — only security jobs run on schedule
     - cron: '0 6 * * 1'
   workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  PROJECT_NAME: zipcodes
+  INTERNAL_NAME: zipcodes
+  GOMODCACHE: /usr/local/share/go/pkg/mod
+  GOCACHE: /usr/local/share/go/cache
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  PROJECT_NAME: zipcodes
-
 jobs:
   lint:
-    runs-on: ubuntu-latest
     if: github.event_name != 'schedule'
+    runs-on: ubuntu-26.04
     container:
       image: casjaysdev/go:latest
       options: "--user 0:0"
-    env:
-      CGO_ENABLED: "0"
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            /usr/local/share/go/pkg/mod
+            /usr/local/share/go/cache
+          key: ${{ runner.os }}-go-native-${{ hashFiles('**/go.sum') }}
+          restore-keys: ${{ runner.os }}-go-native-
       - run: go vet ./...
-      - run: GOTOOLCHAIN=go1.26.4 staticcheck ./...
-
-  test:
-    runs-on: ubuntu-latest
-    if: github.event_name != 'schedule'
-    container:
-      image: casjaysdev/go:latest
-      options: "--user 0:0"
-    env:
-      CGO_ENABLED: "0"
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
-      - name: Run tests with coverage
-        run: |
-          mkdir -p "/tmp/${{ github.repository_owner }}"
-          COVDIR=$(mktemp -d "/tmp/${{ github.repository_owner }}/$(basename "${{ github.repository }}")-XXXXXX")
-          echo "COVDIR=$COVDIR" >> "$GITHUB_ENV"
-          go test -buildvcs=false -v -cover -timeout 30m -coverprofile="$COVDIR/coverage.out" ./...
-      - name: Enforce coverage threshold
-        run: |
-          THRESHOLD=60
-          PCT=$(go tool cover -func="$COVDIR/coverage.out" | awk '/^total:/ {gsub("%","",$3); print int($3)}')
-          if [ "$PCT" -lt "$THRESHOLD" ]; then
-            echo "::error::coverage $PCT% < threshold $THRESHOLD%"
-            exit 1
-          fi
-          echo "Coverage: $PCT%"
-
-  build:
-    needs: [lint, test]
-    runs-on: ubuntu-latest
-    if: github.event_name != 'schedule'
-    container:
-      image: casjaysdev/go:latest
-      options: "--user 0:0"
-    env:
-      CGO_ENABLED: "0"
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
-      - run: go build -buildvcs=false -trimpath ./...
-
-  vuln-scan:
-    runs-on: ubuntu-latest
-    container:
-      image: casjaysdev/go:latest
-      options: "--user 0:0"
-    env:
-      GOFLAGS: -buildvcs=false
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
-      - run: govulncheck ./...
+      - run: staticcheck ./...
 
   secret-scan:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          # Full history — truffleHog scans the commit range
           fetch-depth: 0
-
       # Empty base/head = full-history scan (schedule runs and new-branch pushes)
       - name: Determine scan range
         id: range
@@ -102,20 +69,18 @@ jobs:
           fi
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "head=$HEAD" >> "$GITHUB_OUTPUT"
-
-      - name: TruffleHog secret scan
-        uses: trufflesecurity/trufflehog@27b0417c16317ca9a472a9a8092acce143b49c55  # v3.95.9
+      - name: Scan for secrets (truffleHog)
+        uses: trufflesecurity/trufflehog@b2b0a92070f206ab7b5a1105d82a7f2f48d92341  # v3.99.0
         with:
-          path: ./
           base: ${{ steps.range.outputs.base }}
           head: ${{ steps.range.outputs.head }}
-          extra_args: --only-verified
+          # Range scans (push/PR) block on verified AND unknown; a full-history scan (empty base) blocks only on verified
+          extra_args: --results=${{ steps.range.outputs.base == '' && 'verified' || 'verified,unknown' }} --exclude-paths=.github/trufflehog-exclude.txt
 
   workflow-policy:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
-
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Enforce SHA-pinned third-party actions
         run: |
           # Every third-party action must be pinned to a full 40-char commit SHA
@@ -125,102 +90,141 @@ jobs:
             echo "$bad"
             exit 1
           fi
+          unsafe=$(grep -RnE '^[[:space:]]*pull_request_target[[:space:]]*:' .github/workflows/ .gitea/workflows/ .forgejo/workflows/ 2>/dev/null || true)
+          if [ -n "$unsafe" ]; then
+            echo "::error::pull_request_target is prohibited for untrusted code paths:"
+            echo "$unsafe"
+            exit 1
+          fi
 
-  coverage:
-    needs: [build]
-    runs-on: ubuntu-latest
+  test:
     if: github.event_name != 'schedule'
+    runs-on: ubuntu-26.04
     container:
       image: casjaysdev/go:latest
       options: "--user 0:0"
     env:
       CGO_ENABLED: "0"
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
-      - name: Generate coverage report
-        run: |
-          REPO_NAME=$(basename "$GITHUB_REPOSITORY")
-          mkdir -p "/tmp/$GITHUB_REPOSITORY_OWNER"
-          COVDIR=$(mktemp -d "/tmp/$GITHUB_REPOSITORY_OWNER/${REPO_NAME}-XXXXXX")
-          go test -buildvcs=false -v -cover -timeout 30m -coverprofile="$COVDIR/coverage.out" ./...
-          go tool cover -html="$COVDIR/coverage.out" -o "$COVDIR/coverage.html"
-          PCT=$(go tool cover -func="$COVDIR/coverage.out" | awk '/^total:/ {gsub("%","",$3); print int($3)}')
-          echo "Total coverage: $PCT%"
-          cp "$COVDIR/coverage.out" coverage.out
-          cp "$COVDIR/coverage.html" coverage.html
-      - name: Upload coverage report
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
-          name: coverage-report
           path: |
-            coverage.out
-            coverage.html
-          retention-days: 30
+            /usr/local/share/go/pkg/mod
+            /usr/local/share/go/cache
+          key: ${{ runner.os }}-go-native-${{ hashFiles('**/go.sum') }}
+          restore-keys: ${{ runner.os }}-go-native-
+      - name: Generate OpenAPI specification
+        run: go generate ./src/swagger
+      - name: Run tests with coverage
+        run: |
+          mkdir -p "${TMPDIR:-$HOME/.local/tmp}/${{ github.repository_owner }}/${{ env.INTERNAL_NAME }}/runs"
+          COVDIR=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/${{ github.repository_owner }}/${{ env.INTERNAL_NAME }}/runs/${{ env.INTERNAL_NAME }}-XXXXXX")
+          echo "COVDIR=$COVDIR" >> "$GITHUB_ENV"
+          mkdir -p "$COVDIR/data"
+          TMPDIR="$COVDIR" go test -cover ./... -args -test.gocoverdir="$COVDIR/data"
+          go tool covdata textfmt -i="$COVDIR/data" -o="$COVDIR/coverage.out"
+      - name: Enforce coverage threshold
+        run: |
+          THRESHOLD=60
+          PCT=$(go tool cover -func="$COVDIR/coverage.out" | awk '/^total:/ {gsub("%","",$3); print int($3)}')
+          if [ "$PCT" -lt "$THRESHOLD" ]; then
+            echo "::error::coverage $PCT% < threshold $THRESHOLD%"
+            exit 1
+          fi
+
+  build:
+    if: github.event_name != 'schedule'
+    needs: [lint, test]
+    runs-on: ubuntu-26.04
+    container:
+      image: casjaysdev/go:latest
+      options: "--user 0:0"
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            /usr/local/share/go/pkg/mod
+            /usr/local/share/go/cache
+          key: ${{ runner.os }}-go-native-${{ hashFiles('**/go.sum') }}
+          restore-keys: ${{ runner.os }}-go-native-
+      - run: go build -buildvcs=false ./...
+
+  vuln-scan:
+    runs-on: ubuntu-26.04
+    container:
+      image: casjaysdev/go:latest
+      options: "--user 0:0"
+    env:
+      GOFLAGS: -buildvcs=false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            /usr/local/share/go/pkg/mod
+            /usr/local/share/go/cache
+          key: ${{ runner.os }}-go-native-${{ hashFiles('**/go.sum') }}
+          restore-keys: ${{ runner.os }}-go-native-
+      - run: govulncheck ./...
 
   image-scan:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
-      - name: Build image for scanning
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Set image-scan build metadata
         if: hashFiles('docker/Dockerfile') != ''
-        run: docker build -t local/scan-target:ci -f docker/Dockerfile .
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/}"
+            VERSION="${VERSION#v}"
+          else
+            VERSION="$(git rev-parse --short=7 HEAD)"
+          fi
+          COMMIT_ID="$(git rev-parse --short=7 HEAD)"
+          BUILD_EPOCH="$(date -u +%s)"
+          BUILD_DATE="$(date -u -d "@${BUILD_EPOCH}" +'%Y-%m-%dT%H:%M:%SZ')"
+          {
+            echo "VERSION=${VERSION}"
+            echo "COMMIT_ID=${COMMIT_ID}"
+            echo "BUILD_EPOCH=${BUILD_EPOCH}"
+            echo "BUILD_DATE=${BUILD_DATE}"
+          } >> "$GITHUB_ENV"
+      - name: Build image for scanning
+        # Only when the project ships a Docker image
+        if: hashFiles('docker/Dockerfile') != ''
+        run: |
+          docker build \
+            --build-arg VERSION="$VERSION" \
+            --build-arg COMMIT_ID="$COMMIT_ID" \
+            --build-arg BUILD_EPOCH="$BUILD_EPOCH" \
+            --build-arg BUILD_DATE="$BUILD_DATE" \
+            --label "maintainer=apimgr" \
+            --label "org.opencontainers.image.vendor=apimgr" \
+            --label "org.opencontainers.image.authors=apimgr" \
+            --label "org.opencontainers.image.title=$PROJECT_NAME" \
+            --label "org.opencontainers.image.base.name=$PROJECT_NAME" \
+            --label "org.opencontainers.image.description=$PROJECT_NAME - US ZIP code lookup and geographic search API" \
+            --label "org.opencontainers.image.licenses=MIT" \
+            --label "org.opencontainers.image.created=$BUILD_DATE" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.schema-version=$VERSION" \
+            --label "org.opencontainers.image.revision=$COMMIT_ID" \
+            --label "org.opencontainers.image.url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.documentation=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.vcs-type=Git" \
+            --label "com.github.containers.toolbox=false" \
+            -t local/scan-target:ci \
+            -f docker/Dockerfile .
       - name: Scan image (Trivy)
         if: hashFiles('docker/Dockerfile') != ''
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
-        with:
-          image-ref: local/scan-target:ci
-          exit-code: '1'
-          severity: CRITICAL,HIGH
-
-  upload-artifacts:
-    needs: [build]
-    runs-on: ubuntu-latest
-    if: github.event_name != 'schedule'
-    container:
-      image: casjaysdev/go:latest
-      options: "--user 0:0"
-    env:
-      CGO_ENABLED: "0"
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
-      - name: Set build info
         run: |
-          if [ -f release.txt ]; then
-            echo "VERSION=$(cat release.txt)" >> "$GITHUB_ENV"
-          else
-            echo "VERSION=devel" >> "$GITHUB_ENV"
-          fi
-          echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
-          BUILD_EPOCH=$(date -u +%s)
-          echo "BUILD_EPOCH=${BUILD_EPOCH}" >> "$GITHUB_ENV"
-          echo "BUILD_DATE=$(date -u -d @${BUILD_EPOCH} +"%Y-%m-%dT%H:%M:%SZ")" >> "$GITHUB_ENV"
-          # OFFICIAL_SITE (optional): site.txt wins; otherwise use repository secrets or leave empty
-          # Never guess or assume - must be explicitly defined by user
-          if [ -f site.txt ]; then
-            echo "OFFICIAL_SITE=$(cat site.txt)" >> "$GITHUB_ENV"
-          else
-            echo "OFFICIAL_SITE=${{ secrets.OFFICIAL_SITE }}" >> "$GITHUB_ENV"
-          fi
-      - name: Build linux/amd64 server
-        env:
-          GOOS: linux
-          GOARCH: amd64
-        run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
-          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o zipcodes-linux-amd64 ./src
-      - name: Build linux/amd64 CLI
-        if: hashFiles('src/client/**') != ''
-        env:
-          GOOS: linux
-          GOARCH: amd64
-        run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
-          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o zipcodes-cli-linux-amd64 ./src/client
-      - name: Upload CI binaries
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
-        with:
-          name: ci-binaries-${{ github.sha }}
-          path: |
-            zipcodes-linux-amd64
-            zipcodes-cli-linux-amd64
-          retention-days: 7
+          docker run --rm \
+              --name "${PROJECT_NAME}-$(head -c4 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb \
+            image --exit-code 1 --severity CRITICAL,HIGH local/scan-target:ci

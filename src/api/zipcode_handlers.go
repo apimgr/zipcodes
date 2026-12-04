@@ -4,17 +4,24 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"github.com/apimgr/zipcodes/src/common/contentpolicy"
+	"github.com/apimgr/zipcodes/src/common/health"
+	"github.com/apimgr/zipcodes/src/common/i18n"
 	"github.com/apimgr/zipcodes/src/config"
 	"github.com/apimgr/zipcodes/src/database"
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 )
 
-var db *database.DB
-var zipcodesJSON []byte
+var (
+	db           *database.DB
+	zipcodesJSON []byte
+)
 
 // SetDatabase sets the database instance for handlers
 func SetDatabase(database *database.DB) {
@@ -26,17 +33,29 @@ func SetZipcodesJSON(data []byte) {
 	zipcodesJSON = data
 }
 
+// RegisterHealthChecks registers the embedded ZIP dataset as a critical
+// dependency check for health responses.
+func RegisterHealthChecks(registry *health.Registry) error {
+	return registry.Register("data_zipcodes", true, func() string {
+		var records []json.RawMessage
+		if len(zipcodesJSON) == 0 || json.Unmarshal(zipcodesJSON, &records) != nil || len(records) == 0 {
+			return "error"
+		}
+		return "ok"
+	})
+}
+
 // SearchHandler handles zipcode search requests
 func SearchHandler(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query().Get("q")
 	if len(query) > 80 {
-		respondJSON(w, http.StatusBadRequest, map[string]interface{}{"success": false, "error": map[string]string{"code": "QUERY_TOO_LONG", "message": "query must be no longer than 80 characters"}})
+		respondJSON(w, r, http.StatusBadRequest, map[string]interface{}{"success": false, "error": map[string]string{"code": "QUERY_TOO_LONG"}})
 		return
 	}
 	if query == "" {
-		respondJSON(w, http.StatusBadRequest, map[string]interface{}{
+		respondJSON(w, r, http.StatusBadRequest, map[string]interface{}{
 			"success": false,
-			"error":   map[string]string{"code": "MISSING_PARAMETER", "message": "query parameter 'q' is required"},
+			"error":   map[string]string{"code": "MISSING_PARAMETER"},
 		})
 		return
 	}
@@ -45,17 +64,21 @@ func SearchHandler(w http.ResponseWriter, r *http.Request) {
 	if zipCode, err := strconv.Atoi(query); err == nil && len(query) == 5 && isNumeric(query) {
 		result, err := db.SearchByZipCode(zipCode)
 		if err != nil {
-			respondError(w, err)
+			respondError(w, r, err)
 			return
 		}
 		if result == nil {
-			respondJSON(w, http.StatusNotFound, map[string]interface{}{
+			respondJSON(w, r, http.StatusNotFound, map[string]interface{}{
 				"success": false,
-				"error":   map[string]string{"code": "NOT_FOUND", "message": "zipcode not found"},
+				"error":   map[string]string{"code": "NOT_FOUND"},
 			})
 			return
 		}
-		respondJSON(w, http.StatusOK, map[string]interface{}{
+		if contentRestricted(r, *result) {
+			respondJSON(w, r, http.StatusNotFound, map[string]interface{}{"success": false, "error": map[string]string{"code": "NOT_FOUND"}})
+			return
+		}
+		respondJSON(w, r, http.StatusOK, map[string]interface{}{
 			"success": true,
 			"data":    result,
 		})
@@ -69,7 +92,7 @@ func SearchHandler(w http.ResponseWriter, r *http.Request) {
 		city := strings.TrimSpace(parts[0])
 		results, err := db.SearchByStateAndCity(state, city)
 		if err != nil {
-			respondError(w, err)
+			respondError(w, r, err)
 			return
 		}
 		respondList(w, r, results)
@@ -80,7 +103,7 @@ func SearchHandler(w http.ResponseWriter, r *http.Request) {
 	if len(query) == 2 && isAlpha(query) {
 		results, err := db.SearchByState(query)
 		if err != nil {
-			respondError(w, err)
+			respondError(w, r, err)
 			return
 		}
 		respondList(w, r, results)
@@ -91,7 +114,7 @@ func SearchHandler(w http.ResponseWriter, r *http.Request) {
 	if len(query) > 2 && !isNumeric(query) {
 		results, err := db.SearchByCity(query)
 		if err != nil {
-			respondError(w, err)
+			respondError(w, r, err)
 			return
 		}
 		respondList(w, r, results)
@@ -102,16 +125,16 @@ func SearchHandler(w http.ResponseWriter, r *http.Request) {
 	if isNumeric(query) {
 		results, err := db.SearchByPrefix(query)
 		if err != nil {
-			respondError(w, err)
+			respondError(w, r, err)
 			return
 		}
 		respondList(w, r, results)
 		return
 	}
 
-	respondJSON(w, http.StatusBadRequest, map[string]interface{}{
+	respondJSON(w, r, http.StatusBadRequest, map[string]interface{}{
 		"success": false,
-		"error":   map[string]string{"code": "INVALID_QUERY", "message": "invalid query format"},
+		"error":   map[string]string{"code": "INVALID_QUERY"},
 	})
 }
 
@@ -120,28 +143,32 @@ func GetByZipCodeHandler(w http.ResponseWriter, r *http.Request) {
 	codeStr := chi.URLParam(r, "code")
 	code, err := strconv.Atoi(codeStr)
 	if err != nil || len(codeStr) != 5 || !isNumeric(codeStr) {
-		respondJSON(w, http.StatusBadRequest, map[string]interface{}{
+		respondJSON(w, r, http.StatusBadRequest, map[string]interface{}{
 			"success": false,
-			"error":   map[string]string{"code": "INVALID_FORMAT", "message": "invalid zipcode format"},
+			"error":   map[string]string{"code": "INVALID_FORMAT"},
 		})
 		return
 	}
 
 	result, err := db.SearchByZipCode(code)
 	if err != nil {
-		respondError(w, err)
+		respondError(w, r, err)
 		return
 	}
 
 	if result == nil {
-		respondJSON(w, http.StatusNotFound, map[string]interface{}{
+		respondJSON(w, r, http.StatusNotFound, map[string]interface{}{
 			"success": false,
-			"error":   map[string]string{"code": "NOT_FOUND", "message": "zipcode not found"},
+			"error":   map[string]string{"code": "NOT_FOUND"},
 		})
 		return
 	}
+	if contentRestricted(r, *result) {
+		respondJSON(w, r, http.StatusNotFound, map[string]interface{}{"success": false, "error": map[string]string{"code": "NOT_FOUND"}})
+		return
+	}
 
-	respondJSON(w, http.StatusOK, map[string]interface{}{
+	respondJSON(w, r, http.StatusOK, map[string]interface{}{
 		"success": true,
 		"data":    result,
 	})
@@ -152,21 +179,30 @@ func GetByZipCodeTextHandler(w http.ResponseWriter, r *http.Request) {
 	codeStr := chi.URLParam(r, "code")
 	code, err := strconv.Atoi(codeStr)
 	if err != nil || len(codeStr) != 5 || !isNumeric(codeStr) {
-		http.Error(w, "Invalid zipcode format", http.StatusBadRequest)
+		setResponseCacheControl(w, r, http.StatusBadRequest)
+		http.Error(w, i18n.T(i18n.FromContext(r.Context()), "errors.validation_failed", nil), http.StatusBadRequest)
 		return
 	}
 
 	result, err := db.SearchByZipCode(code)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		setResponseCacheControl(w, r, http.StatusInternalServerError)
+		http.Error(w, i18n.T(i18n.FromContext(r.Context()), "errors.service_unavailable", nil), http.StatusInternalServerError)
 		return
 	}
 
 	if result == nil {
-		http.Error(w, "Zipcode not found", http.StatusNotFound)
+		setResponseCacheControl(w, r, http.StatusNotFound)
+		http.Error(w, i18n.T(i18n.FromContext(r.Context()), "errors.not_found", nil), http.StatusNotFound)
+		return
+	}
+	if contentRestricted(r, *result) {
+		setResponseCacheControl(w, r, http.StatusNotFound)
+		http.Error(w, i18n.T(i18n.FromContext(r.Context()), "errors.not_found", nil), http.StatusNotFound)
 		return
 	}
 
+	setResponseCacheControl(w, r, http.StatusOK)
 	w.Header().Set("Content-Type", "text/plain")
 	response := formatZipcodeText(result)
 	if _, err := w.Write([]byte(response)); err != nil {
@@ -178,16 +214,16 @@ func GetByZipCodeTextHandler(w http.ResponseWriter, r *http.Request) {
 func GetByCityHandler(w http.ResponseWriter, r *http.Request) {
 	city := chi.URLParam(r, "city")
 	if city == "" {
-		respondJSON(w, http.StatusBadRequest, map[string]interface{}{
+		respondJSON(w, r, http.StatusBadRequest, map[string]interface{}{
 			"success": false,
-			"error":   map[string]string{"code": "MISSING_PARAMETER", "message": "city is required"},
+			"error":   map[string]string{"code": "MISSING_PARAMETER"},
 		})
 		return
 	}
 
 	results, err := db.SearchByCity(city)
 	if err != nil {
-		respondError(w, err)
+		respondError(w, r, err)
 		return
 	}
 
@@ -198,16 +234,16 @@ func GetByCityHandler(w http.ResponseWriter, r *http.Request) {
 func GetByStateHandler(w http.ResponseWriter, r *http.Request) {
 	state := chi.URLParam(r, "state")
 	if state == "" {
-		respondJSON(w, http.StatusBadRequest, map[string]interface{}{
+		respondJSON(w, r, http.StatusBadRequest, map[string]interface{}{
 			"success": false,
-			"error":   map[string]string{"code": "MISSING_PARAMETER", "message": "state is required"},
+			"error":   map[string]string{"code": "MISSING_PARAMETER"},
 		})
 		return
 	}
 
 	results, err := db.SearchByState(state)
 	if err != nil {
-		respondError(w, err)
+		respondError(w, r, err)
 		return
 	}
 
@@ -219,9 +255,9 @@ func NearbyHandler(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	radius, err := strconv.ParseFloat(query.Get("radius"), 64)
 	if err != nil {
-		respondJSON(w, http.StatusBadRequest, map[string]interface{}{
+		respondJSON(w, r, http.StatusBadRequest, map[string]interface{}{
 			"success": false,
-			"error":   map[string]string{"code": "INVALID_RADIUS", "message": "radius in miles is required"},
+			"error":   map[string]string{"code": "INVALID_RADIUS"},
 		})
 		return
 	}
@@ -230,9 +266,9 @@ func NearbyHandler(w http.ResponseWriter, r *http.Request) {
 		maxRadius = 100
 	}
 	if radius <= 0 || radius > maxRadius {
-		respondJSON(w, http.StatusBadRequest, map[string]interface{}{
+		respondJSON(w, r, http.StatusBadRequest, map[string]interface{}{
 			"success": false,
-			"error":   map[string]string{"code": "INVALID_RADIUS", "message": "radius must be greater than 0 and within the configured maximum"},
+			"error":   map[string]string{"code": "INVALID_RADIUS"},
 		})
 		return
 	}
@@ -240,23 +276,27 @@ func NearbyHandler(w http.ResponseWriter, r *http.Request) {
 	var latitude, longitude float64
 	if zipCode := query.Get("zip"); zipCode != "" {
 		if len(zipCode) != 5 || !isNumeric(zipCode) {
-			respondJSON(w, http.StatusBadRequest, map[string]interface{}{
+			respondJSON(w, r, http.StatusBadRequest, map[string]interface{}{
 				"success": false,
-				"error":   map[string]string{"code": "INVALID_ZIPCODE", "message": "zip must be a five-digit US ZIP code"},
+				"error":   map[string]string{"code": "INVALID_ZIPCODE"},
 			})
 			return
 		}
 		code, _ := strconv.Atoi(zipCode)
 		origin, err := db.SearchByZipCode(code)
 		if err != nil {
-			respondError(w, err)
+			respondError(w, r, err)
 			return
 		}
 		if origin == nil {
-			respondJSON(w, http.StatusNotFound, map[string]interface{}{
+			respondJSON(w, r, http.StatusNotFound, map[string]interface{}{
 				"success": false,
-				"error":   map[string]string{"code": "NOT_FOUND", "message": "zipcode not found"},
+				"error":   map[string]string{"code": "NOT_FOUND"},
 			})
+			return
+		}
+		if contentRestricted(r, *origin) {
+			respondJSON(w, r, http.StatusNotFound, map[string]interface{}{"success": false, "error": map[string]string{"code": "NOT_FOUND"}})
 			return
 		}
 		latitude, err = strconv.ParseFloat(origin.GetLatitudeString(), 64)
@@ -264,26 +304,26 @@ func NearbyHandler(w http.ResponseWriter, r *http.Request) {
 			longitude, err = strconv.ParseFloat(origin.GetLongitudeString(), 64)
 		}
 		if err != nil {
-			respondJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{
+			respondJSON(w, r, http.StatusUnprocessableEntity, map[string]interface{}{
 				"success": false,
-				"error":   map[string]string{"code": "MISSING_COORDINATES", "message": "zipcode has no coordinates for radius search"},
+				"error":   map[string]string{"code": "MISSING_COORDINATES"},
 			})
 			return
 		}
 	} else {
 		latitude, err = strconv.ParseFloat(query.Get("lat"), 64)
 		if err != nil {
-			respondJSON(w, http.StatusBadRequest, map[string]interface{}{
+			respondJSON(w, r, http.StatusBadRequest, map[string]interface{}{
 				"success": false,
-				"error":   map[string]string{"code": "INVALID_LATITUDE", "message": "lat must be a valid coordinate"},
+				"error":   map[string]string{"code": "INVALID_LATITUDE"},
 			})
 			return
 		}
 		longitude, err = strconv.ParseFloat(query.Get("lng"), 64)
 		if err != nil {
-			respondJSON(w, http.StatusBadRequest, map[string]interface{}{
+			respondJSON(w, r, http.StatusBadRequest, map[string]interface{}{
 				"success": false,
-				"error":   map[string]string{"code": "INVALID_LONGITUDE", "message": "lng must be a valid coordinate"},
+				"error":   map[string]string{"code": "INVALID_LONGITUDE"},
 			})
 			return
 		}
@@ -291,9 +331,9 @@ func NearbyHandler(w http.ResponseWriter, r *http.Request) {
 
 	results, err := db.SearchWithinRadius(latitude, longitude, radius)
 	if err != nil {
-		respondJSON(w, http.StatusBadRequest, map[string]interface{}{
+		respondJSON(w, r, http.StatusBadRequest, map[string]interface{}{
 			"success": false,
-			"error":   map[string]string{"code": "INVALID_SEARCH", "message": "radius search parameters are invalid"},
+			"error":   map[string]string{"code": "INVALID_SEARCH"},
 		})
 		return
 	}
@@ -304,9 +344,9 @@ func NearbyHandler(w http.ResponseWriter, r *http.Request) {
 func AutoCompleteHandler(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query().Get("q")
 	if query == "" {
-		respondJSON(w, http.StatusOK, map[string]interface{}{
-			"success":     true,
-			"suggestions": []string{},
+		respondJSON(w, r, http.StatusOK, map[string]interface{}{
+			"success": true,
+			"data":    map[string]interface{}{"suggestions": []string{}},
 		})
 		return
 	}
@@ -321,13 +361,14 @@ func AutoCompleteHandler(w http.ResponseWriter, r *http.Request) {
 
 	suggestions, err := db.AutoComplete(query, limit)
 	if err != nil {
-		respondError(w, err)
+		respondError(w, r, err)
 		return
 	}
+	suggestions = filterAutocomplete(r, suggestions)
 
-	respondJSON(w, http.StatusOK, map[string]interface{}{
-		"success":     true,
-		"suggestions": suggestions,
+	respondJSON(w, r, http.StatusOK, map[string]interface{}{
+		"success": true,
+		"data":    map[string]interface{}{"suggestions": suggestions},
 	})
 }
 
@@ -335,11 +376,11 @@ func AutoCompleteHandler(w http.ResponseWriter, r *http.Request) {
 func StatsHandler(w http.ResponseWriter, r *http.Request) {
 	stats, err := db.GetStats()
 	if err != nil {
-		respondError(w, err)
+		respondError(w, r, err)
 		return
 	}
 
-	respondJSON(w, http.StatusOK, map[string]interface{}{
+	respondJSON(w, r, http.StatusOK, map[string]interface{}{
 		"success": true,
 		"data":    stats,
 	})
@@ -347,18 +388,19 @@ func StatsHandler(w http.ResponseWriter, r *http.Request) {
 
 // RawJSONHandler serves the raw zipcodes.json file from embedded data
 func RawJSONHandler(w http.ResponseWriter, r *http.Request) {
-	var records interface{}
+	var records []database.Zipcode
 	if err := json.Unmarshal(zipcodesJSON, &records); err != nil {
-		respondError(w, err)
+		respondError(w, r, err)
 		return
 	}
+	records = filterZipcodes(r, records)
 	w.Header().Set("Content-Disposition", "inline; filename=\"zipcodes.json\"")
-	respondJSON(w, http.StatusOK, map[string]interface{}{"success": true, "data": records})
+	respondJSON(w, r, http.StatusOK, map[string]interface{}{"success": true, "data": records})
 }
 
 // Helper functions
 
-func respondJSON(w http.ResponseWriter, status int, data interface{}) {
+func respondJSON(w http.ResponseWriter, r *http.Request, status int, data interface{}) {
 	if result, ok := data.(map[string]interface{}); ok {
 		success, hasSuccess := result["success"].(bool)
 		if hasSuccess {
@@ -367,12 +409,15 @@ func respondJSON(w http.ResponseWriter, status int, data interface{}) {
 			if !success {
 				errorValue, _ := result["error"].(map[string]string)
 				code := errorValue["code"]
-				message := errorValue["message"]
+				message := i18n.T(i18n.FromContext(r.Context()), "errors.service_unavailable", nil)
 				if code == "" {
 					code = "REQUEST_FAILED"
 				}
-				if message == "" {
-					message = "The request could not be completed."
+				if code != "" {
+					key := "client.api.errors." + strings.ToLower(code)
+					if translated := i18n.T(i18n.FromContext(r.Context()), key, nil); translated != key {
+						message = translated
+					}
 				}
 				delete(result, "error")
 				result["error"] = code
@@ -383,6 +428,7 @@ func respondJSON(w http.ResponseWriter, status int, data interface{}) {
 			}
 		}
 	}
+	setResponseCacheControl(w, r, status)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	encoder := json.NewEncoder(w)
@@ -390,10 +436,24 @@ func respondJSON(w http.ResponseWriter, status int, data interface{}) {
 	_ = encoder.Encode(data)
 }
 
-func respondError(w http.ResponseWriter, err error) {
-	respondJSON(w, http.StatusInternalServerError, map[string]interface{}{
+func setResponseCacheControl(w http.ResponseWriter, r *http.Request, status int) {
+	if contentpolicy.HasDenied(r.Context()) {
+		w.Header().Set("Cache-Control", "no-store")
+		return
+	}
+	if status >= http.StatusOK && status < http.StatusMultipleChoices {
+		w.Header().Set("Cache-Control", "public, max-age=60")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+}
+
+func respondError(w http.ResponseWriter, r *http.Request, err error) {
+	requestID := middleware.GetReqID(r.Context())
+	log.Printf("ERROR API request failed request_id=%s method=%s path=%s status=%d internal=%q", requestID, r.Method, r.URL.EscapedPath(), http.StatusInternalServerError, err)
+	respondJSON(w, r, http.StatusInternalServerError, map[string]interface{}{
 		"success": false,
-		"error":   map[string]string{"code": "INTERNAL_ERROR", "message": "The request could not be completed."},
+		"error":   map[string]string{"code": "SERVER_ERROR"},
 	})
 }
 
@@ -456,11 +516,14 @@ func formatZipcodeText(zc *database.Zipcode) string {
 func RandomHandler(w http.ResponseWriter, r *http.Request) {
 	result, err := db.GetRandom()
 	if err != nil {
-		respondError(w, err)
+		respondError(w, r, err)
 		return
 	}
+	if result != nil && contentRestricted(r, *result) {
+		result = nil
+	}
 
-	respondJSON(w, http.StatusOK, map[string]interface{}{
+	respondJSON(w, r, http.StatusOK, map[string]interface{}{
 		"success": true,
 		"data":    result,
 	})
@@ -470,10 +533,17 @@ func RandomHandler(w http.ResponseWriter, r *http.Request) {
 func RandomTextHandler(w http.ResponseWriter, r *http.Request) {
 	result, err := db.GetRandom()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		setResponseCacheControl(w, r, http.StatusInternalServerError)
+		http.Error(w, i18n.T(i18n.FromContext(r.Context()), "errors.service_unavailable", nil), http.StatusInternalServerError)
+		return
+	}
+	if result == nil || contentRestricted(r, *result) {
+		setResponseCacheControl(w, r, http.StatusNotFound)
+		http.Error(w, i18n.T(i18n.FromContext(r.Context()), "errors.not_found", nil), http.StatusNotFound)
 		return
 	}
 
+	setResponseCacheControl(w, r, http.StatusOK)
 	w.Header().Set("Content-Type", "text/plain")
 	if _, err := io.WriteString(w, formatZipcodeText(result)); err != nil {
 		return
@@ -484,10 +554,12 @@ func RandomTextHandler(w http.ResponseWriter, r *http.Request) {
 func StatsTextHandler(w http.ResponseWriter, r *http.Request) {
 	stats, err := db.GetStats()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		setResponseCacheControl(w, r, http.StatusInternalServerError)
+		http.Error(w, i18n.T(i18n.FromContext(r.Context()), "errors.service_unavailable", nil), http.StatusInternalServerError)
 		return
 	}
 
+	setResponseCacheControl(w, r, http.StatusOK)
 	w.Header().Set("Content-Type", "text/plain")
 	for _, line := range []string{
 		fmt.Sprintf("Total Zipcodes: %v\n", stats["total_zipcodes"]),
@@ -504,13 +576,13 @@ func StatsTextHandler(w http.ResponseWriter, r *http.Request) {
 func CountHandler(w http.ResponseWriter, r *http.Request) {
 	stats, err := db.GetStats()
 	if err != nil {
-		respondError(w, err)
+		respondError(w, r, err)
 		return
 	}
 
-	respondJSON(w, http.StatusOK, map[string]interface{}{
+	respondJSON(w, r, http.StatusOK, map[string]interface{}{
 		"success": true,
-		"count":   stats["total_zipcodes"],
+		"data":    map[string]interface{}{"count": stats["total_zipcodes"]},
 	})
 }
 
@@ -518,10 +590,12 @@ func CountHandler(w http.ResponseWriter, r *http.Request) {
 func CountTextHandler(w http.ResponseWriter, r *http.Request) {
 	stats, err := db.GetStats()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		setResponseCacheControl(w, r, http.StatusInternalServerError)
+		http.Error(w, i18n.T(i18n.FromContext(r.Context()), "errors.service_unavailable", nil), http.StatusInternalServerError)
 		return
 	}
 
+	setResponseCacheControl(w, r, http.StatusOK)
 	w.Header().Set("Content-Type", "text/plain")
 	if _, err := fmt.Fprintf(w, "%v\n", stats["total_zipcodes"]); err != nil {
 		return
@@ -529,13 +603,19 @@ func CountTextHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func respondList[T any](w http.ResponseWriter, r *http.Request, records []T) {
+	switch typed := any(records).(type) {
+	case []database.Zipcode:
+		records = any(filterZipcodes(r, typed)).([]T)
+	case []database.NearbyZipcode:
+		records = any(filterNearbyZipcodes(r, typed)).([]T)
+	}
 	page := 1
 	limit := 250
 	query := r.URL.Query()
 	if value := query.Get("page"); value != "" {
 		parsed, err := strconv.Atoi(value)
 		if err != nil || parsed < 1 {
-			respondJSON(w, http.StatusBadRequest, map[string]interface{}{"success": false, "error": map[string]string{"code": "INVALID_PAGE", "message": "page must be a positive integer"}})
+			respondJSON(w, r, http.StatusBadRequest, map[string]interface{}{"success": false, "error": map[string]string{"code": "INVALID_PAGE"}})
 			return
 		}
 		page = parsed
@@ -543,7 +623,7 @@ func respondList[T any](w http.ResponseWriter, r *http.Request, records []T) {
 	if value := query.Get("limit"); value != "" {
 		parsed, err := strconv.Atoi(value)
 		if err != nil || parsed < 1 {
-			respondJSON(w, http.StatusBadRequest, map[string]interface{}{"success": false, "error": map[string]string{"code": "INVALID_LIMIT", "message": "limit must be a positive integer"}})
+			respondJSON(w, r, http.StatusBadRequest, map[string]interface{}{"success": false, "error": map[string]string{"code": "INVALID_LIMIT"}})
 			return
 		}
 		limit = parsed
@@ -567,7 +647,7 @@ func respondList[T any](w http.ResponseWriter, r *http.Request, records []T) {
 	if records == nil {
 		records = []T{}
 	}
-	respondJSON(w, http.StatusOK, map[string]interface{}{
+	respondJSON(w, r, http.StatusOK, map[string]interface{}{
 		"success":    true,
 		"data":       records[start:end],
 		"pagination": map[string]int{"page": page, "limit": limit, "total": total, "pages": pages},

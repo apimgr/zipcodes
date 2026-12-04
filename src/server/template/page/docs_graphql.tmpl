@@ -1,0 +1,19 @@
+{{define "content" -}}
+  <section class="section-card" aria-labelledby="graphql-query-heading"><h2 id="graphql-query-heading">{{t .Lang "web.docs.graphql.run_query"}}</h2><p>{{t .Lang "web.docs.graphql.form_intro"}}</p><form class="stack" action="{{path .BaseURL "/server/docs/graphql"}}" method="post">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <div class="form-group"><label class="form-group-label" for="graphql-query">{{t .Lang "web.docs.graphql.query"}}</label>
+    <textarea class="input" id="graphql-query" name="query" rows="16" required>{{if .Query}}{{.Query}}{{else}}query GetZipcode {
+  zipcodesCode(code: "90210") {
+    zip
+    city
+    state
+    county
+    timezone
+  }
+}{{end}}</textarea></div>
+    <button class="btn btn-primary" type="submit" data-action="submit-loading" data-loading-text="{{t $.Lang "common.loading"}}">{{t .Lang "web.docs.graphql.run_query"}}</button>
+  </form></section>
+  {{if .Result}}<section class="section-card" aria-labelledby="graphql-result-heading"><h2 id="graphql-result-heading">{{t .Lang "web.docs.graphql.query_result"}}</h2><pre class="code-block{{if .ResultError}} alert{{end}}"{{if .ResultError}} role="alert" aria-live="polite"{{else}} aria-live="polite"{{end}}><code class="monospace-data">{{.Result}}</code></pre></section>{{end}}
+  <section class="section-card" aria-labelledby="graphql-endpoint-heading"><h2 id="graphql-endpoint-heading">{{t .Lang "web.docs.graphql.endpoint_link"}}</h2><p><a href="{{apiPath .BaseURL .APIBasePath "/server/graphql"}}">{{apiPath .BaseURL .APIBasePath "/server/graphql"}}</a></p></section>
+  <section class="section-card" aria-labelledby="graphql-schema-heading"><h2 id="graphql-schema-heading">{{t .Lang "web.docs.graphql.schema_snapshot"}}</h2><pre class="code-block"><code class="monospace-data">{{.SchemaSDL}}</code></pre></section>
+{{- end}}

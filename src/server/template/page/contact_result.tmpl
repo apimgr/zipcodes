@@ -1,0 +1,3 @@
+{{define "content" -}}
+{{if .HasTracking}}<p>{{t .Lang "contact.contact_received"}} <strong>{{.TrackingID}}</strong>.</p>{{if .Acknowledged}}<p>{{t .Lang "contact.acknowledgment"}}</p>{{end}}{{else}}<p>{{t .Lang "contact.submission_received_body"}}</p>{{end}}
+{{- end}}

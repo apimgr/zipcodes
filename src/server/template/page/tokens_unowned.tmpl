@@ -1,0 +1,17 @@
+{{define "content" -}}
+<section class="section-card" aria-labelledby="new-token-heading">
+  <h2 id="new-token-heading">{{t .Lang "tokens.new_primary"}}</h2>
+  <p>{{t .Lang "tokens.new_primary_help"}}</p>
+  <form method="post" action="{{path .BaseURL "/server/preferences/token/create"}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn btn-primary" type="submit" data-action="submit-loading" data-loading-text="{{t $.Lang "common.loading"}}">{{t .Lang "tokens.create_token"}}</button></form>
+</section>
+<section class="section-card" aria-labelledby="restore-token-heading">
+  <h2 id="restore-token-heading">{{t .Lang "tokens.restore_title"}}</h2>
+  <p>{{t .Lang "tokens.restore_help"}}</p>
+  <form class="stack" method="post" action="{{path .BaseURL "/server/preferences/token/restore"}}">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <div class="form-group"><label class="form-group-label" for="restore-token">{{t .Lang "tokens.primary_token"}}</label>
+    <input class="input" id="restore-token" name="token" type="text" maxlength="64" autocomplete="off" placeholder="{{t .Lang "tokens.paste_primary"}}" required></div>
+    <button class="btn btn-primary" type="submit" data-action="submit-loading" data-loading-text="{{t $.Lang "common.loading"}}">{{t .Lang "tokens.restore_identity"}}</button>
+  </form>
+</section>
+{{- end}}

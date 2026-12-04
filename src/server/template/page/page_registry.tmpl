@@ -1,0 +1,8 @@
+{{define "page-registry" -}}
+<section class="section-card" aria-labelledby="{{.ID}}">
+  <h2 id="{{.ID}}">{{.Heading}}</h2>
+  <ul class="hub-list">
+    {{range .Pages}}<li class="hub-item"><a class="hub-link" href="{{path $.BaseURL .Href}}"><span class="hub-title">{{.Title}}</span><span class="hub-desc">{{.Description}}</span></a></li>{{end}}
+  </ul>
+</section>
+{{- end}}

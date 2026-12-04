@@ -1,0 +1,2 @@
+# Module SPDX ID reviewer note
+modernc.org/mathutil BSD-3-Clause APIManager maintainer reviewed upstream module LICENSE 2026-12-02

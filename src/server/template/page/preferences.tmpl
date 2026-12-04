@@ -1,0 +1,50 @@
+{{define "content" -}}
+<form class="stack" method="post" action="{{path .BaseURL "/server/preferences"}}">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <section class="section-card" aria-labelledby="preferences-appearance">
+    <h2 id="preferences-appearance">{{t .Lang "preferences.appearance"}}</h2>
+    <div class="form-group"><label class="form-group-label" for="theme">{{t .Lang "preferences.theme"}}</label>
+    <select class="input" id="theme" name="theme">
+      {{range .Themes}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}
+    </select></div>
+  </section>
+  <section class="section-card" aria-labelledby="preferences-language">
+    <h2 id="preferences-language">{{t .Lang "preferences.language"}}</h2>
+    <div class="form-group"><label class="form-group-label" for="lang">{{t .Lang "preferences.language"}}</label>
+    <select class="input" id="lang" name="lang">
+      <option value="auto"{{if .AutoLanguage}} selected{{end}}>{{.AutomaticLabel}}</option>
+      {{range .Languages}}<option value="{{.Code}}" lang="{{.Code}}"{{if .Selected}} selected{{end}}>{{.Name}}</option>{{end}}
+    </select></div>
+  </section>
+  <section class="section-card" aria-labelledby="preferences-consent">
+    <h2 id="preferences-consent">{{t .Lang "preferences.cookie_consent"}}</h2>
+    <input type="hidden" name="consent_form" value="1">
+    <label class="check"><input class="check-box" type="checkbox" checked disabled><span class="check-label">{{t .Lang "web.privacy.essential_cookies"}}</span></label>
+    <label class="check"><input class="check-box" type="checkbox" name="consent_preferences" value="true"{{if .Consent.Preferences}} checked{{end}}><span class="check-label">{{t .Lang "preferences.allow_preference_cookies"}}</span></label>
+    <label class="check"><input class="check-box" type="checkbox" name="consent_analytics" value="true"{{if .Consent.Analytics}} checked{{end}}><span class="check-label">{{t .Lang "preferences.allow_analytics_cookies"}}</span></label>
+    {{if .CCPA}}<label class="check"><input class="check-box" type="checkbox" name="ccpa_opt_out" value="true"{{if .CCPAOptOut}} checked{{end}}><span class="check-label">{{t .Lang "privacy.do_not_sell"}}</span></label>{{end}}
+  </section>
+  <div class="form-actions preferences-actions">
+    <button class="btn btn-primary" type="submit" data-action="submit-loading" data-loading-text="{{t $.Lang "common.loading"}}">{{t .Lang "common.save"}}</button>
+    <a class="btn btn-secondary" href="{{path .BaseURL "/"}}">{{t .Lang "common.cancel"}}</a>
+    <button class="btn btn-danger preferences-reset" type="button" popovertarget="reset-preferences" popovertargetaction="show">{{t .Lang "preferences.reset"}}</button>
+  </div>
+</form>
+<div id="reset-preferences" popover="auto">
+  <form class="stack" method="post" action="{{path .BaseURL "/server/preferences"}}">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <input type="hidden" name="action" value="reset">
+    <p>{{t .Lang "preferences.reset_warning"}}</p>
+    <div class="form-actions">
+      <button type="button" class="btn btn-secondary" popovertarget="reset-preferences" popovertargetaction="hide">{{t .Lang "preferences.keep"}}</button>
+      <button class="btn btn-danger" type="submit" data-action="submit-loading" data-loading-text="{{t $.Lang "common.loading"}}">{{t .Lang "preferences.erase_everything"}}</button>
+    </div>
+  </form>
+</div>
+<section class="section-card" aria-labelledby="more-preferences">
+  <h2 id="more-preferences">{{t .Lang "pages.more_preferences"}}</h2>
+  <ul class="hub-list">
+    {{range .Pages}}<li class="hub-item"><a class="hub-link" href="{{path $.BaseURL .Href}}"><span class="hub-title">{{.Title}}</span><span class="hub-desc">{{.Description}}</span></a></li>{{end}}
+  </ul>
+</section>
+{{- end}}

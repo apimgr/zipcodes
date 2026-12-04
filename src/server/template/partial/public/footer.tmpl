@@ -1,0 +1,8 @@
+{{define "public/footer" -}}
+  {{if .BrandFooter}}<div class="site-banner container container-sm">{{.BrandFooter}}</div>{{end}}
+  <footer class="site-footer">
+    <div class="cluster"><a class="site-footer-link" href="{{path .BaseURL "/server/about"}}">{{t .Lang "web.shell.about"}}</a><a class="site-footer-link" href="{{path .BaseURL "/server/privacy"}}">{{t .Lang "web.shell.privacy"}}</a><a class="site-footer-link" href="{{path .BaseURL "/server/help"}}">{{t .Lang "web.shell.help"}}</a><a class="site-footer-link" href="{{path .BaseURL "/server/preferences"}}">{{t .Lang "web.shell.preferences"}}</a><a class="site-footer-link" href="{{path .BaseURL "/server/preferences#language"}}" lang="{{.Lang}}">{{.LanguageName}}</a></div>
+    <p><a class="site-footer-link" href="https://github.com/apimgr/zipcodes" rel="noopener noreferrer">{{t .Lang "web.shell.made_with"}}</a> · {{.Version}}</p>
+    <p><a class="site-footer-link" href="{{path .BaseURL "/server/healthz"}}">{{t .Lang "web.shell.last_update"}}: {{humanBuildDate .Lang .BuildDate .TimeZone}}</a></p>
+  </footer>
+{{- end}}

@@ -1,0 +1,11 @@
+{{define "content" -}}
+<form class="stack" method="post" action="{{path .BaseURL .ContactPath}}">
+  <input type="hidden" name="step" value="submit">
+  {{range .Hidden}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
+  {{range .Fields}}<div class="form-group"><label class="form-group-label" for="edit-{{.Name}}">{{.Label}}</label><textarea class="input" id="edit-{{.Name}}" name="{{.Name}}" maxlength="{{.MaxLength}}">{{.Value}}</textarea></div>{{end}}
+  <p>{{.Message}}</p>
+  <div class="honeypot form-group" aria-hidden="true"><label class="form-group-label">{{t .Lang "contact.honeypot"}}<input class="input honeypot-field" name="website" tabindex="-1" autocomplete="off"></label></div>
+  {{template "contact-captcha" .Captcha}}
+  <button class="btn btn-primary" type="submit" data-action="submit-loading" data-loading-text="{{t $.Lang "common.loading"}}">{{t .Lang "contact.return_to_review"}}</button>
+</form>
+{{- end}}

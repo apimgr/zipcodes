@@ -1,157 +1,60 @@
 #!/usr/bin/env bash
-# Zipcodes API Server - Installation Script
-# Installs zipcodes binary and sets up systemd service
+# shellcheck shell=bash
+# - - - - - - - - - - - - - - - - - - - - - - - - - -
+##@Version           :  202611290011-git
+# @@Author           :  Jason Hempstead
+# @@Contact          :  git-admin@casjaysdev.pro
+# @@License          :  MIT
+# @@ReadME            :  docs/installation.md
+# @@Copyright        :  Copyright (c) 2025 APIManager
+# @@Created          :  Thursday, September 03, 2026 14:53 EDT
+# @@File             :  scripts/install.sh
+# @@Description      :  Install the ZIPCODES server binary and systemd service.
+# @@Changelog        :  Delegate Linux service setup to the server installer.
+# @@TODO             :  None
+# @@Other            :  Requires Linux, systemd, and root privileges.
+# @@Resource         :  AI.md PART 23 and PART 24
+# @@Terminal App     :  no
+# @@sudo/root        :  yes
+# @@Template         :  shell/bash
+# - - - - - - - - - - - - - - - - - - - - - - - - - -
+# shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
+# - - - - - - - - - - - - - - - - - - - - - - - - - -
+VERSION="202611290011-git"
 
-set -e
+set -eo pipefail
 
-PROJECTNAME="zipcodes"
-INSTALL_DIR="/usr/local/bin"
-SERVICE_USER="zipcodes"
-SERVICE_GROUP="zipcodes"
+project_name="zipcodes"
+install_path="/usr/local/bin/${project_name}"
+project_tmp_root="${PROJECT_TMP_DIR:-${TMPDIR:-${HOME}/.local/tmp}/apimgr/zipcodes}"
+binary_source="${ZIPCODES_BINARY:-${project_tmp_root}/go/bin/${project_name}}"
 
-# Colors
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m' # No Color
-
-echo "========================================="
-echo "  Zipcodes API Server - Installation"
-echo "========================================="
-echo ""
-
-# Check if running as root
-if [ "$EUID" -ne 0 ]; then
-    echo -e "${RED}Error: This script must be run as root${NC}"
-    echo "Usage: sudo ./scripts/install.sh"
-    exit 1
+if ((EUID != 0)); then
+  printf 'Error: this installer needs root privileges. Run it with sudo.\n' >&2
+  exit 1
 fi
 
-# Detect platform
-OS=$(uname -s | tr '[:upper:]' '[:lower:]')
-ARCH=$(uname -m)
-
-case "$ARCH" in
-    x86_64)
-        ARCH="amd64"
-        ;;
-    aarch64|arm64)
-        ARCH="arm64"
-        ;;
-    *)
-        echo -e "${RED}Unsupported architecture: $ARCH${NC}"
-        exit 1
-        ;;
-esac
-
-BINARY_NAME="${PROJECTNAME}-${OS}-${ARCH}"
-if [ "$OS" = "darwin" ]; then
-    BINARY_NAME="${PROJECTNAME}-darwin-${ARCH}"
+if [[ "$(uname -s)" != "Linux" || ! -d /run/systemd/system ]]; then
+  printf 'Error: this installer supports Linux hosts running systemd.\n' >&2
+  printf 'Use the server binary with --service --install on another supported platform.\n' >&2
+  exit 1
 fi
 
-echo "Detected platform: ${OS}/${ARCH}"
-echo "Binary: ${BINARY_NAME}"
-echo ""
-
-# Check if binary exists in binaries/ directory
-if [ ! -f "binaries/${BINARY_NAME}" ]; then
-    echo -e "${RED}Error: Binary not found: binaries/${BINARY_NAME}${NC}"
-    echo "Please run 'make build' first"
-    exit 1
+if [[ ! -f "${binary_source}" ]]; then
+  printf 'Error: server binary not found: %s\n' "${binary_source}" >&2
+  printf "Build it with 'make build' or set ZIPCODES_BINARY to its path.\n" >&2
+  exit 1
 fi
 
-# Install binary
-echo -e "${GREEN}[1/5]${NC} Installing binary..."
-cp "binaries/${BINARY_NAME}" "${INSTALL_DIR}/${PROJECTNAME}"
-chmod +x "${INSTALL_DIR}/${PROJECTNAME}"
-echo "  ✓ Installed to ${INSTALL_DIR}/${PROJECTNAME}"
-
-# Create service user/group (Linux only)
-if [ "$OS" = "linux" ]; then
-    echo -e "${GREEN}[2/5]${NC} Creating service user..."
-    if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
-        useradd --system --no-create-home --shell /bin/false "$SERVICE_USER"
-        echo "  ✓ Created user: ${SERVICE_USER}"
-    else
-        echo "  ✓ User already exists: ${SERVICE_USER}"
-    fi
+printf 'Installing %s %s to %s...\n' "${project_name}" "${VERSION}" "${install_path}"
+if [[ "${binary_source}" != "${install_path}" ]]; then
+  install -o root -g root -m 0755 "${binary_source}" "${install_path}"
 fi
 
-# Create directories
-echo -e "${GREEN}[3/5]${NC} Creating directories..."
-mkdir -p /etc/${PROJECTNAME}
-mkdir -p /var/lib/${PROJECTNAME}
-mkdir -p /var/log/${PROJECTNAME}
+printf 'Installing, enabling, and starting the systemd service...\n'
+"${install_path}" --service --install
 
-if [ "$OS" = "linux" ]; then
-    chown -R ${SERVICE_USER}:${SERVICE_GROUP} /etc/${PROJECTNAME}
-    chown -R ${SERVICE_USER}:${SERVICE_GROUP} /var/lib/${PROJECTNAME}
-    chown -R ${SERVICE_USER}:${SERVICE_GROUP} /var/log/${PROJECTNAME}
-fi
+printf 'Installation complete. Check the service with: systemctl status %s\n' "${project_name}"
 
-echo "  ✓ Created /etc/${PROJECTNAME}"
-echo "  ✓ Created /var/lib/${PROJECTNAME}"
-echo "  ✓ Created /var/log/${PROJECTNAME}"
-
-# Create systemd service (Linux only)
-if [ "$OS" = "linux" ] && [ -d "/etc/systemd/system" ]; then
-    echo -e "${GREEN}[4/5]${NC} Creating systemd service..."
-    cat > /etc/systemd/system/${PROJECTNAME}.service << 'EOF'
-[Unit]
-Description=Zipcodes API Server
-After=network.target
-
-[Service]
-Type=simple
-User=zipcodes
-Group=zipcodes
-ExecStart=/usr/local/bin/zipcodes --port 8080
-Restart=always
-RestartSec=10
-Environment=CONFIG_DIR=/etc/zipcodes
-Environment=DATA_DIR=/var/lib/zipcodes
-Environment=LOGS_DIR=/var/log/zipcodes
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-    systemctl daemon-reload
-    echo "  ✓ Created systemd service"
-    echo ""
-    echo -e "${YELLOW}To start the service:${NC}"
-    echo "  sudo systemctl enable ${PROJECTNAME}"
-    echo "  sudo systemctl start ${PROJECTNAME}"
-    echo "  sudo systemctl status ${PROJECTNAME}"
-else
-    echo -e "${YELLOW}[4/5]${NC} Skipped systemd service (not Linux or systemd not available)"
-fi
-
-# Final steps
-echo ""
-echo -e "${GREEN}[5/5]${NC} Installation complete!"
-echo ""
-echo "========================================="
-echo "  Next Steps"
-echo "========================================="
-echo ""
-echo "1. Start the service:"
-if [ "$OS" = "linux" ] && [ -d "/etc/systemd/system" ]; then
-    echo "   sudo systemctl start ${PROJECTNAME}"
-    echo ""
-    echo "2. Check status:"
-    echo "   sudo systemctl status ${PROJECTNAME}"
-    echo ""
-    echo "3. View admin credentials:"
-    echo "   sudo cat /etc/${PROJECTNAME}/admin_credentials"
-else
-    echo "   sudo ${INSTALL_DIR}/${PROJECTNAME} --port 8080"
-    echo ""
-    echo "2. View admin credentials after first run:"
-    echo "   Check console output or /etc/${PROJECTNAME}/admin_credentials"
-fi
-echo ""
-echo "4. Access the server:"
-echo "   http://your-server:8080"
-echo ""
-echo "========================================="
+# - - - - - - - - - - - - - - - - - - - - - - - - - -
+# ex: ts=2 sw=2 et filetype=sh

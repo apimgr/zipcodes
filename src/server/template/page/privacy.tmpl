@@ -1,0 +1,35 @@
+{{define "content" -}}
+<section class="section-card" id="summary" aria-labelledby="privacy-summary"><h2 id="privacy-summary">{{t .Lang "web.privacy.summary"}}</h2><p>{{t .Lang "web.privacy.dataset_stored"}}</p><p>{{.ConsentMessage}}</p>{{if .Sold}}<p>{{t .Lang "web.privacy.sold_summary"}} <a href="#ccpa-opt-out">{{t .Lang "web.privacy.opt_out_link"}}</a>.</p>{{else}}<p>{{t .Lang "web.privacy.not_sold_summary"}}</p>{{end}}</section>
+<section class="section-card" id="cookies" aria-labelledby="privacy-cookies"><h2 id="privacy-cookies">{{t .Lang "web.privacy.cookie_policy"}}</h2><h3>{{t .Lang "web.privacy.essential_cookies"}}</h3><p>{{.EssentialDescription}}</p><h3>{{t .Lang "web.privacy.preference_cookies"}}</h3><p>{{.PreferenceDescription}}</p><h3>{{t .Lang "web.privacy.analytics_cookies"}}</h3><p>{{.AnalyticsDescription}}</p><p><a href="#cookie-preferences" data-action="cookie-preferences">{{t .Lang "web.privacy.manage_cookies"}}</a></p></section>
+<section class="section-card" id="data-collection" aria-labelledby="privacy-collection"><h2 id="privacy-collection">{{t .Lang "web.privacy.data_collect"}}</h2><p>{{t .Lang "web.privacy.collect_detail"}}</p><p>{{t .Lang "web.privacy.geoip_detail"}}</p><p>{{t .Lang "web.privacy.no_accounts"}}</p></section>
+<section class="section-card" id="data-usage" aria-labelledby="privacy-usage"><h2 id="privacy-usage">{{t .Lang "web.privacy.data_usage"}}</h2><p>{{.Usage}}</p></section>
+<section class="section-card" id="data-security" aria-labelledby="privacy-security"><h2 id="privacy-security">{{t .Lang "web.privacy.data_security"}}</h2><p>{{t .Lang "web.privacy.security_detail"}} <a href="{{path .BaseURL "/server/security"}}">{{t .Lang "web.privacy.security_link"}}</a> {{t .Lang "web.privacy.report_vulnerabilities"}}</p></section>
+<section class="section-card" id="data-storage" aria-labelledby="privacy-storage"><h2 id="privacy-storage">{{t .Lang "web.privacy.data_storage_sharing"}}</h2><p>{{if .StoredOnServer}}{{t .Lang "web.privacy.stored_here"}}{{else}}{{t .Lang "web.privacy.not_stored_here"}}{{end}}</p>{{if .Sharing}}<div class="table-wrapper"><table class="data-table"><caption>{{t .Lang "web.privacy.sharing_conditions"}}</caption><thead><tr><th scope="col">{{t .Lang "web.privacy.condition"}}</th><th scope="col">{{t .Lang "web.privacy.when"}}</th><th scope="col">{{t .Lang "web.privacy.data"}}</th></tr></thead><tbody>{{range .Sharing}}<tr><td>{{.Condition}}</td><td>{{.When}}</td><td>{{.Data}}</td></tr>{{end}}</tbody></table></div>{{end}}</section>
+<section class="section-card" id="data-retention" aria-labelledby="privacy-retention"><h2 id="privacy-retention">{{t .Lang "web.privacy.retention"}}</h2><p>{{.RetentionPeriod}}</p></section>
+<section class="section-card" id="third-parties" aria-labelledby="privacy-third-parties"><h2 id="privacy-third-parties">{{t .Lang "web.privacy.third_party_services"}}</h2>{{if .ThirdParty}}<div class="table-wrapper"><table class="data-table"><caption>{{t .Lang "web.privacy.third_party_services"}}</caption><thead><tr><th scope="col">{{t .Lang "web.privacy.service"}}</th><th scope="col">{{t .Lang "web.privacy.purpose"}}</th><th scope="col">{{t .Lang "web.privacy.data_sent"}}</th><th scope="col">{{t .Lang "web.privacy.privacy_policy"}}</th></tr></thead><tbody>{{range .ThirdParty}}<tr><td>{{.Name}}</td><td>{{.Purpose}}</td><td>{{.DataSent}}</td><td>{{if .PolicyURL}}<a href="{{path $.BaseURL .PolicyURL}}" rel="noopener noreferrer nofollow ugc">{{t $.Lang "web.privacy.view_policy"}}</a>{{end}}</td></tr>{{end}}</tbody></table></div>{{else}}<p>{{t .Lang "web.privacy.no_third_party"}}</p>{{end}}</section>
+<section class="section-card" id="your-rights" aria-labelledby="privacy-rights"><h2 id="privacy-rights">{{t .Lang "web.privacy.your_rights"}}</h2><p>{{t .Lang "web.privacy.rights_detail"}} <a href="{{path .BaseURL "/server/security"}}">{{t .Lang "web.privacy.security_page"}}</a>. {{t .Lang "web.privacy.cookie_choices"}} <a href="{{path .BaseURL "/server/preferences"}}">{{t .Lang "web.privacy.preferences"}}</a>.</p>{{if .ExportAvailable}}<p>{{t .Lang "web.privacy.data_export_available"}}</p>{{end}}{{if .DeletionAvailable}}<p>{{t .Lang "web.privacy.data_deletion_available"}}</p>{{end}}</section>
+{{if .Sold}}<section class="section-card" id="ccpa-opt-out" aria-labelledby="privacy-ccpa"><h2 id="privacy-ccpa">{{t .Lang "web.privacy.california_rights"}}</h2><p>{{t .Lang "web.privacy.california_opt_out"}}</p><form method="post" action="{{path .BaseURL "/server/ccpa"}}"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="choice" value="{{.CCPAChoice}}"><button class="btn btn-primary" type="submit" data-action="submit-loading" data-loading-text="{{t $.Lang "common.loading"}}">{{t .Lang .CCPAButtonKey}}</button></form></section>{{end}}
+{{if .Extension}}<section class="section-card" id="operator-extension" aria-labelledby="privacy-extension"><h2 id="privacy-extension">{{t .Lang "web.privacy.additional_information"}}</h2>{{.Extension}}</section>{{end}}
+<section class="section-card" id="contact" aria-labelledby="privacy-contact"><h2 id="privacy-contact">{{t .Lang "web.privacy.contact"}}</h2><p>{{t .Lang "web.privacy.contact_detail"}} <a href="{{path .BaseURL "/server/security"}}">{{t .Lang "web.privacy.reach_operator"}}</a>.</p></section>
+{{- end}}
+
+{{define "dialogs" -}}
+<dialog id="cookie-preferences-modal" class="modal" open aria-labelledby="cookie-preferences-heading">
+  <div class="modal-body">
+    <section class="section-card" aria-labelledby="cookie-preferences-heading">
+      <h2 id="cookie-preferences-heading">{{t .Lang "preferences.cookie_consent"}}</h2>
+      <form id="cookie-preferences" class="stack" method="post" action="{{path .BaseURL "/server/consent"}}">
+        <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+        <input type="hidden" name="choice" value="save">
+        <label class="check"><input class="check-box" type="checkbox" checked disabled><span class="check-label">{{t .Lang "web.privacy.essential_cookies"}}</span></label>
+        <label class="check"><input class="check-box" type="checkbox" name="consent_preferences" value="true"{{if .Consent.Preferences}} checked{{end}}><span class="check-label">{{t .Lang "preferences.allow_preference_cookies"}}</span></label>
+        <label class="check"><input class="check-box" type="checkbox" name="consent_analytics" value="true"{{if .Consent.Analytics}} checked{{end}}><span class="check-label">{{t .Lang "preferences.allow_analytics_cookies"}}</span></label>
+        <div class="modal-actions">
+          <button class="btn btn-secondary cookie-preferences-cancel" type="submit" formmethod="dialog">{{t .Lang "common.cancel"}}</button>
+          <button class="btn btn-primary" type="submit" data-action="submit-loading" data-loading-text="{{t $.Lang "common.loading"}}">{{t .Lang "common.save"}}</button>
+        </div>
+      </form>
+    </section>
+  </div>
+</dialog>
+{{- end}}

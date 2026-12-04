@@ -1,0 +1,8 @@
+{{define "content" -}}
+<section class="section-card" aria-labelledby="dpo-contact">
+  <h2 id="dpo-contact">{{t .Lang "server_pages.dpo.title"}}</h2>
+  {{if .Name}}<p>{{.Name}}</p>{{end}}
+  {{if .Email}}<p><a href="mailto:{{.Email}}">{{.Email}}</a></p>{{else}}<p>{{t .Lang "server_pages.dpo.not_configured"}}</p><p><a href="{{path .BaseURL "/server/security"}}">{{t .Lang "server_pages.dpo.reporting_info"}}</a></p>{{end}}
+  <p><a href="{{path .BaseURL "/server/privacy"}}">{{t .Lang "server_pages.dpo.privacy_info"}}</a></p>
+</section>
+{{- end}}

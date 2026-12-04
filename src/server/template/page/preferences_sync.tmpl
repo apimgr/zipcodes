@@ -1,0 +1,19 @@
+{{define "content" -}}
+<section class="section-card" aria-labelledby="sync-export-heading">
+  <h2 id="sync-export-heading">{{t .Lang "preferences.export"}}</h2>
+  <label for="sync-url">{{t .Lang "preferences.preference_url"}}</label>
+  <p class="copy-value"><a id="sync-url" href="{{.URL}}">{{.URL}}</a> {{if not $.NoJS}}<button class="copy-btn" type="button" data-js-copy data-copy="{{.URL}}" data-copied-label="{{t .Lang "common.copied"}}" aria-live="polite">{{t .Lang "common.copy"}}</button>{{end}}</p>
+  <label for="sync-code">{{t .Lang "preferences.preference_code"}}</label>
+  <p class="copy-value"><code id="sync-code">{{.Code}}</code> {{if not $.NoJS}}<button class="copy-btn" type="button" data-js-copy data-copy="{{.Code}}" data-copied-label="{{t .Lang "common.copied"}}" aria-live="polite">{{t .Lang "common.copy"}}</button>{{end}}</p>
+</section>
+<section class="section-card" aria-labelledby="sync-import-heading">
+  <h2 id="sync-import-heading">{{t .Lang "preferences.import"}}</h2>
+  <form class="stack" method="post" action="{{path .BaseURL "/server/preferences/sync"}}">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <div class="form-group"><label class="form-group-label" for="code">{{t .Lang "preferences.paste_import"}}</label>
+      <textarea class="input" id="code" name="code" maxlength="2048"></textarea>
+    </div>
+    <div class="form-actions"><a class="btn btn-secondary" href="{{path .BaseURL .CancelURL}}">{{t .Lang "common.cancel"}}</a><button class="btn btn-primary" type="submit" data-action="submit-loading" data-loading-text="{{t $.Lang "common.loading"}}">{{t .Lang "preferences.import"}}</button></div>
+  </form>
+</section>
+{{- end}}

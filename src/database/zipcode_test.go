@@ -1,10 +1,545 @@
 package database
 
 import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
 	"math"
+	"net/url"
+	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
+
+func TestSchemaMigrationErrorNamesTableAndStatement(t *testing.T) {
+	sentinel := errors.New("migration failed")
+	for _, test := range []struct {
+		statement string
+		table     string
+	}{
+		{statement: `CREATE TABLE IF NOT EXISTS "audit_log" (id INTEGER)`, table: "audit_log"},
+		{statement: `CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_log(timestamp)`, table: "audit_log"},
+		{statement: `ALTER TABLE zipcodes ADD COLUMN state_full TEXT`, table: "zipcodes"},
+		{statement: `INSERT INTO rate_limit_identity_state(id) VALUES(1)`, table: "rate_limit_identity_state"},
+		{statement: `UPDATE scheduler_tasks SET enabled=1`, table: "scheduler_tasks"},
+	} {
+		t.Run(test.table, func(t *testing.T) {
+			err := schemaMigrationError(test.statement, sentinel)
+			if !errors.Is(err, sentinel) {
+				t.Fatalf("schema error does not wrap cause: %v", err)
+			}
+			want := fmt.Sprintf("table %s, statement %q", test.table, test.statement)
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("schema error %q does not contain %q", err, want)
+			}
+		})
+	}
+}
+
+func TestSchedulerSchemaMigrationPreservesLegacyStateAndHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "scheduler-legacy.db")
+	legacy, err := sql.Open("sqlite", sqliteDSN(path, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	statements := []string{
+		`CREATE TABLE scheduler_tasks(id TEXT NOT NULL DEFAULT '', name TEXT PRIMARY KEY, interval_seconds INTEGER NOT NULL, schedule TEXT NOT NULL DEFAULT '', next_run INTEGER NOT NULL, last_run INTEGER, last_status TEXT, last_error TEXT, run_count INTEGER NOT NULL DEFAULT 0, fail_count INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL)`,
+		`INSERT INTO scheduler_tasks(id,name,interval_seconds,schedule,next_run,last_status,run_count,enabled,updated_at) VALUES('','legacy-task',300,'@every 5m',1900000000,'success',7,1,1800000000)`,
+		`CREATE TABLE scheduler_history(id TEXT PRIMARY KEY, name TEXT NOT NULL, task_id TEXT NOT NULL DEFAULT '', ran_at INTEGER NOT NULL, finished_at INTEGER NOT NULL, status TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0)`,
+		`INSERT INTO scheduler_history(id,name,task_id,ran_at,finished_at,status,error,duration_ms) VALUES('opaque-history-key','legacy-task','',1700000000,1700000001,'success','',1000)`,
+	}
+	for _, statement := range statements {
+		if _, err := legacy.Exec(statement); err != nil {
+			_ = legacy.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := Initialize(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	state, exists, err := db.GetScheduledTask("legacy-task")
+	if err != nil || !exists || state.Schedule != "@every 5m" || state.Interval != 5*time.Minute || !state.Enabled {
+		t.Fatalf("migrated task state = %#v, exists=%t, err=%v", state, exists, err)
+	}
+	var taskID string
+	var startedAt int64
+	if err := db.conn.QueryRow(`SELECT task_id,started_at FROM scheduler_history`).Scan(&taskID, &startedAt); err != nil || taskID != "legacy-task" || startedAt != 1700000000 {
+		t.Fatalf("migrated history = task %q at %d, err=%v", taskID, startedAt, err)
+	}
+	var historyIDType string
+	var historyIDPrimary int
+	if err := db.conn.QueryRow(`SELECT type,pk FROM pragma_table_info('scheduler_history') WHERE name='id'`).Scan(&historyIDType, &historyIDPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if historyIDType != "TEXT" || historyIDPrimary != 1 {
+		t.Fatalf("scheduler history key schema changed: type=%q primary=%d", historyIDType, historyIDPrimary)
+	}
+	var historyID string
+	if err := db.conn.QueryRow(`SELECT id FROM scheduler_history WHERE task_id='legacy-task'`).Scan(&historyID); err != nil || historyID != "opaque-history-key" {
+		t.Fatalf("scheduler history key = %q, err=%v", historyID, err)
+	}
+	history, err := db.ListScheduledTaskHistory("legacy-task", 10)
+	if err != nil || len(history) != 1 || history[0].Status != "success" {
+		t.Fatalf("history read after opaque-key migration = %#v, err=%v", history, err)
+	}
+	started := time.Unix(1700000100, 0).UTC()
+	if err := db.RecordScheduledTaskRun("legacy-task", started, started.Add(5*time.Second), nil); err != nil {
+		t.Fatalf("insert scheduler history after opaque-key migration: %v", err)
+	}
+	history, err = db.ListScheduledTaskHistory("legacy-task", 10)
+	if err != nil || len(history) != 2 || history[0].Status != "success" || !history[0].StartedAt.Equal(started) {
+		t.Fatalf("scheduler history read after legacy text-key insert = %#v, err=%v", history, err)
+	}
+	var newHistoryID, existingHistoryID string
+	if err := db.conn.QueryRow(`SELECT id FROM scheduler_history WHERE started_at=?`, started.Unix()).Scan(&newHistoryID); err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(newHistoryID) || newHistoryID == historyID {
+		t.Fatalf("new text history key = %q, existing key = %q", newHistoryID, historyID)
+	}
+	if err := db.conn.QueryRow(`SELECT id FROM scheduler_history WHERE started_at=1700000000`).Scan(&existingHistoryID); err != nil || existingHistoryID != historyID {
+		t.Fatalf("existing opaque history key changed: got %q want %q, err=%v", existingHistoryID, historyID, err)
+	}
+	var taskIDPrimary, taskNamePrimary int
+	if err := db.conn.QueryRow(`SELECT (SELECT pk FROM pragma_table_info('scheduler_tasks') WHERE name='id'), (SELECT pk FROM pragma_table_info('scheduler_tasks') WHERE name='name'), (SELECT pk FROM pragma_table_info('scheduler_history') WHERE name='id')`).Scan(&taskIDPrimary, &taskNamePrimary, &historyIDPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if taskIDPrimary != 0 || taskNamePrimary != 1 || historyIDPrimary != 1 {
+		t.Fatalf("migration changed existing primary keys: scheduler_tasks.id=%d scheduler_tasks.name=%d scheduler_history.id=%d", taskIDPrimary, taskNamePrimary, historyIDPrimary)
+	}
+	columns, err := db.conn.QueryContext(context.Background(), `PRAGMA table_info(scheduler_tasks)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = columns.Close() }()
+	lockColumns := map[string]bool{}
+	legacyInterval := false
+	for columns.Next() {
+		var cid, notNull, primary int
+		var name, typ string
+		var defaultValue any
+		if err := columns.Scan(&cid, &name, &typ, &notNull, &defaultValue, &primary); err != nil {
+			t.Fatal(err)
+		}
+		if name == "interval_seconds" {
+			legacyInterval = true
+			continue
+		}
+		if name == "locked_by" || name == "locked_at" {
+			lockColumns[name] = true
+		}
+	}
+	if !lockColumns["locked_by"] || !lockColumns["locked_at"] {
+		t.Fatalf("migrated scheduler task lock columns = %v", lockColumns)
+	}
+	if !legacyInterval {
+		t.Fatal("migration removed the legacy interval column")
+	}
+}
+
+func TestScheduledTaskRunRecoveryAndRetryState(t *testing.T) {
+	db := testDB(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := db.SaveScheduledTaskWithSchedule("task", "@every 1h", now.Add(-time.Minute), true); err != nil {
+		t.Fatal(err)
+	}
+	acquired, err := db.BeginScheduledTaskRun("task", "node-a", now, time.Hour)
+	if err != nil || !acquired {
+		t.Fatalf("begin scheduled task acquired=%t, err=%v", acquired, err)
+	}
+	interrupted, err := db.RecoverInterruptedScheduledTasks(now.Add(time.Minute), "node-b", func(string) time.Duration { return 2 * time.Hour }, nil)
+	if err != nil || len(interrupted) != 0 {
+		t.Fatalf("recovery interrupted a live node lease: %v, err=%v", interrupted, err)
+	}
+	if err := db.CompleteScheduledTaskRun("task", "node-b", now.Add(time.Minute), now.Add(time.Minute+time.Second), nil); err != nil {
+		t.Fatal(err)
+	}
+	state, exists, err := db.GetScheduledTask("task")
+	if err != nil || !exists || state.LastStatus != "running" {
+		t.Fatalf("non-owner completion changed run state: %#v, exists=%t, err=%v", state, exists, err)
+	}
+	interrupted, err = db.RecoverInterruptedScheduledTasks(now.Add(2*time.Hour), "node-b", func(string) time.Duration { return time.Hour }, nil)
+	if err != nil || len(interrupted) != 1 || !interrupted["task"].Equal(now.Add(-time.Minute)) {
+		t.Fatalf("recovered tasks = %v, err=%v", interrupted, err)
+	}
+	state, exists, err = db.GetScheduledTask("task")
+	if err != nil || !exists || state.LastStatus != "interrupted" || !state.NextRun.Equal(now.Add(-time.Minute)) || state.FailCount != 0 || state.LastError != "" {
+		t.Fatalf("interrupted state = %#v, exists=%t, err=%v", state, exists, err)
+	}
+	acquired, err = db.BeginScheduledTaskRun("task", "node-b", now.Add(2*time.Hour+time.Minute), time.Hour)
+	if err != nil || !acquired {
+		t.Fatalf("begin scheduled task after recovery acquired=%t, err=%v", acquired, err)
+	}
+	if err := db.CompleteScheduledTaskRun("task", "node-b", now.Add(2*time.Hour+time.Minute), now.Add(2*time.Hour+time.Minute+time.Second), errors.New("transient")); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := db.ConsecutiveScheduledTaskFailures("task", 3); err != nil || count != 1 {
+		t.Fatalf("failure streak = %d, err=%v", count, err)
+	}
+	acquired, err = db.BeginScheduledTaskRun("task", "node-b", now.Add(2*time.Hour+2*time.Minute), time.Hour)
+	if err != nil || !acquired {
+		t.Fatalf("begin scheduled task for success acquired=%t, err=%v", acquired, err)
+	}
+	if err := db.RecordScheduledTaskRun("task", now.Add(2*time.Hour+2*time.Minute), now.Add(2*time.Hour+2*time.Minute+time.Second), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CompleteScheduledTaskRun("task", "node-b", now.Add(2*time.Hour+2*time.Minute), now.Add(2*time.Hour+2*time.Minute+time.Second), nil); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := db.ConsecutiveScheduledTaskFailures("task", 3); err != nil || count != 0 {
+		t.Fatalf("failure streak after success = %d, err=%v", count, err)
+	}
+	var historyCount int
+	if err := db.conn.QueryRow(`SELECT COUNT(*) FROM scheduler_history WHERE task_id='task'`).Scan(&historyCount); err != nil || historyCount != 3 {
+		t.Fatalf("history rows = %d, err=%v; want interrupted, failed, success", historyCount, err)
+	}
+}
+
+func TestRecoveryQueuesPersistedInterruptedTaskRegardlessOfAge(t *testing.T) {
+	db := testDB(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	scheduled := now.Add(-30 * 24 * time.Hour)
+	if err := db.SaveScheduledTaskWithSchedule("task", "@every 1h", scheduled, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.conn.Exec(`UPDATE scheduler_tasks SET last_status='interrupted',last_error='preserve this',fail_count=2 WHERE id='task'`); err != nil {
+		t.Fatal(err)
+	}
+
+	queued, err := db.RecoverInterruptedScheduledTasks(now, "node-a", nil, nil)
+	if err != nil || len(queued) != 1 || !queued["task"].Equal(scheduled) {
+		t.Fatalf("recovered persisted interruption = %v, err=%v; want original schedule %s", queued, err, scheduled)
+	}
+	state, exists, err := db.GetScheduledTask("task")
+	if err != nil || !exists || state.LastStatus != "interrupted" || !state.NextRun.Equal(scheduled) || state.FailCount != 2 || state.LastError != "preserve this" {
+		t.Fatalf("persisted interrupted task = %#v, exists=%t, err=%v", state, exists, err)
+	}
+}
+
+func TestRecoveryNormalizesUnknownHistoricalTaskStatusWithoutCountingFailure(t *testing.T) {
+	db := testDB(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, name := range []string{"legacy_unlocked", "legacy_live"} {
+		if err := db.SaveScheduledTaskWithSchedule(name, "@every 1h", now.Add(-time.Minute), true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.conn.Exec(`UPDATE scheduler_tasks SET last_status='legacy-state',last_error='preserve this',fail_count=4 WHERE id=?`, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	acquired, err := db.BeginScheduledTaskRun("legacy_live", "node-a", now, time.Hour)
+	if err != nil || !acquired {
+		t.Fatalf("begin live task acquired=%t, err=%v", acquired, err)
+	}
+	if _, err := db.conn.Exec(`UPDATE scheduler_tasks SET last_status='legacy-state',last_error='preserve this',fail_count=4 WHERE id='legacy_live'`); err != nil {
+		t.Fatal(err)
+	}
+
+	interrupted, err := db.RecoverInterruptedScheduledTasks(now.Add(time.Minute), "node-b", func(string) time.Duration { return 2 * time.Hour }, func(int) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(interrupted) != 1 || !interrupted["legacy_unlocked"].Equal(now.Add(-time.Minute)) {
+		t.Fatalf("normalized tasks = %v; want only the unlocked legacy row", interrupted)
+	}
+	state, exists, err := db.GetScheduledTask("legacy_unlocked")
+	if err != nil || !exists || state.LastStatus != "interrupted" || state.FailCount != 4 || state.LastError != "preserve this" {
+		t.Fatalf("normalized legacy state = %#v, exists=%t, err=%v", state, exists, err)
+	}
+	state, exists, err = db.GetScheduledTask("legacy_live")
+	if err != nil || !exists || state.LastStatus != "legacy-state" || state.FailCount != 4 || state.LastError != "preserve this" {
+		t.Fatalf("live legacy state changed = %#v, exists=%t, err=%v", state, exists, err)
+	}
+}
+
+func TestInterruptScheduledTaskRunsReleasesOnlyOwnedLocks(t *testing.T) {
+	db := testDB(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := db.SaveScheduledTaskWithSchedule("task", "@every 1h", now, true); err != nil {
+		t.Fatal(err)
+	}
+	acquired, err := db.BeginScheduledTaskRun("task", "node-a", now, time.Hour)
+	if err != nil || !acquired {
+		t.Fatalf("begin scheduled task acquired=%t, err=%v", acquired, err)
+	}
+	if err := db.InterruptScheduledTaskRuns("node-b", []string{"task"}, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	state, exists, err := db.GetScheduledTask("task")
+	if err != nil || !exists || state.LastStatus != "running" {
+		t.Fatalf("non-owner interruption changed run state: %#v, exists=%t, err=%v", state, exists, err)
+	}
+	if err := db.InterruptScheduledTaskRuns("node-a", []string{"task"}, now.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RecordScheduledTaskRun("task", now, now.Add(3*time.Minute), nil); err != nil {
+		t.Fatal(err)
+	}
+	state, exists, err = db.GetScheduledTask("task")
+	if err != nil || !exists || state.LastStatus != "interrupted" || state.FailCount != 0 || state.LastError != "" {
+		t.Fatalf("interrupted state = %#v, exists=%t, err=%v", state, exists, err)
+	}
+	var holder sql.NullString
+	var lockedAt sql.NullInt64
+	if err := db.conn.QueryRow(`SELECT locked_by,locked_at FROM scheduler_tasks WHERE id='task'`).Scan(&holder, &lockedAt); err != nil || holder.Valid || lockedAt.Valid {
+		t.Fatalf("interrupted task lock holder=%v timestamp=%v err=%v", holder, lockedAt, err)
+	}
+}
+
+func TestInterruptedRunPreservesEarlierFailureCountersAndError(t *testing.T) {
+	db := testDB(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := db.SaveScheduledTaskWithSchedule("task", "@every 1h", now, true); err != nil {
+		t.Fatal(err)
+	}
+	started := now.Add(-2 * time.Hour)
+	acquired, err := db.BeginScheduledTaskRun("task", "node-a", started, time.Hour)
+	if err != nil || !acquired {
+		t.Fatalf("initial run acquired=%t, err=%v", acquired, err)
+	}
+	if err := db.CompleteScheduledTaskRun("task", "node-a", started, started.Add(time.Second), errors.New("previous failure")); err != nil {
+		t.Fatal(err)
+	}
+	started = now.Add(-time.Minute)
+	acquired, err = db.BeginScheduledTaskRun("task", "node-a", started, time.Hour)
+	if err != nil || !acquired {
+		t.Fatalf("second run acquired=%t, err=%v", acquired, err)
+	}
+	interrupted, err := db.RecoverInterruptedScheduledTasks(now, "node-a", nil, nil)
+	if err != nil || len(interrupted) != 1 {
+		t.Fatalf("own-node recovery = %v, err=%v", interrupted, err)
+	}
+	state, exists, err := db.GetScheduledTask("task")
+	if err != nil || !exists || state.LastStatus != "interrupted" || state.FailCount != 1 || state.LastError != "previous failure" {
+		t.Fatalf("recovered state = %#v, exists=%t, err=%v", state, exists, err)
+	}
+}
+
+func TestScheduledTaskLockIsAtomicAndRecoveryChecksCLIPID(t *testing.T) {
+	db := testDB(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := db.SaveScheduledTaskWithSchedule("task", "@every 1h", now, true); err != nil {
+		t.Fatal(err)
+	}
+	acquired, err := db.BeginScheduledTaskRun("task", "cli:4242", now, time.Hour)
+	if err != nil || !acquired {
+		t.Fatalf("initial lock acquired=%t, err=%v", acquired, err)
+	}
+	acquired, err = db.BeginScheduledTaskRun("task", "node-b", now.Add(time.Minute), time.Hour)
+	if err != nil || acquired {
+		t.Fatalf("competing live lease acquired=%t, err=%v", acquired, err)
+	}
+	interrupted, err := db.RecoverInterruptedScheduledTasks(now.Add(time.Minute), "node-b", func(string) time.Duration { return 2 * time.Hour }, func(pid int) bool { return pid == 4242 })
+	if err != nil || len(interrupted) != 0 {
+		t.Fatalf("live CLI lock recovery = %v, err=%v", interrupted, err)
+	}
+	interrupted, err = db.RecoverInterruptedScheduledTasks(now.Add(2*time.Minute), "node-b", func(string) time.Duration { return 2 * time.Hour }, func(int) bool { return false })
+	if err != nil || len(interrupted) != 1 {
+		t.Fatalf("dead CLI lock recovery = %v, err=%v", interrupted, err)
+	}
+	state, exists, err := db.GetScheduledTask("task")
+	if err != nil || !exists || state.LastStatus != "interrupted" || state.FailCount != 0 || state.LastError != "" {
+		t.Fatalf("recovered CLI task = %#v, exists=%t, err=%v", state, exists, err)
+	}
+}
+
+func TestRecoveryChecksSameHostNodePIDWithoutInterruptingOtherHosts(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, test := range []struct {
+		name      string
+		holder    string
+		alive     bool
+		wantStale bool
+	}{
+		{name: "live same-host node", holder: "node:host-a:4242", alive: true},
+		{name: "dead same-host node", holder: "node:host-a:4242", wantStale: true},
+		{name: "different-host node", holder: "node:host-b:4242", wantStale: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			db := testDB(t)
+			if err := db.SaveScheduledTaskWithSchedule("task", "@every 1h", now, true); err != nil {
+				t.Fatal(err)
+			}
+			acquired, err := db.BeginScheduledTaskRun("task", test.holder, now, time.Hour)
+			if err != nil || !acquired {
+				t.Fatalf("begin scheduled task acquired=%t, err=%v", acquired, err)
+			}
+			interrupted, err := db.RecoverInterruptedScheduledTasks(now.Add(time.Minute), "node:host-a:9999", func(string) time.Duration { return 2 * time.Hour }, func(int) bool { return test.alive })
+			if err != nil || (len(interrupted) == 1) != test.wantStale {
+				t.Fatalf("recovered tasks=%v, err=%v, want stale=%t", interrupted, err, test.wantStale)
+			}
+		})
+	}
+}
+
+func TestStaleScheduledTaskLockCanBeTakenOverAndInterrupted(t *testing.T) {
+	db := testDB(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := db.SaveScheduledTaskWithSchedule("task", "@every 1h", now, true); err != nil {
+		t.Fatal(err)
+	}
+	acquired, err := db.BeginScheduledTaskRun("task", "node-a", now, 10*time.Minute)
+	if err != nil || !acquired {
+		t.Fatalf("initial lock acquired=%t, err=%v", acquired, err)
+	}
+	acquired, err = db.BeginScheduledTaskRun("task", "node-b", now.Add(11*time.Minute), 10*time.Minute)
+	if err != nil || !acquired {
+		t.Fatalf("stale lock takeover acquired=%t, err=%v", acquired, err)
+	}
+	var statuses []string
+	rows, err := db.conn.Query(`SELECT status FROM scheduler_history WHERE task_id='task' ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var status string
+		if err := rows.Scan(&status); err != nil {
+			_ = rows.Close()
+			t.Fatal(err)
+		}
+		statuses = append(statuses, status)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(statuses) != 2 || statuses[0] != "interrupted" || statuses[1] != "running" {
+		t.Fatalf("run history after takeover = %v", statuses)
+	}
+	if err := db.CompleteScheduledTaskRun("task", "node-a", now, now.Add(12*time.Minute), errors.New("late completion")); err != nil {
+		t.Fatal(err)
+	}
+	state, exists, err := db.GetScheduledTask("task")
+	if err != nil || !exists || state.LastStatus != "running" || state.FailCount != 0 {
+		t.Fatalf("former owner completion changed new run: %#v, exists=%t, err=%v", state, exists, err)
+	}
+}
+
+func TestSQLiteReadPoolIsQueryOnly(t *testing.T) {
+	db, err := Initialize(filepath.Join(t.TempDir(), "pool.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if db.conn.DB == db.conn.writeDB {
+		t.Fatal("read and write pools share a handle")
+	}
+	if _, err := db.conn.DB.ExecContext(context.Background(), `CREATE TABLE read_pool_write (id INTEGER)`); err == nil {
+		t.Fatal("read pool accepted DDL")
+	}
+	var journal string
+	if err := db.conn.writeDB.QueryRowContext(context.Background(), `PRAGMA journal_mode`).Scan(&journal); err != nil {
+		t.Fatal(err)
+	}
+	if journal != "wal" {
+		t.Fatalf("journal mode = %q, want wal", journal)
+	}
+}
+
+func TestSQLiteReadPoolAllowsZeroIdleConnections(t *testing.T) {
+	db, err := InitializeWithPool(filepath.Join(t.TempDir(), "zero-idle.db"), 2, 0, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	rows, err := db.conn.QueryContext(context.Background(), `SELECT 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if idle := db.conn.DB.Stats().Idle; idle != 0 {
+		t.Fatalf("read pool retained %d idle connections with max_idle=0", idle)
+	}
+}
+
+func TestLibSQLTableAndIndexPrefix(t *testing.T) {
+	statement := `CREATE INDEX IF NOT EXISTS idx_rate_limits_expiry ON rate_limits(expires_at)`
+	if got := rewriteLibSQLTables(statement, false); got != statement {
+		t.Fatalf("SQLite statement changed: %q", got)
+	}
+	want := `CREATE INDEX IF NOT EXISTS srv_idx_rate_limits_expiry ON srv_rate_limits(expires_at)`
+	if got := rewriteLibSQLTables(statement, true); got != want {
+		t.Fatalf("remote statement = %q, want %q", got, want)
+	}
+	query := `SELECT id FROM owners WHERE id IN (SELECT owner_id FROM api_tokens)`
+	if got, expected := rewriteLibSQLTables(query, true), `SELECT id FROM srv_owners WHERE id IN (SELECT owner_id FROM srv_api_tokens)`; got != expected {
+		t.Fatalf("remote query = %q, want %q", got, expected)
+	}
+	if got, expected := rewriteLibSQLTables(`INSERT INTO audit_outbox(id,event_json) VALUES(?,?)`, true), `INSERT INTO srv_audit_outbox(id,event_json) VALUES(?,?)`; got != expected {
+		t.Fatalf("remote audit outbox query = %q, want %q", got, expected)
+	}
+}
+
+func TestRedactRemoteCredential(t *testing.T) {
+	parsed, err := url.Parse("libsql://user:password@db.example.test?authToken=query-secret&region=us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := redactRemoteCredential("connect failed user password query-secret separate-secret", parsed, "separate-secret")
+	for _, secret := range []string{"user", "password", "query-secret", "separate-secret"} {
+		if strings.Contains(message, secret) {
+			t.Errorf("redacted error still contains %q: %s", secret, message)
+		}
+	}
+}
+
+func TestSQLiteConcurrentReadersAndWriters(t *testing.T) {
+	db, err := Initialize(filepath.Join(t.TempDir(), "concurrent.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.conn.ExecContext(context.Background(), `CREATE TABLE concurrency_probe (value INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var workers sync.WaitGroup
+	errCh := make(chan error, 40)
+	for index := 0; index < 20; index++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for ctx.Err() == nil {
+				if _, err := db.conn.ExecContext(ctx, `INSERT INTO concurrency_probe(value) VALUES(1)`); err != nil {
+					if ctx.Err() == nil {
+						errCh <- err
+					}
+					return
+				}
+			}
+		}()
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for ctx.Err() == nil {
+				var count int
+				if err := db.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM concurrency_probe`).Scan(&count); err != nil {
+					if ctx.Err() == nil {
+						errCh <- err
+					}
+					return
+				}
+			}
+		}()
+	}
+	workers.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Errorf("concurrent database operation: %v", err)
+	}
+}
 
 func testDB(t *testing.T) *DB {
 	t.Helper()

@@ -1,0 +1,8 @@
+{{define "public/nav_drawer" -}}
+  <nav class="nav-panel" aria-label="{{t .Lang "web.shell.mobile_navigation"}}">
+    <label class="nav-close" for="nav-toggle" aria-label="{{t .Lang "web.shell.close_navigation"}}">×</label>
+    <a class="nav-link" href="{{path .BaseURL "/"}}"{{if eq .CurrentPath "/"}} aria-current="page"{{end}}>{{t .Lang "web.shell.home"}}</a>
+    <a class="nav-link" href="{{path .BaseURL "/search"}}"{{if eq .CurrentPath "/search"}} aria-current="page"{{end}}>{{t .Lang "web.shell.zip_search"}}</a>
+  </nav>
+  <label class="nav-overlay" for="nav-toggle" aria-hidden="true"></label>
+{{- end}}
