@@ -109,13 +109,18 @@ func TestSenderSignsExactBodyAndSetsHeaders(t *testing.T) {
 }
 
 func TestSenderRejectsMissingSecretsAndNonHTTPS(t *testing.T) {
+	credentialedURL := (&url.URL{
+		Scheme: "https",
+		User:   url.UserPassword("user", "pass"),
+		Host:   "example.test",
+	}).String()
 	tests := []struct {
 		name    string
 		webhook Webhook
 	}{
 		{"missing secret", Webhook{Name: "generic", URL: "https://example.test", Secret: nil}},
 		{"http url", Webhook{Name: "generic", URL: "http://example.test", Secret: []byte("key")}},
-		{"url credentials", Webhook{Name: "generic", URL: "https://user:pass@example.test", Secret: []byte("key")}},
+		{"url credentials", Webhook{Name: "generic", URL: credentialedURL, Secret: []byte("key")}},
 		{"unknown transport", Webhook{Name: "unknown", URL: "https://example.test", Secret: []byte("key")}},
 	}
 	for _, test := range tests {

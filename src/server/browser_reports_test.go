@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -30,11 +31,19 @@ func TestBrowserReportAcceptsAndSanitizesCSPReports(t *testing.T) {
 	if blocked != "https://evil.example" || directive != "img-src" {
 		t.Fatalf("modern CSP fields = %q, %q", blocked, directive)
 	}
+	credentialedBlockedURL := (&url.URL{
+		Scheme:   "https",
+		User:     url.UserPassword("user", "pass"),
+		Host:     "evil.example:8443",
+		Path:     "/path",
+		RawQuery: "q=secret",
+		Fragment: "fragment",
+	}).String()
 	for _, test := range []struct {
 		value string
 		want  string
 	}{
-		{"https://user:pass@evil.example:8443/path?q=secret#fragment", "https://evil.example:8443"},
+		{credentialedBlockedURL, "https://evil.example:8443"},
 		{"http://evil.example:80/path", "http://evil.example"},
 		{"https://[2606:4700:4700::1111]:8443/path", "https://[2606:4700:4700::1111]:8443"},
 		{"data:text/html,private-content", "data:"},

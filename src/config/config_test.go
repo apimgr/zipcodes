@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/base64"
 	"encoding/hex"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -315,7 +316,12 @@ func TestRemoteLoggingDefaultsAndValidation(t *testing.T) {
 	cfg := DefaultConfig()
 	remote := &cfg.Server.Logs.Remote
 	remote.Loki.Enabled = true
-	remote.Loki.PushURL = "http://user:password@example.test/loki/api/v1/push"
+	remote.Loki.PushURL = (&url.URL{
+		Scheme: "http",
+		User:   url.UserPassword("user", "password"),
+		Host:   "example.test",
+		Path:   "/loki/api/v1/push",
+	}).String()
 	remote.Loki.Auth.Type = "unsupported"
 	remote.Loki.BatchSize = 0
 	remote.Loki.QueueCapacity = 0
