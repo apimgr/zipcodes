@@ -12,7 +12,7 @@ Zipcodes exposes public read-only ZIP and GeoIP lookups, plus authenticated owne
 - A companion `zipcodes-cli` that connects to an operator-selected server.
 - `/.well-known/security.txt` for vulnerability reporting information.
 
-The service worker keeps only eligible public about/help pages as offline fallbacks. Each copy is keyed by the rendered theme, language, and consent variant; authenticated, personalized, and form pages are never cached. HTML continues to send `Cache-Control: no-store`; the worker uses the internal variant marker and clears stale copies when a response is no longer eligible.
+The service worker keeps only eligible public about/help pages as offline fallbacks. Each copy is keyed by the rendered theme, language, and consent variant; authenticated, personalized, and form pages are never cached. HTML continues to send `Cache-Control: no-store`; the worker uses the internal variant marker and clears stale copies when a response is no longer eligible. A failed or timed-out navigation is retried once before using a cached page or synthesized 503. The fallback says the browser is offline only when `navigator.onLine` is false; otherwise it reports that the site did not respond. It links back to the requested path and retries the navigation every 10 seconds.
 
 API clients can optionally use anonymous owner credentials to associate activity with an owner. A primary owner token manages linked tokens; linked tokens are for automation and cannot manage tokens. This is credential-based identity only: there are no user accounts, login sessions, or federated identity flows. See [API reference](api.md) and [Security](security.md) for token routes and handling.
 
