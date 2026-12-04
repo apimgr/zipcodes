@@ -34,6 +34,15 @@ owner_token: zipcodes_owner_token_qwhzkfta
 - Public feeds and discovery documents that accurately describe the instance's available interfaces.
 - Operators may set a distinct TLS certificate hostname; when unset, TLS uses the resolved public FQDN. The reference-only `server.fqdn` value does not select the public host or certificate identity.
 
+### Homepage
+
+- Title: `Zipcodes API` (the `app_name` default).
+- Description: use the configured tagline, with the localized welcome description as the fallback.
+- Section `search` — title: “Explore ZIP codes”; description: “Use the tools below to find ZIP code records.”
+  - Item `search` — label: “Search ZIP codes”; URL: `/search`; description: “Find records by ZIP code, city, state, or distance.”
+  - Item `api-docs` — label: “API documentation”; URL: `/server/docs/swagger`; description: “Explore the REST and GraphQL interfaces.”
+- The homepage has no actions or additional sections. Search remains a link to the server-rendered `/search` page, which works without JavaScript.
+
 The checked-in dataset comes from Ready APIs curated-us-zips at commit `64ac28b620a39d9efabe39f91dc03181a13a8a76` and is licensed CC BY 4.0. It excludes APO/FPO/DPO ZIPs. The source does not contain telephone area-code assignments, so `area_codes` is empty until a suitable source is adopted.
 
 **The product must not provide:**
