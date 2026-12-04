@@ -32,6 +32,7 @@ owner_token: zipcodes_owner_token_qwhzkfta
 - English, Spanish, French, Arabic, German, and Italian interface translations. Arabic uses a right-to-left layout.
 - Operators may provide a shared or language-specific tagline and description for public service information; the brand title remains a single name across languages.
 - Public feeds and discovery documents that accurately describe the instance's available interfaces.
+- Operators may set a distinct TLS certificate hostname; when unset, TLS uses the resolved public FQDN. The reference-only `server.fqdn` value does not select the public host or certificate identity.
 
 The checked-in dataset comes from Ready APIs curated-us-zips at commit `64ac28b620a39d9efabe39f91dc03181a13a8a76` and is licensed CC BY 4.0. It excludes APO/FPO/DPO ZIPs. The source does not contain telephone area-code assignments, so `area_codes` is empty until a suitable source is adopted.
 
