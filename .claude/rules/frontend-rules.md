@@ -14,6 +14,9 @@
 - Meet WCAG AA contrast, keyboard, screen-reader, focus, reduced-motion, and RTL requirements.
 - Use external assets, native HTML disclosure/dialog/form features, and localized text.
 - Keep public pages and forms consistent with canonical API and product routes.
+- Bind copy controls through `data-js-copy`, render `data-copied-label`, and announce success with `aria-live="polite"` and `.is-copied`.
+- Mark the current navigation link with `aria-current="page"`; do not use an `.active` class.
+- Render URL collections as `.node-list` with `.node-item` entries.
 - Use the specified mobile-first breakpoints: base, 640px, 768px, 1024px, and 1280px.
 
 ## KEY DECISIONS
