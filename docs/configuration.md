@@ -138,6 +138,8 @@ Blocklist source IDs start with a lowercase letter or digit, then use lowercase 
 | `server.rate_limit.strict.window` | `900` | Sensitive-action window in seconds (1–86400; invalid values reset to the field default) |
 | `server.rate_limit.auth_failures.requests` | `5` | Failed token-authentication attempts per IP before lockout |
 | `server.rate_limit.auth_failures.window` | `900` | Failed-authentication window in seconds (1–86400; invalid values reset to the field default) |
+| `server.rate_limit.auth_failures.prefix_requests` | `20` | Failed comparisons for one stored token prefix across all IPs before further failures receive `429` (1–1,000,000) |
+| `server.rate_limit.auth_failures.global_requests` | `1000` | Failed-authentication attempts across the server before further failures receive `429` (1–1,000,000); valid tokens are not blocked by these two budgets |
 | `server.rate_limit.global_burst` | `240` | Global per-IP or per-token ceiling per minute |
 | `server.metrics.enabled` | `true` | Enables the internal Prometheus, Grafana, and Loki endpoints |
 | `server.metrics.root.enabled` | `true` | Enables root aliases at `/metrics` and `/metrics/{service}` |
