@@ -100,6 +100,27 @@ func TestOwnerTokenManagementRequiresPrimaryScope(t *testing.T) {
 	}
 }
 
+func TestOwnerTokenRevealRendersCredentialOnlyAsVisibleText(t *testing.T) {
+	server, _ := newTestServer(t)
+	_, token, _, err := server.issueOwner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/server/preferences/tokens", nil)
+	request.Header.Set("Accept", "text/html")
+	request.AddCookie(&http.Cookie{Name: ownerTokenCookie, Value: token})
+	request.AddCookie(&http.Cookie{Name: tokenViewCookie, Value: server.signTokenViewCookie("primary")})
+	response := httptest.NewRecorder()
+	server.Router().ServeHTTP(response, request)
+	body := response.Body.String()
+	if response.Code != http.StatusOK || !strings.Contains(body, "<code>"+token+"</code>") {
+		t.Fatalf("revealed token page status=%d body does not show the token visibly", response.Code)
+	}
+	if strings.Contains(body, "data-copy=\""+token+"\"") {
+		t.Fatal("revealed token was copied into a data-copy attribute")
+	}
+}
+
 func TestOwnerTokenPageHEADDoesNotTouchOrRefreshOwnerToken(t *testing.T) {
 	server, _ := newTestServer(t)
 	_, token, _, err := server.issueOwner()

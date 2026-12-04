@@ -57,7 +57,7 @@ func TestCopyButtonsUseTranslatedFeedbackState(t *testing.T) {
 		}
 		for _, button := range copyButtonMarkup.FindAll(data, -1) {
 			buttons++
-			if !bytes.Contains(button, []byte(`data-js-copy`)) || !bytes.Contains(button, []byte(`data-copy=`)) || !bytes.Contains(button, []byte(`data-copied-label="{{t `)) || !bytes.Contains(button, []byte(`"common.copied"`)) || !bytes.Contains(button, []byte(`aria-live="polite"`)) {
+			if !bytes.Contains(button, []byte(`data-js-copy`)) || !bytes.Contains(button, []byte(`data-copied-label="{{t `)) || !bytes.Contains(button, []byte(`"common.copied"`)) || !bytes.Contains(button, []byte(`aria-live="polite"`)) {
 				return errors.New("embedded template has a copy button without its translated, announced success label")
 			}
 		}
@@ -68,6 +68,25 @@ func TestCopyButtonsUseTranslatedFeedbackState(t *testing.T) {
 	}
 	if buttons == 0 {
 		t.Fatal("no copy buttons were found in embedded templates")
+	}
+}
+
+func TestCredentialCopyControlsUseVisibleText(t *testing.T) {
+	template, err := webTemplateFiles.ReadFile("template/page/tokens_manage.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, credential := range []string{`.PrimaryRaw`, `.Raw`} {
+		if bytes.Contains(template, []byte(`data-copy="{{`+credential+`}}"`)) {
+			t.Errorf("credential %s is embedded in a copy-control attribute", credential)
+		}
+	}
+	appJS, err := staticFiles.ReadFile("static/js/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(appJS, []byte("button.closest('.copy-value')?.querySelector('code')?.textContent")) {
+		t.Fatal("copy handler does not read the paired visible credential value")
 	}
 }
 

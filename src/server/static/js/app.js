@@ -317,7 +317,7 @@ document.querySelectorAll('.site-banner-dismiss').forEach((form) => {
 document.addEventListener('click', async (event) => {
   const button = event.target.closest('[data-js-copy]');
   if (!button) return;
-  const value = button.dataset.copy || '';
+  const value = button.dataset.copy ?? button.closest('.copy-value')?.querySelector('code')?.textContent ?? '';
   try {
     await navigator.clipboard.writeText(value);
   } catch (_) {
