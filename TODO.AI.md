@@ -12,6 +12,8 @@ These tasks track verified work against `AI.md`. They remain open until the impl
 
 ## Runtime and integration behavior
 
+- [ ] Replace the obsolete optional read-cache implementation with the latest PART 8/10 always-on remote SQLite mirror. Current code lacks the required encrypted `app_secrets` mirror, same-transaction `mirror_journal`, writable offline fallback, ordered conflict-aware replay, and journal-empty full reconciliation; it also treats the mirror as an optional read cache and enters maintenance when the remote is unavailable. Implement runtime health/degraded transitions, startup fallback, alerts, and recovery before removing the stale `enabled`/`offline_mode` config and documentation.
+
 
 - [ ] Complete the PART 8/11 secret-loading lifecycle review. Malformed `secrets.yml` is preserved without generated replacements or config scrubbing; startup marks its secrets unavailable and degrades health, hot reload keeps the last good copy, and a repaired file is accepted. A malformed nonempty `server.token` is retained, rejected by HTTP and local maintenance auth paths, and exposed as a degraded health check. Focused and full config/app/server tests pass; the latest wrapped `make test` passes at 65.6%, repository golangci-lint passes with 0 issues, and eight-platform `make build` emits 18 inspected artifacts, which were removed from project temp. Complete broader secret lifecycle review and final gates after remaining implementation.
 
