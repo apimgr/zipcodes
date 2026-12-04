@@ -18,7 +18,7 @@ Successful public ZIP lookup and static server-information responses, including 
 
 ## Homepage
 
-`GET /api/{api_version}/homepage` returns the homepage content declared in `IDEA.md` as `{ "ok": true, "data": { "title": "Zipcodes API", "description": "...", "sections": [...] } }`. The data object always has exactly `title`, `description`, and `sections`. A section contains a unique lowercase slug `id`, `title`, `description`, and `items`; each item contains a unique lowercase slug `id`, `label`, `url`, and `description`. Item URLs are same-origin absolute paths or HTTPS URLs. The `/` page renders the same localized, validated data model; search is linked from the homepage and the search form remains on `/search`.
+`GET /api/{api_version}/homepage` returns the homepage content declared in `IDEA.md` as `{ "ok": true, "data": { "title": "Zipcodes API", "description": "...", "actions": [], "sections": [...] } }`. The data object always has exactly `title`, `description`, `actions`, and `sections`. Actions have a unique lowercase slug `id`, `label`, `url`, and `primary`; at most two are allowed and only the first can be primary. A section contains a unique lowercase slug `id`, `title`, `description`, and `items`; each item contains a unique lowercase slug `id`, `label`, `url`, and `description`. Item and action URLs are same-origin absolute paths or HTTPS URLs. The `/` page renders the same localized, validated data model; search is linked from the homepage and the search form remains on `/search`.
 
 `GET /api/autodiscover` returns a standard `{ok, data}` response. `data` contains `api.current_version`, the project `name` and `version`, request-derived public `urls`, `cli_versions`, and `cli_min_version`. The server publishes CLI versions only for operator-provisioned release files in `{data_dir}/cli` (or `cli.binary_download.dir`) whose entries in `sha256.txt` match the recomputed file hashes; `version.txt` supplies each published version. `GET /api/{api_version}/cli/binaries/{filename}` streams a verified release binary and records `cli.update_started`; downloads are public unless `cli.binary_download.require_auth` is enabled. The unversioned compatibility route is `GET /cli/binaries/{filename}`. `cli_min_version` is empty unless configured. Discovery adds `data.onion` or `data.i2p` only when the corresponding overlay is healthy and its `server.tor.expose` or `server.i2p.expose` setting is `true`; both settings default to `false`. Overlay addresses are separate from the clearnet `urls` list.
 
@@ -82,6 +82,7 @@ query GetHomepage {
   homepage {
     title
     description
+    actions { id label url primary }
     sections {
       id
       title
