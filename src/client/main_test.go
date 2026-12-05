@@ -195,7 +195,7 @@ func TestRunLookupAndSaveServer(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", configRoot)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/autodiscover" {
-			_, _ = io.WriteString(w, `{"ok":true,"data":{"api":{"current_version":"v2"}}}`)
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"name":"zipcodes","api":{"current_version":"v2"}}}`)
 			return
 		}
 		if r.URL.Path != "/api/v2/zipcodes/90210" {
@@ -328,7 +328,7 @@ func TestRunAPISubcommandUsesConfiguredServerAndPreservesMethodBody(t *testing.T
 	t.Setenv("XDG_CONFIG_HOME", configRoot)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/autodiscover" {
-			_, _ = io.WriteString(w, `{"ok":true,"data":{"api":{"current_version":"v2"}}}`)
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"name":"zipcodes","api":{"current_version":"v2"}}}`)
 			return
 		}
 		if r.URL.Path != "/api/v2/server/preferences" || r.Method != http.MethodPost {
@@ -474,7 +474,7 @@ func TestRunValidatesAndStoresTokenOnlyInPrivateConfig(t *testing.T) {
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/autodiscover":
-			_, _ = io.WriteString(w, `{"ok":true,"data":{"api":{"current_version":"v1"}}}`)
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"name":"zipcodes","api":{"current_version":"v1"}}}`)
 		case "/api/v1/server/auth/check":
 			if r.Header.Get("Authorization") != "Bearer "+token {
 				t.Errorf("token validation Authorization header = %q", r.Header.Get("Authorization"))
@@ -606,8 +606,225 @@ func TestHeadlessFirstRunExplainsConfigurationPath(t *testing.T) {
 	defer func() { OfficialSite = previousSite }()
 	var stdout, stderr strings.Builder
 	err := runWithDisplayEnvInput([]string{"--lang", "es"}, strings.NewReader(""), &stdout, &stderr, display.DisplayEnv{Mode: display.DisplayModeHeadless})
-	if err == nil || cliExitCode(err) != 2 || !strings.Contains(err.Error(), "server.primary en cli.yml") {
+	if err == nil || cliExitCode(err) != 2 || !strings.Contains(err.Error(), metadataServer.URL) {
 		t.Fatalf("headless first-run error = %v", err)
+	}
+}
+
+func TestDomainServerURLBuildsHostsAndHonorsPort(t *testing.T) {
+	tests := []struct {
+		name   string
+		domain string
+		port   string
+		want   string
+		bad    bool
+	}{
+		{name: "host", domain: "api.example.test", want: "https://api.example.test"},
+		{name: "custom port", domain: "api.example.test", port: "8443", want: "https://api.example.test:8443"},
+		{name: "port 80", domain: "api.example.test", port: "80", want: "http://api.example.test"},
+		{name: "full URL ignores port", domain: "http://api.example.test/base", port: "8443", want: "http://api.example.test/base"},
+		{name: "IPv6", domain: "2001:db8::1", port: "8080", want: "https://[2001:db8::1]:8080"},
+		{name: "bad port", domain: "api.example.test", port: "70000", bad: true},
+		{name: "path on host", domain: "api.example.test/path", bad: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := domainServerURL(test.domain, test.port)
+			if test.bad {
+				if err == nil {
+					t.Fatalf("domainServerURL() = %q, want an error", got)
+				}
+				return
+			}
+			if err != nil || got != test.want {
+				t.Fatalf("domainServerURL() = %q, %v; want %q", got, err, test.want)
+			}
+		})
+	}
+}
+
+func TestResolveServerAddressCandidatesSkipsIncompatibleFallback(t *testing.T) {
+	wrong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"ok":true,"data":{"name":"other-project","api":{"current_version":"v1"}}}`)
+	}))
+	defer wrong.Close()
+	correct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"ok":true,"data":{"name":"zipcodes","api":{"current_version":"v2"}}}`)
+	}))
+	defer correct.Close()
+	selected, discovery, tried, err := resolveServerAddressCandidates(&http.Client{}, []serverAddressCandidate{
+		{URL: wrong.URL, Source: "cli.yml server.primary"},
+		{URL: correct.URL, Source: "OfficialSite"},
+	})
+	if err != nil || selected == nil || selected.URL != correct.URL || discovery.Data.API.CurrentVersion != "v2" {
+		t.Fatalf("candidate resolution = %#v, version %q, tried %#v, error %v", selected, discovery.Data.API.CurrentVersion, tried, err)
+	}
+	if len(tried) != 1 || tried[0] != wrong.URL {
+		t.Fatalf("tried URLs = %#v, want only incompatible configured URL", tried)
+	}
+}
+
+func TestResolveServerAddressCandidatesFailsExplicitSource(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"ok":true,"data":{"name":"another-project","api":{"current_version":"v1"}}}`)
+	}))
+	defer server.Close()
+	_, _, _, err := resolveServerAddressCandidates(&http.Client{}, []serverAddressCandidate{{
+		URL: server.URL, Source: "DOMAIN", Explicit: true,
+	}}, "es")
+	if err == nil || err.Error() != i18n.T("es", "client.messages.server_source_failed", map[string]any{"source": "DOMAIN"}) {
+		t.Fatalf("explicit incompatible server error = %v", err)
+	}
+}
+
+func TestServerSetupRejectsWrongProjectBeforeSaving(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"ok":true,"data":{"name":"different-project","api":{"current_version":"v1"}}}`)
+	}))
+	defer api.Close()
+	configRoot := t.TempDir()
+	configPath := filepath.Join(configRoot, "cli.yml")
+	cfg := defaultCLIConfig()
+	_, err := runServerSetupWizard(strings.NewReader(api.URL+"\n"), io.Discard, cfg, configPath, "es")
+	if err == nil || err.Error() != i18n.T("es", "client.messages.setup_server_not_compatible", nil) {
+		t.Fatalf("incompatible setup server error = %v", err)
+	}
+	if _, err := os.Stat(configPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("incompatible server was persisted, stat error = %v", err)
+	}
+}
+
+func TestRunUsesDomainCandidateWithoutPersistingIt(t *testing.T) {
+	configRoot := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configRoot)
+	t.Setenv("ZIPCODES_SERVER_PRIMARY", "")
+	t.Setenv("ZIPCODES_TOKEN", "")
+	t.Setenv("DOMAIN", "")
+	t.Setenv("PORT", "")
+	previousSite := OfficialSite
+	OfficialSite = ""
+	t.Cleanup(func() { OfficialSite = previousSite })
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/autodiscover":
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"name":"zipcodes","api":{"current_version":"v1"}}}`)
+		case "/api/v1/zipcodes/90210":
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"zip":"90210","city":"Beverly Hills","state":"CA","county":"Los Angeles","area_codes":[]}}`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+	t.Setenv("DOMAIN", api.URL)
+	var stdout, stderr strings.Builder
+	if err := run([]string{"90210"}, &stdout, &stderr); err != nil {
+		t.Fatalf("DOMAIN server lookup failed: %v; stderr=%s", err, stderr.String())
+	}
+	cfg, _, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.Primary != "" {
+		t.Fatalf("DOMAIN candidate was persisted as server.primary: %q", cfg.Server.Primary)
+	}
+}
+
+func TestRunSavesIssuedOwnerTokenOnceAndReusesIt(t *testing.T) {
+	configRoot := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configRoot)
+	const issued = "own_issued_once"
+	var createCalls atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/autodiscover":
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"name":"zipcodes","api":{"current_version":"v1"}}}`)
+		case "/api/v1/server/preferences/tokens/primary":
+			if createCalls.Add(1) == 1 {
+				_, _ = io.WriteString(w, `{"ok":true,"data":{"owner_token":"`+issued+`"}}`)
+				return
+			}
+			if r.Header.Get("Authorization") != "Bearer "+issued {
+				t.Errorf("second creation Authorization = %q", r.Header.Get("Authorization"))
+			}
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"created":true}}`)
+		case "/api/v1/server/auth/check":
+			if r.Header.Get("Authorization") != "Bearer "+issued {
+				t.Errorf("saved-token validation Authorization = %q", r.Header.Get("Authorization"))
+			}
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"kind":"owner"}}`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+	args := []string{"--server", api.URL, "api", "post", "/api/v1/server/preferences/tokens/primary", `{}`}
+	var stdout, stderr strings.Builder
+	if err := run(args, &stdout, &stderr); err != nil {
+		t.Fatalf("first token creation: %v; stderr=%s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), issued) || strings.Count(stderr.String(), i18n.T("en", "client.messages.owner_token_saved", map[string]any{"path": filepath.Join(configRoot, internalOrg, projectName, "cli.yml")})) != 1 {
+		t.Fatalf("first creation output=%q stderr=%q", stdout.String(), stderr.String())
+	}
+	configPath := filepath.Join(configRoot, internalOrg, projectName, "cli.yml")
+	info, err := os.Stat(configPath)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("saved CLI config info=%v error=%v", info, err)
+	}
+	cfg, _, err := loadConfig()
+	if err != nil || cfg.Auth.Token != issued {
+		t.Fatalf("saved owner token=%q error=%v", cfg.Auth.Token, err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(args, &stdout, &stderr); err != nil {
+		t.Fatalf("second token creation: %v; stderr=%s", err, stderr.String())
+	}
+	if createCalls.Load() != 2 || strings.Contains(stderr.String(), i18n.T("en", "client.messages.owner_token_saved", map[string]any{"path": configPath})) {
+		t.Fatalf("second creation calls=%d stderr=%q", createCalls.Load(), stderr.String())
+	}
+}
+
+func TestRunDoesNotSaveOwnerTokenWhenTOKENEnvironmentIsUsed(t *testing.T) {
+	configRoot := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configRoot)
+	t.Setenv("ZIPCODES_TOKEN", "")
+	const supplied = "own_supplied_environment"
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/autodiscover":
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"name":"zipcodes","api":{"current_version":"v1"}}}`)
+		case "/api/v1/server/auth/check":
+			if r.Header.Get("Authorization") != "Bearer "+supplied {
+				t.Errorf("token validation Authorization = %q", r.Header.Get("Authorization"))
+			}
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"kind":"owner"}}`)
+		case "/api/v1/server/preferences/tokens/primary":
+			if r.Header.Get("Authorization") != "Bearer "+supplied {
+				t.Errorf("API Authorization = %q", r.Header.Get("Authorization"))
+			}
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"owner_token":"own_new_token"}}`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+	t.Setenv("DOMAIN", "")
+	t.Setenv("ZIPCODES_SERVER_PRIMARY", "")
+	t.Setenv("TOKEN", supplied)
+	var stdout, stderr strings.Builder
+	args := []string{"--server", api.URL, "api", "post", "/api/v1/server/preferences/tokens/primary", `{}`}
+	if err := run(args, &stdout, &stderr); err != nil {
+		t.Fatalf("API request with TOKEN failed: %v; stderr=%s", err, stderr.String())
+	}
+	cfg, _, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Auth.Token != "" || strings.Contains(stderr.String(), "Saved your owner token") {
+		t.Fatalf("environment token run saved an owner token: auth.token=%q stderr=%q", cfg.Auth.Token, stderr.String())
 	}
 }
 
@@ -626,7 +843,7 @@ func TestRunHandlesServerErrorsAndInvalidResponses(t *testing.T) {
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/autodiscover" {
-					_, _ = io.WriteString(w, `{"ok":true,"data":{"api":{"current_version":"v1"}}}`)
+					_, _ = io.WriteString(w, `{"ok":true,"data":{"name":"zipcodes","api":{"current_version":"v1"}}}`)
 					return
 				}
 				w.WriteHeader(tc.code)
@@ -749,7 +966,7 @@ func TestRunTUIRepeatsLookupsAndQuits(t *testing.T) {
 	var lookups atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/autodiscover" {
-			_, _ = io.WriteString(w, `{"ok":true,"data":{"api":{"current_version":"v1"}}}`)
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"name":"zipcodes","api":{"current_version":"v1"}}}`)
 			return
 		}
 		lookups.Add(1)
@@ -786,7 +1003,7 @@ func TestRunAutomaticallySelectsTUIAndRunsSetup(t *testing.T) {
 			return
 		}
 		discoveryRequests.Add(1)
-		_, _ = io.WriteString(w, `{"ok":true,"data":{"api":{"current_version":"v1"}}}`)
+		_, _ = io.WriteString(w, `{"ok":true,"data":{"name":"zipcodes","api":{"current_version":"v1"}}}`)
 	}))
 	defer api.Close()
 
@@ -909,7 +1126,7 @@ func TestClientRequestsSendAcceptLanguage(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/api/autodiscover":
-			_, _ = io.WriteString(w, `{"ok":true,"data":{"api":{"current_version":"v1"}}}`)
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"name":"zipcodes","api":{"current_version":"v1"}}}`)
 		case "/api/v1/server/auth/check", "/api/v1/test":
 			_, _ = io.WriteString(w, `{"ok":true,"data":{}}`)
 		case "/api/v1/zipcodes/90210":
@@ -1024,7 +1241,7 @@ func TestRunRefusesCLIBelowServerMinimum(t *testing.T) {
 			t.Errorf("lookup should not run for an unsupported CLI version: %s", r.URL.Path)
 			return
 		}
-		_, _ = io.WriteString(w, `{"ok":true,"data":{"api":{"current_version":"v1"},"cli_min_version":"999.0.0"}}`)
+		_, _ = io.WriteString(w, `{"ok":true,"data":{"name":"zipcodes","api":{"current_version":"v1"},"cli_min_version":"999.0.0"}}`)
 	}))
 	defer api.Close()
 	var stdout, stderr strings.Builder

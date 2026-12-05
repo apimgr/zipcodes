@@ -105,7 +105,8 @@
       "command_stats": "اعرض إحصاءات مجموعة البيانات",
       "command_random": "احصل على رمز بريدي عشوائي",
       "command_dataset": "نزّل مجموعة بيانات الرموز البريدية",
-      "command_api": "استدعِ نقطة API مباشرةً"
+      "command_api": "استدعِ نقطة API مباشرةً",
+      "server_default": "عنوان الخادم الأساسي (الافتراضي: {url}؛ يتم التحقق منه قبل الاستخدام)"
     },
     "messages": {
       "version_built": "تاريخ البناء",
@@ -174,8 +175,8 @@
       "pager_missing": "قيمة output.pager هي always، لكن لم يتم تثبيت less أو more.",
       "invalid_server_settings": "إعدادات طلب الخادم غير صالحة",
       "invalid_zip": "يجب أن يكون ZIPCODE رمزًا بريديًا أمريكيًا من خمسة أرقام.",
-      "server_required": "يلزم عنوان URL للخادم؛ عيّن --server أو ZIPCODES_SERVER_PRIMARY.",
-      "headless_setup_required": "لم يتم إعداد خادم. شغّل CLI في طرفية تفاعلية لإعداده أو اضبط server.primary في cli.yml.",
+      "server_required": "عنوان الخادم مطلوب؛ اضبط --server أو ZIPCODES_SERVER_PRIMARY أو DOMAIN أو server.primary.",
+      "headless_setup_required": "لا يوجد خادم متوافق مضبوط. شغّل CLI في طرفية تفاعلية لإعداده أو اضبط server.primary في cli.yml.",
       "interactive_required": "يلزم استخدام طرفية تفاعلية عند عدم توفير ZIPCODE.",
       "run_help": "شغّل '{binary} --help' لعرض تعليمات الاستخدام.",
       "zip_command_required": "يلزم أمر ZIPCODE.",
@@ -218,7 +219,12 @@
       "update_prompt": "يتوفر تحديث CLI بالإصدار {version}. هل تريد تثبيته الآن؟ [y/N] ",
       "invalid_arguments": "وسيطات سطر الأوامر غير صالحة.",
       "system_error": "حدث خطأ أساسي في النظام",
-      "lookup_handler_unavailable": "معالج البحث عن الرموز البريدية في العميل غير متاح."
+      "lookup_handler_unavailable": "معالج البحث عن الرموز البريدية في العميل غير متاح.",
+      "server_source_invalid": "يجب أن يكون عنوان {source} عنوان HTTP أو HTTPS مطلقًا.",
+      "server_source_failed": "لم يعرّف الخادم من {source} نفسه على أنه هذا المشروع.",
+      "server_candidates_failed": "لم يعرّف أي من هذه العناوين نفسه على أنه هذا المشروع: {urls}. اضبط --server أو ZIPCODES_SERVER_PRIMARY أو DOMAIN أو server.primary.",
+      "setup_server_not_compatible": "لم يعرّف الخادم المحدد نفسه على أنه هذا المشروع.",
+      "owner_token_saved": "تم حفظ رمز المالك في {path}."
     },
     "menu": {
       "choose": "اختر عملية",

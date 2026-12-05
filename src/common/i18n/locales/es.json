@@ -105,7 +105,8 @@
       "command_stats": "Mostrar estadísticas del conjunto de datos",
       "command_random": "Obtener un código postal aleatorio",
       "command_dataset": "Descargar el conjunto de datos de códigos postales",
-      "command_api": "Llamar directamente a una ruta de API"
+      "command_api": "Llamar directamente a una ruta de API",
+      "server_default": "URL base del servidor (predeterminado: {url}; se comprueba antes de usarlo)"
     },
     "messages": {
       "version_built": "Compilado",
@@ -174,8 +175,8 @@
       "pager_missing": "output.pager es always, pero no está instalado less ni more.",
       "invalid_server_settings": "Configuración de solicitudes del servidor no válida",
       "invalid_zip": "ZIPCODE debe ser un código postal de EE. UU. de cinco dígitos.",
-      "server_required": "Se requiere la URL del servidor; configura --server o ZIPCODES_SERVER_PRIMARY.",
-      "headless_setup_required": "No hay servidor configurado. Ejecuta el CLI en una terminal interactiva para configurarlo o define server.primary en cli.yml.",
+      "server_required": "Se requiere la URL del servidor; configura --server, ZIPCODES_SERVER_PRIMARY, DOMAIN o server.primary.",
+      "headless_setup_required": "No hay un servidor compatible configurado. Ejecuta el CLI en una terminal interactiva para configurarlo o define server.primary en cli.yml.",
       "interactive_required": "Se requiere una terminal interactiva cuando no se proporciona ZIPCODE.",
       "run_help": "Ejecuta '{binary} --help' para ver el uso.",
       "zip_command_required": "Se requiere un comando ZIPCODE.",
@@ -218,7 +219,12 @@
       "update_prompt": "La actualización de CLI {version} está disponible. ¿Instalar ahora? [y/N] ",
       "invalid_arguments": "Los argumentos de la línea de comandos no son válidos.",
       "system_error": "se produjo un error subyacente del sistema",
-      "lookup_handler_unavailable": "El controlador de búsqueda de códigos ZIP del cliente no está disponible."
+      "lookup_handler_unavailable": "El controlador de búsqueda de códigos ZIP del cliente no está disponible.",
+      "server_source_invalid": "La URL de {source} debe ser una URL absoluta HTTP o HTTPS.",
+      "server_source_failed": "El servidor de {source} no se identificó como este proyecto.",
+      "server_candidates_failed": "Ninguna de estas URL se identificó como este proyecto: {urls}. Configura --server, ZIPCODES_SERVER_PRIMARY, DOMAIN o server.primary.",
+      "setup_server_not_compatible": "El servidor seleccionado no se identificó como este proyecto.",
+      "owner_token_saved": "Tu token de propietario se guardó en {path}."
     },
     "menu": {
       "choose": "Elige una operación",

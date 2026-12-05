@@ -105,7 +105,8 @@
       "command_stats": "Statistiken zum Datensatz anzeigen",
       "command_random": "Einen zufälligen ZIP-Code abrufen",
       "command_dataset": "ZIP-Code-Datensatz herunterladen",
-      "command_api": "Einen API-Endpunkt direkt aufrufen"
+      "command_api": "Einen API-Endpunkt direkt aufrufen",
+      "server_default": "Server-Basis-URL (Standard: {url}; wird vor Verwendung geprüft)"
     },
     "messages": {
       "version_built": "Erstellt",
@@ -174,8 +175,8 @@
       "pager_missing": "output.pager ist always, aber weder less noch more ist installiert.",
       "invalid_server_settings": "Ungültige Server-Anfrageeinstellungen",
       "invalid_zip": "ZIPCODE muss eine fünfstellige US-Postleitzahl sein.",
-      "server_required": "Eine Server-URL ist erforderlich; setzen Sie --server oder ZIPCODES_SERVER_PRIMARY.",
-      "headless_setup_required": "Es ist kein Server konfiguriert. Starten Sie das CLI in einem interaktiven Terminal zur Einrichtung oder setzen Sie server.primary in cli.yml.",
+      "server_required": "Eine Server-URL ist erforderlich; setzen Sie --server, ZIPCODES_SERVER_PRIMARY, DOMAIN oder server.primary.",
+      "headless_setup_required": "Es ist kein kompatibler Server konfiguriert. Starten Sie das CLI interaktiv oder setzen Sie server.primary in cli.yml.",
       "interactive_required": "Ohne ZIPCODE ist ein interaktives Terminal erforderlich.",
       "run_help": "Führen Sie '{binary} --help' für die Hilfe aus.",
       "zip_command_required": "Ein ZIPCODE-Befehl ist erforderlich.",
@@ -218,7 +219,12 @@
       "update_prompt": "CLI-Update {version} ist verfügbar. Jetzt installieren? [y/N] ",
       "invalid_arguments": "Ungültige Befehlszeilenargumente.",
       "system_error": "ein zugrunde liegender Systemfehler ist aufgetreten",
-      "lookup_handler_unavailable": "Die ZIP-Code-Suchfunktion des Clients ist nicht verfügbar."
+      "lookup_handler_unavailable": "Die ZIP-Code-Suchfunktion des Clients ist nicht verfügbar.",
+      "server_source_invalid": "Die URL aus {source} muss eine absolute HTTP- oder HTTPS-URL sein.",
+      "server_source_failed": "Der Server aus {source} hat sich nicht als dieses Projekt ausgewiesen.",
+      "server_candidates_failed": "Keine dieser URLs hat sich als dieses Projekt ausgewiesen: {urls}. Setzen Sie --server, ZIPCODES_SERVER_PRIMARY, DOMAIN oder server.primary.",
+      "setup_server_not_compatible": "Der ausgewählte Server hat sich nicht als dieses Projekt ausgewiesen.",
+      "owner_token_saved": "Ihr Eigentümer-Token wurde unter {path} gespeichert."
     },
     "menu": {
       "choose": "Vorgang auswählen",

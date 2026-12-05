@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -140,7 +141,8 @@ type lookupResponse struct {
 type discoveryResponse struct {
 	OK   bool `json:"ok"`
 	Data struct {
-		API struct {
+		Name string `json:"name"`
+		API  struct {
 			CurrentVersion string `json:"current_version"`
 		} `json:"api"`
 		CLIMinVersion string                    `json:"cli_min_version"`
@@ -239,7 +241,11 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 			break
 		}
 	}
-	serverFlag := flags.String("server", "", i18n.T(helpLanguage, "client.help.server", nil))
+	serverHelp := i18n.T(helpLanguage, "client.help.server", nil)
+	if isValidServerURL(OfficialSite) {
+		serverHelp = i18n.T(helpLanguage, "client.help.server_default", map[string]any{"url": OfficialSite})
+	}
+	serverFlag := flags.String("server", "", serverHelp)
 	tokenFlag := flags.String("token", "", i18n.T(helpLanguage, "client.help.token", nil))
 	tokenFileFlag := flags.String("token-file", "", i18n.T(helpLanguage, "client.help.token_file", nil))
 	configFlag := flags.String("config", "", i18n.T(helpLanguage, "client.help.config", nil))
@@ -395,10 +401,10 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 	}
 	displayMode, err := selectClientDisplayMode(cfg.Display.Mode, environment, commandProvided, clientgui.IsGUIAvailable(), language)
 	if err != nil {
-		if !commandProvided && !environment.IsTerminal && !environment.HasDisplay {
-			return withCLIExitCode(2, errors.New(i18n.T(language, "client.messages.headless_setup_required", nil)))
+		configuredMode := strings.ToLower(strings.TrimSpace(cfg.Display.Mode))
+		if configuredMode != "" && configuredMode != "auto" {
+			return withCLIExitCode(2, err)
 		}
-		return withCLIExitCode(2, err)
 	}
 	if !cfg.TUI.Enabled && displayMode == display.DisplayModeTUI {
 		displayMode = display.DisplayModeHeadless
@@ -417,48 +423,52 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 	server := ""
 	setupToken := ""
 	serverFlagSelected := false
-	candidates := []struct {
-		value string
-		name  string
-		flag  bool
-	}{
-		{value: strings.TrimSpace(*serverFlag), name: "--server", flag: serverFlagProvided},
-		{value: strings.TrimSpace(os.Getenv("ZIPCODES_SERVER_PRIMARY")), name: "ZIPCODES_SERVER_PRIMARY"},
-		{value: strings.TrimSpace(cfg.Server.Primary), name: "cli.yml server.primary"},
-	}
-	for _, candidate := range candidates {
-		if candidate.value == "" {
-			continue
+	serverCandidates := []serverAddressCandidate{}
+	addCandidate := func(value, source string, explicit, persist bool) error {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return nil
 		}
-		if !isValidServerURL(candidate.value) {
-			if !cfg.Output.Quiet {
-				_, _ = fmt.Fprintln(stderr, i18n.T(language, "client.messages.invalid_server_source", map[string]any{"source": candidate.name}))
+		candidate := serverAddressCandidate{URL: value, Source: source, Explicit: explicit, Persist: persist}
+		if !isValidServerURL(value) {
+			if explicit {
+				return withCLIExitCode(2, errors.New(i18n.T(language, "client.messages.server_source_invalid", map[string]any{"source": source})))
 			}
-			continue
+			if !cfg.Output.Quiet {
+				_, _ = fmt.Fprintln(stderr, i18n.T(language, "client.messages.invalid_server_source", map[string]any{"source": source}))
+			}
+			return nil
 		}
-		server, serverFlagSelected = candidate.value, candidate.flag
-		break
+		serverCandidates = append(serverCandidates, candidate)
+		return nil
 	}
-	if server == "" && displayMode == display.DisplayModeTUI {
-		if terminal, ok := stdout.(*os.File); ok && terminal == os.Stdout && environment.IsTerminal && !environment.IsDumbTerminal() {
-			server, setupToken, err = runServerSetupWizardTUI(input, stdout, cfg, configPath, language)
-		} else {
-			server, err = runServerSetupWizard(input, stdout, cfg, configPath, language)
+	if serverFlagProvided {
+		if strings.TrimSpace(*serverFlag) == "" {
+			return withCLIExitCode(2, errors.New(i18n.T(language, "client.messages.server_source_invalid", map[string]any{"source": "--server"})))
 		}
-		if err != nil {
-			return localizeSetupError(err, language)
-		}
-	} else if server == "" && displayMode == display.DisplayModeGUI {
-		server, setupToken, err = runServerSetupWizardGUI(cfg, configPath, language)
-		if err != nil {
-			return localizeSetupError(err, language)
+		if err := addCandidate(*serverFlag, "--server", true, true); err != nil {
+			return err
 		}
 	}
-	if server == "" {
-		if !commandProvided && displayMode == display.DisplayModeHeadless {
-			return withCLIExitCode(2, errors.New(i18n.T(language, "client.messages.headless_setup_required", nil)))
+	if value := strings.TrimSpace(os.Getenv("ZIPCODES_SERVER_PRIMARY")); value != "" {
+		if err := addCandidate(value, "ZIPCODES_SERVER_PRIMARY", true, false); err != nil {
+			return err
 		}
-		return withCLIExitCode(2, errors.New(i18n.T(language, "client.messages.server_required", nil)))
+	}
+	if value := strings.TrimSpace(os.Getenv("DOMAIN")); value != "" {
+		domainURL, domainErr := domainServerURL(value, os.Getenv("PORT"))
+		if domainErr != nil {
+			return withCLIExitCode(2, errors.New(i18n.T(language, "client.messages.server_source_invalid", map[string]any{"source": "DOMAIN"})))
+		}
+		if err := addCandidate(domainURL, "DOMAIN", true, false); err != nil {
+			return err
+		}
+	}
+	if err := addCandidate(cfg.Server.Primary, "cli.yml server.primary", false, false); err != nil {
+		return err
+	}
+	if err := addCandidate(OfficialSite, "OfficialSite", false, false); err != nil {
+		return err
 	}
 	configuredTheme := strings.ToLower(strings.TrimSpace(cfg.Theme.Mode))
 	if configuredTheme != "" && configuredTheme != "dark" && configuredTheme != "light" && configuredTheme != "auto" {
@@ -482,15 +492,63 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 		}
 	}
 	configChanged := false
-	if serverFlagSelected && (strings.TrimSpace(cfg.Server.Primary) == "" || !isValidServerURL(strings.TrimSpace(cfg.Server.Primary))) {
-		cfg.Server.Primary = server
-		configChanged = true
-	}
 	if (configuredTheme == "" || configuredTheme != strings.ToLower(strings.TrimSpace(cfg.Theme.Mode))) && (themeFlagProvided && (flagTheme == "dark" || flagTheme == "light" || flagTheme == "auto")) {
 		cfg.Theme.Mode = flagTheme
 		configChanged = true
 	}
 	if configChanged {
+		if err := saveConfig(cfg, configPath); err != nil {
+			return withCLIExitCode(74, localizedClientFailure(language, "config_save_failed", err))
+		}
+	}
+	client, trace, err := newHTTPClient(cfg, language)
+	if err != nil {
+		return withCLIExitCode(78, localizedServerSettingsFailure(language, err))
+	}
+	if cfg.Output.Verbose && !cfg.Output.Quiet {
+		defer func() {
+			if detailErr := writeVerboseDetails(stderr, trace, language); detailErr != nil && runErr == nil {
+				runErr = detailErr
+			}
+		}()
+	}
+	var discovery discoveryResponse
+	selectedCandidate, discovery, triedURLs, resolveErr := resolveServerAddressCandidates(client, serverCandidates, language)
+	if resolveErr != nil {
+		return withCLIExitCode(69, resolveErr)
+	}
+	if selectedCandidate != nil {
+		server = selectedCandidate.URL
+		serverFlagSelected = selectedCandidate.Persist
+	}
+	if selectedCandidate == nil {
+		if displayMode == display.DisplayModeTUI {
+			if terminal, ok := stdout.(*os.File); ok && terminal == os.Stdout && environment.IsTerminal && !environment.IsDumbTerminal() {
+				server, setupToken, err = runServerSetupWizardTUI(input, stdout, cfg, configPath, language)
+			} else {
+				server, err = runServerSetupWizard(input, stdout, cfg, configPath, language)
+			}
+		} else if displayMode == display.DisplayModeGUI {
+			server, setupToken, err = runServerSetupWizardGUI(cfg, configPath, language)
+		} else if environment.IsTerminal && !environment.IsDumbTerminal() {
+			server, err = runServerSetupWizard(input, stdout, cfg, configPath, language)
+		} else if len(triedURLs) > 0 {
+			return withCLIExitCode(2, errors.New(i18n.T(language, "client.messages.server_candidates_failed", map[string]any{"urls": strings.Join(triedURLs, ", ")})))
+		} else if !commandProvided && displayMode == display.DisplayModeHeadless {
+			return withCLIExitCode(2, errors.New(i18n.T(language, "client.messages.headless_setup_required", nil)))
+		} else {
+			return withCLIExitCode(2, errors.New(i18n.T(language, "client.messages.server_required", nil)))
+		}
+		if err != nil {
+			return localizeSetupError(err, language)
+		}
+		discovery, err = discoverAPIVersion(client, server, language)
+		if err != nil || !discoveryMatchesProject(discovery) {
+			return withCLIExitCode(69, errors.New(i18n.T(language, "client.messages.setup_server_not_compatible", nil)))
+		}
+	}
+	if serverFlagSelected && (strings.TrimSpace(cfg.Server.Primary) == "" || !isValidServerURL(strings.TrimSpace(cfg.Server.Primary))) {
+		cfg.Server.Primary = server
 		if err := saveConfig(cfg, configPath); err != nil {
 			return withCLIExitCode(74, localizedClientFailure(language, "config_save_failed", err))
 		}
@@ -504,6 +562,9 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 		storedToken = fileToken
 	}
 	token := strings.TrimSpace(os.Getenv("ZIPCODES_TOKEN"))
+	if token == "" {
+		token = strings.TrimSpace(os.Getenv("TOKEN"))
+	}
 	if token == "" {
 		token = setupToken
 		if token == "" {
@@ -522,22 +583,6 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 			return withCLIExitCode(66, localizedClientFailure(language, "token_read_failed", readErr))
 		}
 		token = fileToken
-	}
-
-	client, trace, err := newHTTPClient(cfg, language)
-	if err != nil {
-		return withCLIExitCode(78, localizedServerSettingsFailure(language, err))
-	}
-	if cfg.Output.Verbose && !cfg.Output.Quiet {
-		defer func() {
-			if detailErr := writeVerboseDetails(stderr, trace, language); detailErr != nil && runErr == nil {
-				runErr = detailErr
-			}
-		}()
-	}
-	discovery, err := discoverAPIVersionWithToken(client, server, token, language)
-	if err != nil {
-		return withCLIExitCode(69, localizedClientFailure(language, "api_discover_failed", err))
 	}
 	if debugEnabled && !cfg.Output.Quiet {
 		serverURL, _ := url.Parse(server)
@@ -616,7 +661,27 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 		if err := runAPICommand(client, server, flags.Arg(1), flags.Arg(2), body, token, &output, language); err != nil {
 			return err
 		}
-		return writeCLIOutput(stdout, stderr, output.Bytes(), cfg.Output.Pager, language)
+		var saveErr error
+		issuedToken := ""
+		if token == "" && strings.TrimSpace(cfg.Auth.Token) == "" {
+			issuedToken = issuedOwnerToken(output.Bytes())
+		}
+		if issuedToken != "" {
+			cfg.Auth.Token = issuedToken
+			saveErr = saveConfig(cfg, configPath)
+		}
+		if err := writeCLIOutput(stdout, stderr, output.Bytes(), cfg.Output.Pager, language); err != nil {
+			return err
+		}
+		if saveErr != nil {
+			return withCLIExitCode(74, localizedClientFailure(language, "config_save_failed", saveErr))
+		}
+		if issuedToken != "" {
+			if _, err := fmt.Fprintln(stderr, i18n.T(language, "client.messages.owner_token_saved", map[string]any{"path": configPath})); err != nil {
+				return withCLIExitCode(74, localizedOutputFailure(language, err))
+			}
+		}
+		return nil
 	}
 	if projectCommand {
 		path, err := zipCommandPath(flags.Args(), discovery.Data.API.CurrentVersion, language)
@@ -984,6 +1049,102 @@ func isValidServerURL(value string) bool {
 	return err == nil && (parsed.Scheme == "https" || parsed.Scheme == "http") && parsed.Host != "" && parsed.User == nil
 }
 
+type serverAddressCandidate struct {
+	URL      string
+	Source   string
+	Explicit bool
+	Persist  bool
+}
+
+func domainServerURL(domain, port string) (string, error) {
+	domain = strings.TrimSpace(domain)
+	port = strings.TrimSpace(port)
+	if domain == "" {
+		return "", nil
+	}
+	if strings.Contains(domain, "://") {
+		if !isValidServerURL(domain) {
+			return "", errors.New("DOMAIN is not an absolute HTTP URL")
+		}
+		return domain, nil
+	}
+	if strings.ContainsAny(domain, "/?#@") {
+		return "", errors.New("DOMAIN must be a host or absolute URL")
+	}
+	if port != "" {
+		parsedPort, err := strconv.Atoi(port)
+		if err != nil || parsedPort < 1 || parsedPort > 65535 {
+			return "", errors.New("PORT is outside the valid range")
+		}
+	}
+	host := strings.Trim(domain, "[]")
+	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+		if port != "" && port != "80" {
+			host = net.JoinHostPort(ip.String(), port)
+		} else {
+			host = "[" + ip.String() + "]"
+		}
+	} else if port != "" && port != "80" {
+		host = net.JoinHostPort(host, port)
+	}
+	scheme := "https"
+	if port == "80" {
+		scheme = "http"
+	}
+	value := (&url.URL{Scheme: scheme, Host: host}).String()
+	if !isValidServerURL(value) {
+		return "", errors.New("DOMAIN did not produce a valid server URL")
+	}
+	return value, nil
+}
+
+func resolveServerAddressCandidates(client *http.Client, candidates []serverAddressCandidate, languages ...string) (*serverAddressCandidate, discoveryResponse, []string, error) {
+	language := "en"
+	if len(languages) > 0 {
+		language = languages[0]
+	}
+	tried := make([]string, 0, len(candidates))
+	for index := range candidates {
+		candidate := candidates[index]
+		discovery, err := discoverAPIVersion(client, candidate.URL, language)
+		if err == nil && discovery.Data.Name == projectName {
+			return &candidate, discovery, tried, nil
+		}
+		if candidate.Explicit {
+			return nil, discoveryResponse{}, tried, errors.New(i18n.T(language, "client.messages.server_source_failed", map[string]any{"source": candidate.Source}))
+		}
+		tried = append(tried, displayServerURL(candidate.URL))
+	}
+	return nil, discoveryResponse{}, tried, nil
+}
+
+func displayServerURL(value string) string {
+	parsed, err := url.Parse(value)
+	if err != nil {
+		return ""
+	}
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	return parsed.String()
+}
+
+func discoveryMatchesProject(discovery discoveryResponse) bool {
+	return discovery.OK && discovery.Data.Name == projectName
+}
+
+func issuedOwnerToken(response []byte) string {
+	var envelope struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			OwnerToken string `json:"owner_token"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(response, &envelope) != nil || !envelope.OK || !strings.HasPrefix(envelope.Data.OwnerToken, "own_") {
+		return ""
+	}
+	return envelope.Data.OwnerToken
+}
+
 func selectClientDisplayMode(configured string, environment display.DisplayEnv, commandProvided, guiAvailable bool, languages ...string) (display.DisplayMode, error) {
 	language := "en"
 	if len(languages) > 0 {
@@ -1051,6 +1212,9 @@ func runServerSetupWizard(input io.Reader, output io.Writer, cfg *cliConfig, con
 	discovery, err := discoverAPIVersion(client, server, language)
 	if err != nil {
 		return "", localizedClientFailure(language, "server_test_failed", err)
+	}
+	if !discoveryMatchesProject(discovery) {
+		return "", errors.New(i18n.T(language, "client.messages.setup_server_not_compatible", nil))
 	}
 	if _, err := fmt.Fprintf(output, "%s: ", i18n.T(language, "client.setup.token", nil)); err != nil {
 		return "", localizedOutputFailure(language, err)
@@ -1154,6 +1318,9 @@ func runServerSetupWizardTUI(input io.Reader, output io.Writer, cfg *cliConfig, 
 		if discoverErr != nil {
 			return localizedClientFailure(language, "server_test_failed", discoverErr)
 		}
+		if !discoveryMatchesProject(discovery) {
+			return errors.New(i18n.T(language, "client.messages.setup_server_not_compatible", nil))
+		}
 		if token != "" {
 			return localizeSetupCheckError(validateAPIToken(client, server, discovery.Data.API.CurrentVersion, token, language), language)
 		}
@@ -1210,6 +1377,9 @@ func runServerSetupWizardGUI(cfg *cliConfig, configPath, language string) (strin
 			discovery, err := discoverAPIVersion(client, server, language)
 			if err != nil {
 				return localizedClientFailure(language, "server_test_failed", err)
+			}
+			if !discoveryMatchesProject(discovery) {
+				return errors.New(i18n.T(language, "client.messages.setup_server_not_compatible", nil))
 			}
 			if strings.TrimSpace(token) != "" {
 				if err := validateAPIToken(client, server, discovery.Data.API.CurrentVersion, strings.TrimSpace(token), language); err != nil {

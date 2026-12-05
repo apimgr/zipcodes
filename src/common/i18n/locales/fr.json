@@ -105,7 +105,8 @@
       "command_stats": "Afficher les statistiques du jeu de données",
       "command_random": "Obtenir un code ZIP au hasard",
       "command_dataset": "Télécharger le jeu de données des codes ZIP",
-      "command_api": "Appeler directement un point de terminaison API"
+      "command_api": "Appeler directement un point de terminaison API",
+      "server_default": "URL de base du serveur (par défaut : {url} ; vérifiée avant utilisation)"
     },
     "messages": {
       "version_built": "Compilation",
@@ -174,8 +175,8 @@
       "pager_missing": "output.pager est sur always, mais ni less ni more n’est installé.",
       "invalid_server_settings": "Paramètres de requête du serveur non valides",
       "invalid_zip": "ZIPCODE doit être un code postal américain à cinq chiffres.",
-      "server_required": "Une URL de serveur est requise ; définissez --server ou ZIPCODES_SERVER_PRIMARY.",
-      "headless_setup_required": "Aucun serveur n’est configuré. Lancez le CLI dans un terminal interactif pour le configurer ou définissez server.primary dans cli.yml.",
+      "server_required": "Une URL de serveur est requise ; définissez --server, ZIPCODES_SERVER_PRIMARY, DOMAIN ou server.primary.",
+      "headless_setup_required": "Aucun serveur compatible n’est configuré. Lancez le CLI dans un terminal interactif ou définissez server.primary dans cli.yml.",
       "interactive_required": "Un terminal interactif est requis lorsqu’aucun ZIPCODE n’est fourni.",
       "run_help": "Exécutez '{binary} --help' pour afficher l’aide.",
       "zip_command_required": "Une commande ZIPCODE est requise.",
@@ -218,7 +219,12 @@
       "update_prompt": "La mise à jour CLI {version} est disponible. L’installer maintenant ? [y/N] ",
       "invalid_arguments": "Arguments de ligne de commande invalides.",
       "system_error": "une erreur système sous-jacente s’est produite",
-      "lookup_handler_unavailable": "Le gestionnaire de recherche des codes ZIP du client n’est pas disponible."
+      "lookup_handler_unavailable": "Le gestionnaire de recherche des codes ZIP du client n’est pas disponible.",
+      "server_source_invalid": "L’URL de {source} doit être une URL HTTP ou HTTPS absolue.",
+      "server_source_failed": "Le serveur indiqué par {source} ne s’est pas identifié comme ce projet.",
+      "server_candidates_failed": "Aucune de ces URL ne s’est identifiée comme ce projet : {urls}. Configurez --server, ZIPCODES_SERVER_PRIMARY, DOMAIN ou server.primary.",
+      "setup_server_not_compatible": "Le serveur sélectionné ne s’est pas identifié comme ce projet.",
+      "owner_token_saved": "Votre jeton propriétaire a été enregistré dans {path}."
     },
     "menu": {
       "choose": "Choisissez une opération",

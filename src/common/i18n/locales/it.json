@@ -105,7 +105,8 @@
       "command_stats": "Mostra le statistiche del dataset",
       "command_random": "Ottieni un codice ZIP casuale",
       "command_dataset": "Scarica il dataset dei codici ZIP",
-      "command_api": "Chiama direttamente un endpoint API"
+      "command_api": "Chiama direttamente un endpoint API",
+      "server_default": "URL base del server (predefinita: {url}; verificata prima dell’uso)"
     },
     "messages": {
       "version_built": "Compilato",
@@ -174,8 +175,8 @@
       "pager_missing": "output.pager è always, ma non è installato né less né more.",
       "invalid_server_settings": "Impostazioni della richiesta al server non valide",
       "invalid_zip": "ZIPCODE deve essere un codice postale statunitense di cinque cifre.",
-      "server_required": "È richiesto l'URL del server; imposta --server o ZIPCODES_SERVER_PRIMARY.",
-      "headless_setup_required": "Nessun server è configurato. Avvia il CLI in un terminale interattivo per configurarlo oppure imposta server.primary in cli.yml.",
+      "server_required": "È necessario un URL del server; configura --server, ZIPCODES_SERVER_PRIMARY, DOMAIN o server.primary.",
+      "headless_setup_required": "Non è configurato alcun server compatibile. Avvia il CLI in un terminale interattivo o imposta server.primary in cli.yml.",
       "interactive_required": "È richiesto un terminale interattivo quando non viene fornito ZIPCODE.",
       "run_help": "Esegui '{binary} --help' per visualizzare l’uso.",
       "zip_command_required": "È richiesto un comando ZIPCODE.",
@@ -218,7 +219,12 @@
       "update_prompt": "È disponibile l’aggiornamento CLI {version}. Installarlo ora? [y/N] ",
       "invalid_arguments": "Argomenti della riga di comando non validi.",
       "system_error": "si è verificato un errore di sistema sottostante",
-      "lookup_handler_unavailable": "Il gestore della ricerca dei CAP del client non è disponibile."
+      "lookup_handler_unavailable": "Il gestore della ricerca dei CAP del client non è disponibile.",
+      "server_source_invalid": "L’URL di {source} deve essere un URL HTTP o HTTPS assoluto.",
+      "server_source_failed": "Il server indicato da {source} non si è identificato come questo progetto.",
+      "server_candidates_failed": "Nessuno di questi URL si è identificato come questo progetto: {urls}. Configura --server, ZIPCODES_SERVER_PRIMARY, DOMAIN o server.primary.",
+      "setup_server_not_compatible": "Il server selezionato non si è identificato come questo progetto.",
+      "owner_token_saved": "Il tuo token proprietario è stato salvato in {path}."
     },
     "menu": {
       "choose": "Scegli un’operazione",

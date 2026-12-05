@@ -105,7 +105,8 @@
       "command_stats": "Show dataset statistics",
       "command_random": "Get a random ZIP code",
       "command_dataset": "Download the ZIP code dataset",
-      "command_api": "Call an API endpoint directly"
+      "command_api": "Call an API endpoint directly",
+      "server_default": "Server base URL (default: {url}; checked before use)"
     },
     "messages": {
       "version_built": "Built",
@@ -174,8 +175,8 @@
       "pager_missing": "output.pager is always, but neither less nor more is installed.",
       "invalid_server_settings": "Invalid server request settings",
       "invalid_zip": "ZIPCODE must be a five-digit US ZIP code.",
-      "server_required": "A server URL is required; set --server or ZIPCODES_SERVER_PRIMARY.",
-      "headless_setup_required": "No server is configured. Run the CLI in an interactive terminal to set one up, or configure server.primary in cli.yml.",
+      "server_required": "A server URL is required; set --server, ZIPCODES_SERVER_PRIMARY, DOMAIN, or server.primary.",
+      "headless_setup_required": "No compatible server is configured. Run the CLI in an interactive terminal to set one up, or configure server.primary in cli.yml.",
       "interactive_required": "An interactive terminal is required when no ZIPCODE is provided.",
       "run_help": "Run '{binary} --help' for usage.",
       "zip_command_required": "A ZIPCODE command is required.",
@@ -218,7 +219,12 @@
       "update_prompt": "CLI update {version} is available. Install now? [y/N] ",
       "invalid_arguments": "Invalid command-line arguments.",
       "system_error": "an underlying system error occurred",
-      "lookup_handler_unavailable": "The client ZIP lookup handler is unavailable."
+      "lookup_handler_unavailable": "The client ZIP lookup handler is unavailable.",
+      "server_source_invalid": "The URL from {source} must be an absolute HTTP or HTTPS URL.",
+      "server_source_failed": "The server from {source} did not identify itself as this project.",
+      "server_candidates_failed": "None of these URLs identified this project: {urls}. Configure --server, ZIPCODES_SERVER_PRIMARY, DOMAIN, or server.primary.",
+      "setup_server_not_compatible": "The selected server did not identify itself as this project.",
+      "owner_token_saved": "Saved your owner token to {path}."
     },
     "menu": {
       "choose": "Choose an operation",

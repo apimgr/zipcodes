@@ -28,6 +28,7 @@ import (
 	"github.com/apimgr/zipcodes/src/config"
 	"github.com/apimgr/zipcodes/src/database"
 	"github.com/apimgr/zipcodes/src/mode"
+	projectpaths "github.com/apimgr/zipcodes/src/paths"
 	projectsecurity "github.com/apimgr/zipcodes/src/security"
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/net/html"
@@ -3762,6 +3763,7 @@ func TestAutoDiscoverExposesOnlyOptedInOverlayAddresses(t *testing.T) {
 	server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
 		cfg.Server.Tor.Expose = true
 		cfg.Server.I2P.Expose = true
+		cfg.Server.Branding.Title = "Custom public title"
 	})
 	server.SetTorState(true, "healthy", strings.Repeat("a", 56)+".onion")
 	server.SetI2PState(true, "sam", "running", strings.Repeat("b", 52)+".b32.i2p")
@@ -3777,6 +3779,9 @@ func TestAutoDiscoverExposesOnlyOptedInOverlayAddresses(t *testing.T) {
 		return body.Data
 	}
 	data := request()
+	if data["name"] != projectpaths.ProjectName {
+		t.Fatalf("autodiscover project name = %#v, want %q independent of branding", data["name"], projectpaths.ProjectName)
+	}
 	if data["onion"] != strings.Repeat("a", 56)+".onion" || data["i2p"] != strings.Repeat("b", 52)+".b32.i2p" {
 		t.Fatalf("opted-in overlays missing from autodiscover: %#v", data)
 	}

@@ -1085,13 +1085,9 @@ func (s *Server) handleAutoDiscover(w http.ResponseWriter, r *http.Request) {
 	}
 	origin := publicURL.Scheme + "://" + publicURL.Host
 	cfg := s.configSnapshot()
-	name := cfg.Server.Branding.Title
-	if name == "" {
-		name = config.DefaultConfig().Server.Branding.Title
-	}
 	apiVersion := strings.TrimPrefix(s.apiBasePath(), "/api/")
 	data := map[string]any{
-		"name": name, "version": s.version,
+		"name": projectpaths.ProjectName, "version": s.version,
 		"api":  map[string]string{"current_version": apiVersion},
 		"urls": s.autodiscoverOrigins(origin), "cli_versions": s.cliVersions(cfg), "cli_min_version": cfg.Server.Update.CLIMinVersion,
 	}
