@@ -1,15 +1,15 @@
 # CLI reference
 
-`zipcodes-cli` performs ZIP lookups and can invoke any API route on the configured server. The server address is selected in this order: `--server`, `ZIPCODES_SERVER_PRIMARY`, then `server.primary` in `cli.yml`.
+`zipcodes-cli` performs ZIP lookups and can invoke any API route on the configured server. It checks candidates in this order: `--server`, `ZIPCODES_SERVER_PRIMARY`, `DOMAIN` (and `PORT`), `server.primary` in `cli.yml`, then the embedded `OfficialSite`. Every candidate must answer `GET {url}/api/autodiscover` with this project's identity (`data.name: zipcodes`). A failed explicit flag or environment source is an error; an incompatible configured/default candidate is skipped. If none matches, an interactive CLI opens setup and noninteractive use reports the URLs checked.
 
 ```sh
 zipcodes-cli --server https://YOUR_SERVER 90210
 zipcodes-cli --server https://YOUR_SERVER api GET /api/v2/zipcodes/90210
 ```
 
-Replace `https://YOUR_SERVER` with the URL of the server you operate; this project does not provide a hosted endpoint.
+Replace `https://YOUR_SERVER` with the URL of the server you operate. `DOMAIN` may be a host or full HTTP(S) URL; a host uses HTTPS unless `PORT=80`, and an optional `PORT` is ignored for full URLs. These environment values and the embedded public-site URL are never saved as the primary server.
 
-The client stores `cli.yml` under the operating system's per-user configuration directory in `apimgr/zipcodes/`. When `--server` is used and no primary server is already configured, that address is saved there. The URL must be absolute HTTP or HTTPS and must not contain credentials. This project does not define a hosted API endpoint.
+The client stores `cli.yml` under the operating system's per-user configuration directory in `apimgr/zipcodes/`. A validated `--server` address is saved only when the existing primary is empty or invalid. The URL must be absolute HTTP or HTTPS and must not contain credentials. A compiled `OfficialSite` is only a final candidate and is used only when it passes the same project-identity check.
 
 ## Client options
 
@@ -31,6 +31,8 @@ The client stores `cli.yml` under the operating system's per-user configuration 
 | `--shell init [SHELL]` | Print the shell initialization command; for `sh`, `dash`, and `ksh`, this prints a comment-only no-op |
 
 The CLI checks the server's discovered release for its OS and architecture. `--update check` reports availability without installing; `--update yes` installs immediately. When an update is available during ordinary use, interactive runs prompt and non-interactive runs install silently only when `update.auto: true`. Downloads use `/api/{api_version}/cli/binaries/{filename}` over HTTPS, are verified against the published SHA-256, and atomically replace the installed binary before restarting it with the original arguments. On Windows, a helper waits for the CLI to exit before replacing the locked executable and preserves its owner and read-only state. Temporary update files are kept in a private `${TMPDIR:-$HOME/.local/tmp}/apimgr/zipcodes/runs/{run-id}/` directory and removed after the update.
+
+When an unauthenticated API command creates an owner token, the CLI saves the issued token to `auth.token` in `cli.yml` with the file's private mode and prints a save notice to stderr. It never replaces a non-empty configured token. On later runs the saved token is sent as a Bearer token. Tokens supplied with `--token`, `--token-file`, or `ZIPCODES_TOKEN` are not saved by this automatic first-token flow.
 
 Display mode is detected automatically. With no command, a native GUI build opens its home screen on a supported local display; otherwise an interactive terminal opens the Bubble Tea menu. The menu and GUI expose the same ZIP command tree, in the same order as help: `lookup`, `search`, `nearby`, `city`, `state`, `autocomplete`, `stats`, `random`, and `dataset`, followed by the generic API request screen. The optional `display.mode` setting in `cli.yml` can be `auto`, `tui`, or `gui`. A GUI build is a separate optional artifact produced with `make build BUILD_GUI=1`; its filenames use `zipcodes-cli-gui-{os}-{arch}`. The default static client does not include GUI support; an explicit `display.mode: gui` reports `gui_unavailable` and never falls back to the TUI. Remote SSH/Mosh sessions use the TUI, and a command argument always selects CLI mode. `TERM=dumb` and headless runs do not start an interface.
 
