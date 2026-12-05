@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 )
 
 const visitorFlashCookie = "zipcodes_visitor_flash"
@@ -47,6 +49,21 @@ func (s *Server) setVisitorFlash(w http.ResponseWriter, r *http.Request, kind, k
 	})
 }
 
+func (s *Server) setVisitorFlashText(w http.ResponseWriter, r *http.Request, kind, text string) {
+	if !validVisitorFlashType(kind) || text == "" || len(text) > 512 || !utf8.ValidString(text) {
+		return
+	}
+	encoded := base64.RawURLEncoding.EncodeToString([]byte(text))
+	value := s.signTokenViewCookie("flash-text:" + kind + ":" + encoded)
+	if value == "" {
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: visitorFlashCookie, Value: value, Path: "/", MaxAge: 120,
+		Secure: requestIsSecureContext(r), HttpOnly: true, SameSite: http.SameSiteLaxMode,
+	})
+}
+
 func (s *Server) visitorFlashMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !visitorFlashNavigation(r) {
@@ -75,6 +92,17 @@ func (s *Server) visitorFlashMiddleware(next http.Handler) http.Handler {
 
 func (s *Server) parseVisitorFlash(value string) *visitorFlashMessage {
 	payload := s.verifyTokenViewCookie(value)
+	if strings.HasPrefix(payload, "flash-text:") {
+		parts := strings.SplitN(payload, ":", 3)
+		if len(parts) != 3 || !validVisitorFlashType(parts[1]) {
+			return nil
+		}
+		text, err := base64.RawURLEncoding.DecodeString(parts[2])
+		if err != nil || len(text) == 0 || len(text) > 512 || !utf8.Valid(text) {
+			return nil
+		}
+		return &visitorFlashMessage{Type: parts[1], Text: string(text)}
+	}
 	parts := strings.Split(payload, ":")
 	if len(parts) != 3 || parts[0] != "flash" || !validVisitorFlashType(parts[1]) {
 		return nil

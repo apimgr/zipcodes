@@ -549,6 +549,8 @@
     "restore_title": "Restore",
     "paste_primary": "Paste your primary token",
     "restore_identity": "Restore identity",
+    "merge_success": "This browser's previous token is now linked to this one; {count} items moved.",
+    "merge_limit": "This merge would create {count} active linked tokens, exceeding the limit of {limit}. Nothing was changed.",
     "active": "Active",
     "full_access_items": "Full access to your items. Keep it private.",
     "copy": "Copy",

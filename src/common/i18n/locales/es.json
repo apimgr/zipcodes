@@ -549,6 +549,8 @@
     "restore_title": "Restaurar",
     "paste_primary": "Pega tu token principal",
     "restore_identity": "Restaurar identidad",
+    "merge_success": "El token anterior de este navegador ahora está vinculado a este; se movieron {count} elementos.",
+    "merge_limit": "Esta combinación crearía {count} tokens vinculados activos, por encima del límite de {limit}. No se cambió nada.",
     "active": "Activo",
     "full_access_items": "Acceso completo a tus elementos. Mantenlo privado.",
     "copy": "Copiar",

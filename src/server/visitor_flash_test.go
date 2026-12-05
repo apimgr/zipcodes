@@ -89,6 +89,31 @@ func TestVisitorFlashTypeAndKeyAreAllowlisted(t *testing.T) {
 	}
 }
 
+func TestVisitorFlashTextIsSignedAndEscaped(t *testing.T) {
+	server, _ := newTestServer(t)
+	request := httptest.NewRequest(http.MethodPost, "/server/preferences/token/restore", nil)
+	recorder := httptest.NewRecorder()
+	server.setVisitorFlashText(recorder, request, "error", "Limit is <2>.")
+	cookie := recorder.Result().Cookies()[0]
+	message := server.parseVisitorFlash(cookie.Value)
+	if message == nil || message.Type != "error" || message.Text != "Limit is <2>." {
+		t.Fatalf("signed text flash = %#v", message)
+	}
+	redirect := httptest.NewRequest(http.MethodGet, "/server/about", nil)
+	redirect.Header.Set("Accept", "text/html")
+	redirect.AddCookie(cookie)
+	response := httptest.NewRecorder()
+	server.Router().ServeHTTP(response, redirect)
+	if !strings.Contains(response.Body.String(), "Limit is &lt;2&gt;.") {
+		t.Fatal("flash text was not HTML-escaped")
+	}
+	for _, invalid := range []string{"flash-text:unknown:VGVzdA", "flash-text:error:***"} {
+		if parsed := server.parseVisitorFlash(server.signTokenViewCookie(invalid)); parsed != nil {
+			t.Fatalf("invalid text flash parsed as %#v", parsed)
+		}
+	}
+}
+
 func TestPreferencesPostSetsOneUseFlashForRedirect(t *testing.T) {
 	server, _ := newTestServer(t)
 	csrf, csrfCookie := preferencesCSRFForTest(t, server)

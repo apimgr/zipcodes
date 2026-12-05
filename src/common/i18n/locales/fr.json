@@ -549,6 +549,8 @@
     "restore_title": "Restaurer",
     "paste_primary": "Collez votre jeton principal",
     "restore_identity": "Rétablir l’identité",
+    "merge_success": "L’ancien jeton de ce navigateur est maintenant lié à celui-ci ; {count} éléments ont été déplacés.",
+    "merge_limit": "Cette fusion créerait {count} jetons associés actifs, au-delà de la limite de {limit}. Aucun changement n’a été effectué.",
     "active": "Actif",
     "full_access_items": "Accès complet à vos éléments. Gardez ce jeton privé.",
     "copy": "Copier",

@@ -549,6 +549,8 @@
     "restore_title": "Wiederherstellen",
     "paste_primary": "Fügen Sie Ihr primäres Token ein",
     "restore_identity": "Identität wiederherstellen",
+    "merge_success": "Das bisherige Token dieses Browsers ist jetzt mit diesem Token verknüpft; {count} Elemente wurden übertragen.",
+    "merge_limit": "Diese Zusammenführung würde {count} aktive verknüpfte Token erzeugen und damit das Limit von {limit} überschreiten. Es wurde nichts geändert.",
     "active": "Aktiv",
     "full_access_items": "Vollzugriff auf Ihre Einträge. Bewahren Sie das Token vertraulich auf.",
     "copy": "Kopieren",

@@ -1378,6 +1378,46 @@ func (s *Server) handleRestorePrimaryTokenPage(w http.ResponseWriter, r *http.Re
 		http.Redirect(w, r, "/server/preferences/tokens", http.StatusSeeOther)
 		return
 	}
+	if savedCookie, cookieErr := r.Cookie(ownerTokenCookie); cookieErr == nil && strings.HasPrefix(savedCookie.Value, "own_") {
+		saved, lookupErr := s.lookupOwnerToken(r.Context(), tokenHash(savedCookie.Value))
+		switch {
+		case lookupErr == nil && saved.ActiveAt(time.Now()) && saved.Kind == "primary" && saved.OwnerID == token.OwnerID:
+			s.setOwnerCookie(w, r, raw)
+			http.Redirect(w, r, "/server/preferences/tokens", http.StatusSeeOther)
+			return
+		case lookupErr == nil && saved.ActiveAt(time.Now()) && saved.Kind == "primary":
+			cfg := s.configSnapshot()
+			merged, mergeErr := s.db.MergeOwnersWithAudit(r.Context(), saved.OwnerID, token.OwnerID, token.TokenHash, requestIP(r.RemoteAddr), r.UserAgent(), cfg.Server.Tokens.MaxLinked, time.Now().UTC())
+			if errors.Is(mergeErr, database.ErrOwnerMergeLinkedTokenLimit) {
+				message := i18n.T(i18n.FromContext(r.Context()), "tokens.merge_limit", map[string]any{
+					"count": merged.ActiveLinkedTokens, "limit": cfg.Server.Tokens.MaxLinked,
+				})
+				s.setVisitorFlashText(w, r, "error", message)
+				http.Redirect(w, r, "/server/preferences/tokens", http.StatusSeeOther)
+				return
+			}
+			if mergeErr != nil {
+				s.setVisitorFlashText(w, r, "error", i18n.T(i18n.FromContext(r.Context()), "errors.service_unavailable", nil))
+				http.Redirect(w, r, "/server/preferences/tokens", http.StatusSeeOther)
+				return
+			}
+			for _, hash := range merged.MovedTokenHashes {
+				s.invalidateOwnerTokenCache(r.Context(), hash)
+			}
+			if err := s.db.FlushAuditOutbox(r.Context()); err != nil {
+				log.Printf("token merge audit event remains pending")
+			}
+			s.setOwnerCookie(w, r, raw)
+			s.setVisitorFlashText(w, r, "success", i18n.T(i18n.FromContext(r.Context()), "tokens.merge_success", map[string]any{
+				"count": merged.ResourcesMoved,
+			}))
+			http.Redirect(w, r, "/server/preferences/tokens", http.StatusSeeOther)
+			return
+		case lookupErr != nil && !errors.Is(lookupErr, sql.ErrNoRows):
+			writeRequestLimitError(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "errors.service_unavailable")
+			return
+		}
+	}
 	s.setOwnerCookie(w, r, raw)
 	s.auditTokenEvent(r, "token.restored", token.OwnerID, token.TokenPrefix, "")
 	http.Redirect(w, r, "/server/preferences/tokens", http.StatusSeeOther)

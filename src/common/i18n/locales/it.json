@@ -549,6 +549,8 @@
     "restore_title": "Ripristina",
     "paste_primary": "Incolla il token primario",
     "restore_identity": "Ripristina identità",
+    "merge_success": "Il token precedente di questo browser è ora collegato a questo; sono stati spostati {count} elementi.",
+    "merge_limit": "Questa unione creerebbe {count} token collegati attivi, superando il limite di {limit}. Non è stata apportata alcuna modifica.",
     "active": "Attivo",
     "full_access_items": "Accesso completo ai tuoi elementi. Mantieni privato il token.",
     "copy": "Copia",

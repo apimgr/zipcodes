@@ -12,6 +12,7 @@ import (
 
 	"github.com/apimgr/zipcodes/src/common/i18n"
 	"github.com/apimgr/zipcodes/src/config"
+	"github.com/apimgr/zipcodes/src/database"
 )
 
 func TestParseTokenExpiryUsesUTCDateEndAndExactDurations(t *testing.T) {
@@ -195,6 +196,145 @@ func TestOwnerTokenRestoreLeavesTokenAndOwnerUsageUnchanged(t *testing.T) {
 	}
 	if beforeToken.LastUsedAt != nil || afterToken.LastUsedAt != nil {
 		t.Fatalf("restore changed token usage: before=%v after=%v", beforeToken.LastUsedAt, afterToken.LastUsedAt)
+	}
+}
+
+func TestOwnerTokenRestoreMergesSavedOwnerIntoRestoredOwner(t *testing.T) {
+	server, _ := newTestServer(t)
+	sourceOwnerID, sourceRaw, _, err := server.issueOwner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetOwnerID, targetRaw, targetToken, err := server.issueOwner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkedID, err := server.db.CreateLinkedToken(sourceOwnerID, database.APIToken{
+		Kind: "linked", Name: "automation", Scope: "read", TokenHash: "merge-source-linked-hash",
+		TokenPrefix: "own_merge-source", TokenLast4: "7654", TokenEnc: "encrypted-linked-token",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.lookupOwnerToken(context.Background(), tokenHash(sourceRaw)); err != nil {
+		t.Fatal(err)
+	}
+	csrf, csrfCookie := preferencesCSRFForTest(t, server)
+	form := url.Values{"csrf_token": {csrf}, "token": {targetRaw}}
+	request := httptest.NewRequest(http.MethodPost, "/server/preferences/token/restore", strings.NewReader(form.Encode()))
+	request.Header.Set("Accept", "text/html")
+	request.Header.Set("Accept-Language", "fr")
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.AddCookie(csrfCookie)
+	request.AddCookie(&http.Cookie{Name: ownerTokenCookie, Value: sourceRaw})
+	response := httptest.NewRecorder()
+	server.Router().ServeHTTP(response, request)
+	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/server/preferences/tokens" {
+		t.Fatalf("merge restore response = %d location=%q body=%q", response.Code, response.Header().Get("Location"), response.Body.String())
+	}
+	targetCookieSet, flashCookie := false, (*http.Cookie)(nil)
+	for _, cookie := range response.Result().Cookies() {
+		switch cookie.Name {
+		case ownerTokenCookie:
+			targetCookieSet = cookie.Value == targetRaw
+		case visitorFlashCookie:
+			flashCookie = cookie
+		}
+	}
+	if !targetCookieSet || flashCookie == nil {
+		t.Fatalf("merge restore cookies: target=%t flash=%#v", targetCookieSet, flashCookie)
+	}
+	sourcePrimary, err := server.db.APITokenByHash(tokenHash(sourceRaw))
+	if err != nil || sourcePrimary.OwnerID != targetOwnerID || sourcePrimary.Kind != "linked" || sourcePrimary.Scope != "read-write" || sourcePrimary.ExpiresAt != nil || !strings.HasPrefix(sourcePrimary.Name, "Linked from this browser (") {
+		t.Fatalf("merged source primary = %+v, err=%v", sourcePrimary, err)
+	}
+	sourceLinked, err := server.db.APITokenByID(sourceOwnerID, linkedID)
+	if err == nil || sourceLinked != nil {
+		t.Fatalf("source linked token still belongs to old owner: %+v err=%v", sourceLinked, err)
+	}
+	movedLinked, err := server.db.APITokenByID(targetOwnerID, linkedID)
+	if err != nil || movedLinked.Name != "automation" || movedLinked.Scope != "read" {
+		t.Fatalf("moved linked token = %+v, err=%v", movedLinked, err)
+	}
+	owners, _, _, _, err := server.db.ComplianceCounts(context.Background(), time.Now())
+	if err != nil || owners != 1 {
+		t.Fatalf("owner count after merge = %d, %v", owners, err)
+	}
+	movedCredential, err := server.lookupOwnerToken(context.Background(), tokenHash(sourceRaw))
+	if err != nil || movedCredential.OwnerID != targetOwnerID {
+		t.Fatalf("moved token cache lookup = %+v, err=%v", movedCredential, err)
+	}
+	redirect := httptest.NewRequest(http.MethodGet, "/server/preferences/tokens", nil)
+	redirect.Header.Set("Accept", "text/html")
+	redirect.Header.Set("Accept-Language", "fr")
+	redirect.AddCookie(&http.Cookie{Name: ownerTokenCookie, Value: targetRaw})
+	redirect.AddCookie(flashCookie)
+	page := httptest.NewRecorder()
+	server.Router().ServeHTTP(page, redirect)
+	want := i18n.T("fr", "tokens.merge_success", map[string]any{"count": 0})
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), want) {
+		t.Fatalf("merge success notice = %d, want %q", page.Code, want)
+	}
+	if targetToken.OwnerID != targetOwnerID {
+		t.Fatalf("target token owner changed: %+v", targetToken)
+	}
+}
+
+func TestOwnerTokenRestoreMergeLimitKeepsBothOwners(t *testing.T) {
+	server, _ := newTestServer(t)
+	server.config.Server.Tokens.MaxLinked = 1
+	_, sourceRaw, _, err := server.issueOwner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetOwnerID, targetRaw, _, err := server.issueOwner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.db.CreateLinkedToken(targetOwnerID, database.APIToken{
+		Kind: "linked", Name: "existing", Scope: "read-write", TokenHash: "merge-target-linked-hash",
+		TokenPrefix: "own_merge-target", TokenLast4: "8765", TokenEnc: "encrypted-target-token",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	csrf, csrfCookie := preferencesCSRFForTest(t, server)
+	form := url.Values{"csrf_token": {csrf}, "token": {targetRaw}}
+	request := httptest.NewRequest(http.MethodPost, "/server/preferences/token/restore", strings.NewReader(form.Encode()))
+	request.Header.Set("Accept", "text/html")
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.AddCookie(csrfCookie)
+	request.AddCookie(&http.Cookie{Name: ownerTokenCookie, Value: sourceRaw})
+	response := httptest.NewRecorder()
+	server.Router().ServeHTTP(response, request)
+	if response.Code != http.StatusSeeOther {
+		t.Fatalf("over-limit restore response = %d: %s", response.Code, response.Body.String())
+	}
+	limitFlashSeen := false
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.Name == ownerTokenCookie {
+			t.Fatal("over-limit restore replaced the current owner cookie")
+		}
+		if cookie.Name == visitorFlashCookie {
+			limitFlashSeen = true
+			flash := server.parseVisitorFlash(cookie.Value)
+			want := i18n.T("en", "tokens.merge_limit", map[string]any{"count": 2, "limit": 1})
+			if flash == nil || flash.Text != want {
+				t.Fatalf("over-limit flash = %#v, want %q", flash, want)
+			}
+		}
+	}
+	if !limitFlashSeen {
+		t.Fatal("over-limit restore did not set a limit notice")
+	}
+	if _, err := server.db.APITokenByHash(tokenHash(sourceRaw)); err != nil {
+		t.Fatalf("source token was changed after limit refusal: %v", err)
+	}
+	if _, err := server.db.APITokenByHash(tokenHash(targetRaw)); err != nil {
+		t.Fatalf("target token was changed after limit refusal: %v", err)
+	}
+	owners, _, _, _, err := server.db.ComplianceCounts(context.Background(), time.Now())
+	if err != nil || owners != 2 {
+		t.Fatalf("over-limit merge owner count = %d, %v", owners, err)
 	}
 }
 
