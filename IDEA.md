@@ -75,7 +75,7 @@ There are no end-user accounts or human roles in the product. Anonymous visitors
 - Keep public discovery and documentation free of private configuration and credentials.
 - Do not imply that an instance provides a transport, contact channel, or public overlay address unless that capability is configured and available.
 
-ZIP records contain no personal information. The product may process a request's network address for service operation, abuse prevention, and approximate GeoIP lookup. When automatic blocking is enabled, the address of a detected abusive client is stored in the server database until its temporary block expires; allowlisted addresses are excluded. Security reporting may contain sensitive researcher contact details and vulnerability information; those reports must remain confidential to maintainers.
+ZIP records contain no personal information. The product may process a request's network address for service operation, abuse prevention, and approximate GeoIP lookup. Exact client IP addresses are retained in rate-limit state for up to 48 hours and in automatic-block records until the temporary block expires; allowlisted addresses are excluded from those controls. Tor requests use the exported circuit ID or the `tor` sentinel instead of the local daemon address. Security reporting may contain sensitive researcher contact details and vulnerability information; those reports must remain confidential to maintainers.
 
 ### Trust boundaries & external services
 

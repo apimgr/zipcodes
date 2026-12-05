@@ -11,23 +11,56 @@ import (
 	"time"
 )
 
-func TestRateLimitIdentityKeyIsDomainSeparatedAndPrivate(t *testing.T) {
+func TestRateLimitStorageRetainsNetworkIdentityAndHashesTokenIdentity(t *testing.T) {
 	db, err := Initialize(":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	identity := "ip:203.0.113.71"
-	group, err := db.RateLimitIdentityKey(identity)
+	ipIdentity := "ip:203.0.113.71"
+	group, err := db.RateLimitIdentityKey(ipIdentity)
 	if err != nil {
 		t.Fatal(err)
 	}
-	counter, err := db.RateLimitKey(identity, "read")
+	counter, err := db.RateLimitKey(ipIdentity, "read")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if group == counter || len(group) != 64 || strings.Contains(group, identity) {
-		t.Fatalf("identity group key is not a private, domain-separated digest: %q", group)
+	if group != ipIdentity || counter != ipIdentity+"|read" {
+		t.Fatalf("IP group/counter keys = %q / %q, want exact IP identity", group, counter)
+	}
+	if _, err := db.ConsumeRateLimitTokenBucket(ipIdentity, "read", 100, 60, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	var storedKey, storedIdentity string
+	query := fmt.Sprintf(`SELECT key, identity_key FROM %s WHERE key=?`, db.rateLimitTable())
+	if err := db.conn.QueryRow(query, counter).Scan(&storedKey, &storedIdentity); err != nil {
+		t.Fatal(err)
+	}
+	if storedKey != counter || storedIdentity != ipIdentity {
+		t.Fatalf("stored rate-limit identity = %q / %q, want exact IP address", storedKey, storedIdentity)
+	}
+
+	torIdentity := "tor:12345678abcdef01"
+	torGroup, err := db.RateLimitIdentityKey(torIdentity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if torGroup != torIdentity {
+		t.Fatalf("Tor identity group key = %q, want %q", torGroup, torIdentity)
+	}
+
+	tokenIdentity := "token:owner-id"
+	tokenGroup, err := db.RateLimitIdentityKey(tokenIdentity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenCounter, err := db.RateLimitKey(tokenIdentity, "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tokenGroup) != 64 || len(tokenCounter) != 64 || strings.Contains(tokenGroup, tokenIdentity) || strings.Contains(tokenCounter, tokenIdentity) {
+		t.Fatalf("token identity leaked into storage keys: group=%q counter=%q", tokenGroup, tokenCounter)
 	}
 }
 
@@ -110,9 +143,9 @@ func TestRateLimitDatabaseIdentityLRUEvictsAllClassRowsAndRejectsStaleSnapshot(t
 	if _, found, err := db.GetRateLimitSnapshot(staleKey); err != nil || found {
 		t.Fatalf("evicted identity snapshot was restored: found=%t err=%v", found, err)
 	}
-	var rawRows int
-	if err := db.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+db.rateLimitTable()+` WHERE key LIKE ? OR identity_key LIKE ?`, "%203.0.113.%", "%203.0.113.%").Scan(&rawRows); err != nil || rawRows != 0 {
-		t.Fatalf("raw identity material persisted: rows=%d err=%v", rawRows, err)
+	var networkRows int
+	if err := db.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+db.rateLimitTable()+` WHERE key LIKE ? OR identity_key LIKE ?`, "%203.0.113.%", "%203.0.113.%").Scan(&networkRows); err != nil || networkRows == 0 {
+		t.Fatalf("exact network identities were not retained: rows=%d err=%v", networkRows, err)
 	}
 }
 
@@ -148,8 +181,8 @@ func TestRateLimitSnapshotFlushAndReopenPreservesIdentityGroup(t *testing.T) {
 	if err != nil || !found || got.IdentityKey != group || got.IdentityUpdatedAt != now.UnixMilli() || got.Count != 7 || got.Previous != 2 {
 		t.Fatalf("reopened snapshot = %+v found=%t err=%v", got, found, err)
 	}
-	if strings.Contains(got.IdentityKey, identity) || strings.Contains(key, identity) {
-		t.Fatal("persisted snapshot exposes the raw identity")
+	if got.IdentityKey != identity || key != identity+"|read" {
+		t.Fatalf("persisted snapshot identity = %q, key = %q; want exact address", got.IdentityKey, key)
 	}
 }
 

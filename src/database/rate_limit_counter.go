@@ -16,7 +16,7 @@ const (
 	legacyRateLimitRowsCap = 100_000
 )
 
-// RateLimitCounter is the durable weighted-window state for one HMAC identity/class key.
+// RateLimitCounter is the durable weighted-window state for one identity/class key.
 type RateLimitCounter struct {
 	IdentityKey       string
 	IdentityUpdatedAt int64
@@ -28,7 +28,7 @@ type RateLimitCounter struct {
 	BucketUpdatedAt   int64
 }
 
-// GetRateLimitSnapshot returns the latest durable state for an HMAC counter key.
+// GetRateLimitSnapshot returns the latest durable state for a counter key.
 func (db *DB) GetRateLimitSnapshot(key string) (RateLimitCounter, bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
