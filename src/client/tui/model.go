@@ -36,32 +36,37 @@ const (
 )
 
 type Model struct {
-	lookup         LookupFunc
-	apiRequest     APIRequestFunc
-	commandRequest CommandRequestFunc
-	screen         screen
-	menuIndex      int
-	commandIndex   int
-	searchQuery    string
-	searchActive   bool
-	commandInput   string
-	input          string
-	result         string
-	message        string
-	width          int
-	height         int
-	sizeMode       terminal.SizeMode
-	layout         LayoutConfig
-	language       string
-	apiMethod      string
-	apiPath        string
-	apiBody        string
-	apiFocus       int
-	apiResponse    string
-	apiError       string
-	apiLoading     bool
-	asciiOnly      bool
-	styles         TUIStyles
+	lookup            LookupFunc
+	apiRequest        APIRequestFunc
+	commandRequest    CommandRequestFunc
+	screen            screen
+	menuIndex         int
+	commandIndex      int
+	searchQuery       string
+	searchActive      bool
+	commandInput      string
+	input             string
+	result            string
+	message           string
+	width             int
+	height            int
+	sizeMode          terminal.SizeMode
+	layout            LayoutConfig
+	language          string
+	apiMethod         string
+	apiPath           string
+	apiBody           string
+	apiFocus          int
+	apiResponse       string
+	apiError          string
+	apiLoading        bool
+	asciiOnly         bool
+	bannerTitle       string
+	bannerFancyTitle  string
+	bannerServer      string
+	bannerFancyServer string
+	bannerEmojis      bool
+	styles            TUIStyles
 }
 
 type lookupFinishedMsg struct {
@@ -120,12 +125,17 @@ func NewModel(themeMode string, lookup LookupFunc, language ...string) Model {
 }
 
 type Options struct {
-	Language       string
-	ColorMode      string
-	Mouse          bool
-	Unicode        bool
-	APIRequest     APIRequestFunc
-	CommandRequest CommandRequestFunc
+	Language          string
+	ColorMode         string
+	BannerTitle       string
+	BannerFancyTitle  string
+	BannerServer      string
+	BannerFancyServer string
+	BannerEmojis      bool
+	Mouse             bool
+	Unicode           bool
+	APIRequest        APIRequestFunc
+	CommandRequest    CommandRequestFunc
 }
 
 func Run(input io.Reader, output io.Writer, themeMode string, lookup LookupFunc, options ...Options) error {
@@ -140,6 +150,11 @@ func Run(input io.Reader, output io.Writer, themeMode string, lookup LookupFunc,
 	model := NewModel(themeMode, lookup, option.Language)
 	model.apiRequest = option.APIRequest
 	model.commandRequest = option.CommandRequest
+	model.bannerTitle = option.BannerTitle
+	model.bannerFancyTitle = option.BannerFancyTitle
+	model.bannerServer = option.BannerServer
+	model.bannerFancyServer = option.BannerFancyServer
+	model.bannerEmojis = option.BannerEmojis
 	model.asciiOnly = !option.Unicode
 	model.styles = StylesFromTerminalPalette(theme.GetTerminalPalette(themeMode), colorEnabled)
 	programOutput := &cursorStyleWriter{output: output}
@@ -586,7 +601,7 @@ func (model Model) viewMenu(width int) string {
 	items := model.visibleMenuItems()
 	content := ""
 	if model.layout.ShowHeader {
-		content = model.styles.Title.Render(i18n.T(model.language, "client.menu.title", nil)) + "\n" + model.styles.Muted.Render(i18n.T(model.language, "client.menu.choose", nil)) + "\n"
+		content += model.styles.Title.Render(i18n.T(model.language, "client.menu.title", nil)) + "\n" + model.styles.Muted.Render(i18n.T(model.language, "client.menu.choose", nil)) + "\n"
 	}
 	if model.searchActive {
 		content += model.styles.Selected.Render(i18n.T(model.language, "client.menu.search_prompt", nil)+": "+model.searchQuery) + "\n"
@@ -642,7 +657,7 @@ func (model Model) viewMenu(width int) string {
 	if hintKey != "" {
 		content += model.styles.Muted.Render(i18n.T(model.language, hintKey, nil))
 	}
-	return model.wrapView(content, width)
+	return model.wrapView(model.withBannerHeader(content), width)
 }
 
 func (model Model) viewCommand(width int) string {
@@ -667,7 +682,7 @@ func (model Model) viewCommand(width int) string {
 		content += "\n" + renderConsoleResponse(model.apiResponse, width-10, model.responseLineLimit(), model.language) + "\n"
 	}
 	content += "\n" + model.styles.Muted.Render(i18n.T(model.language, "client.command.hint", nil))
-	return model.wrapView(content, width)
+	return model.wrapView(model.withBannerHeader(content), width)
 }
 
 func (model Model) viewLookup(width int) string {
@@ -682,7 +697,7 @@ func (model Model) viewLookup(width int) string {
 		content += "\n" + model.result + "\n"
 	}
 	content += "\n" + model.styles.Muted.Render(i18n.T(model.language, "client.lookup.hint", nil))
-	return model.wrapView(content, width)
+	return model.wrapView(model.withBannerHeader(content), width)
 }
 
 func (model Model) viewAPI(width int) string {
@@ -711,7 +726,7 @@ func (model Model) viewAPI(width int) string {
 		content += "\n" + model.styles.Success.Render(i18n.T(model.language, "client.api.response", nil)) + "\n" + renderConsoleResponse(model.apiResponse, width-10, model.responseLineLimit(), model.language) + "\n"
 	}
 	content += "\n" + model.styles.Muted.Render(i18n.T(model.language, "client.api.hint", nil))
-	return model.wrapView(content, width)
+	return model.wrapView(model.withBannerHeader(content), width)
 }
 
 func (model Model) viewHelp(width int) string {
@@ -724,7 +739,18 @@ func (model Model) viewHelp(width int) string {
 	content += i18n.T(model.language, "client.menu.help_search", nil) + "\n"
 	content += i18n.T(model.language, "client.menu.help_exit", nil) + "\n"
 	content += "\n" + model.styles.Muted.Render(i18n.T(model.language, "client.menu.help_hint", nil))
-	return model.wrapView(content, width)
+	return model.wrapView(model.withBannerHeader(content), width)
+}
+
+func (model Model) withBannerHeader(content string) string {
+	if !model.layout.ShowHeader || model.bannerTitle == "" {
+		return content
+	}
+	title, server := model.bannerTitle, model.bannerServer
+	if model.bannerEmojis && model.width >= 60 {
+		title, server = model.bannerFancyTitle, model.bannerFancyServer
+	}
+	return model.styles.Title.Render(title) + "\n" + model.styles.Muted.Render(server) + "\n\n" + content
 }
 
 func (model Model) wrapView(content string, width int) string {

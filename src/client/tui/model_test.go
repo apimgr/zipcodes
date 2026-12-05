@@ -44,6 +44,39 @@ func TestRunMissingLookupUsesSelectedLanguage(t *testing.T) {
 	}
 }
 
+func TestMenuHeaderShowsClientBannerLinesWithoutASCIIArt(t *testing.T) {
+	model := NewModel("dark", func(string) (string, error) { return "", nil }, "en")
+	model.width = 70
+	model.height = 24
+	model.sizeMode = terminal.SizeModeCompact
+	model.layout = GetLayoutConfig(model.sizeMode)
+	model.bannerTitle = "zipcodes-cli · 1.2.3"
+	model.bannerFancyTitle = "🚀 zipcodes-cli · 📦 1.2.3"
+	model.bannerServer = "Server: https://api.example.test"
+	model.bannerFancyServer = "📡 Server: https://api.example.test"
+	model.bannerEmojis = true
+	view := model.View()
+	for _, expected := range []string{model.bannerFancyTitle, model.bannerFancyServer} {
+		if !strings.Contains(view, expected) {
+			t.Errorf("TUI header missing %q: %s", expected, view)
+		}
+	}
+	if strings.Contains(view, "_____") {
+		t.Fatalf("TUI header contains ASCII art: %s", view)
+	}
+	model.width = 59
+	model.sizeMode = terminal.SizeModeMinimal
+	model.layout = GetLayoutConfig(model.sizeMode)
+	mediumView := model.View()
+	if !strings.Contains(mediumView, model.bannerTitle) || strings.Contains(mediumView, "🚀") {
+		t.Fatalf("medium TUI header does not use the no-icon layout: %s", mediumView)
+	}
+	apiView := model.viewAPI(70)
+	if !strings.Contains(apiView, model.bannerTitle) || !strings.Contains(apiView, model.bannerServer) {
+		t.Fatalf("TUI API screen omits shared banner header: %s", apiView)
+	}
+}
+
 func TestSetupMissingCheckUsesSelectedLanguage(t *testing.T) {
 	_, err := RunSetupWithOptions(strings.NewReader(""), io.Discard, "dark", nil, "es")
 	if err == nil || err.Error() != i18n.T("es", "client.messages.system_error", nil) {

@@ -694,9 +694,18 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 		}
 		return writeCLIOutput(stdout, stderr, output.Bytes(), cfg.Output.Pager, language)
 	}
+	if displayMode == display.DisplayModeTUI || displayMode == display.DisplayModeGUI {
+		if err := printClientStartupBanner(name, Version, server, language, stdout, colorEnabled, cfg.Output.Emoji); err != nil {
+			return withCLIExitCode(74, localizedOutputFailure(language, err))
+		}
+	}
 	if displayMode == display.DisplayModeTUI {
+		bannerTitle, bannerFancyTitle, bannerServer, bannerFancyServer := clientBannerHeaders(name, Version, server, language)
 		return runTUIWithToken(client, server, discovery.Data.API.CurrentVersion, input, stdout, theme, token, clientPreferences{
 			language: language, colorMode: colorMode, mouse: cfg.TUI.Mouse, unicode: cfg.TUI.Unicode,
+			bannerTitle: bannerTitle, bannerFancyTitle: bannerFancyTitle,
+			bannerServer: bannerServer, bannerFancyServer: bannerFancyServer,
+			bannerEmojis: outpututil.EmojiEnabledWithSetting(cfg.Output.Emoji),
 		})
 	}
 	if displayMode == display.DisplayModeGUI {
@@ -1649,10 +1658,15 @@ func runTUIWithToken(client *http.Client, server, apiVersion string, input io.Re
 			}
 			return formatted.String(), nil
 		}, clienttui.Options{
-			Language:  preference.language,
-			ColorMode: preference.colorMode,
-			Mouse:     preference.mouse,
-			Unicode:   preference.unicode,
+			Language:          preference.language,
+			ColorMode:         preference.colorMode,
+			BannerTitle:       preference.bannerTitle,
+			BannerFancyTitle:  preference.bannerFancyTitle,
+			BannerServer:      preference.bannerServer,
+			BannerFancyServer: preference.bannerFancyServer,
+			BannerEmojis:      preference.bannerEmojis,
+			Mouse:             preference.mouse,
+			Unicode:           preference.unicode,
 			APIRequest: func(method, path, body string) (string, error) {
 				return runAPIUIRequest(client, server, method, path, body, token, preference.language)
 			},
@@ -1685,10 +1699,15 @@ func runAPIUIRequest(client *http.Client, server, method, endpointPath, body, to
 }
 
 type clientPreferences struct {
-	language  string
-	colorMode string
-	mouse     bool
-	unicode   bool
+	language          string
+	colorMode         string
+	mouse             bool
+	unicode           bool
+	bannerTitle       string
+	bannerFancyTitle  string
+	bannerServer      string
+	bannerFancyServer string
+	bannerEmojis      bool
 }
 
 func runLineTUIWithToken(client *http.Client, server, apiVersion string, input io.Reader, output io.Writer, theme, token string, preferences ...clientPreferences) error {
