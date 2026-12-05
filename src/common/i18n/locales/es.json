@@ -1364,6 +1364,7 @@
     },
     "health": {
       "service_status": "Estado del servicio",
+      "degraded_reasons": "Motivos de degradación",
       "guidance": "Orientación del servicio",
       "maintenance": "Detalles del mantenimiento",
       "maintenance_status": "Mantenimiento",
@@ -1418,6 +1419,8 @@
       "check_label": "{group}: {name}",
       "check": {
         "unknown": "Comprobación: {key}",
+        "server_token_invalid": "Token de operador no válido",
+        "secrets_unreadable": "No se pudo leer el archivo de secretos",
         "geoip_city_ipv4": "Ciudad GeoIP (IPv4)",
         "geoip_city_ipv6": "Ciudad GeoIP (IPv6)",
         "geoip_country": "País GeoIP",

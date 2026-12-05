@@ -118,7 +118,7 @@ No product-specific exception to AI.md. Public ZIP and GeoIP lookups are read-on
 
 | Component | Block and elements | Variants | States |
 |-----------|-------------------|----------|--------|
-| ZIP service status | `.status-banner`, `.status-icon`, `.status-text` | `.status-ok`, `.status-warning`, `.status-error`, `.status-info`, `.status-neutral` | Healthy, degraded, restart-required, or unavailable; announced with `role="status"`. |
+| ZIP service status | `.status-banner`, `.status-icon`, `.status-text` | `.status-ok`, `.status-warning`, `.status-error`, `.status-info`, `.status-neutral` | Healthy, degraded, restart-required, or unavailable; announced with `role="status"`. Degraded credential states list their human-readable reason beneath the status. |
 | Owner token management | `.token-management-layout`, `.token-list`, `.token-actions`, `.token-primary`, `.token-browser`, `.token-linked`, `.token-create`, `.token-revoke` | Primary, browser, and linked token sections | Raw token is shown only after creation, reveal, or rotation; destructive actions require confirmation. |
 | Preferences actions | `.preferences-actions`, `.preferences-reset` | Destructive reset action | Reset confirmation uses the native popover open state and submits only its Erase action. |
 | Contact honeypot | `.honeypot`, `.honeypot-field` | None | Visually off-screen, `aria-hidden`, `tabindex="-1"`, enabled for form submission, and excluded from keyboard navigation. |

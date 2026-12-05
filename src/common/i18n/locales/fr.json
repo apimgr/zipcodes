@@ -1364,6 +1364,7 @@
     },
     "health": {
       "service_status": "État du service",
+      "degraded_reasons": "Motifs de dégradation",
       "guidance": "Consignes de service",
       "maintenance": "Détails de maintenance",
       "maintenance_status": "Maintenance",
@@ -1418,6 +1419,8 @@
       "check_label": "{group} : {name}",
       "check": {
         "unknown": "Vérification : {key}",
+        "server_token_invalid": "Jeton opérateur invalide",
+        "secrets_unreadable": "Impossible de lire le fichier des secrets",
         "geoip_city_ipv4": "Ville GeoIP (IPv4)",
         "geoip_city_ipv6": "Ville GeoIP (IPv6)",
         "geoip_country": "Pays GeoIP",

@@ -1,4 +1,4 @@
-name: zipcodes
+name: ${TEST_RUN_NAME:?set by test script}
 
 x-logging: &default-logging
   options:
@@ -9,7 +9,7 @@ x-logging: &default-logging
 services:
   zipcodes:
     image: ghcr.io/apimgr/zipcodes:devel
-    container_name: zipcodes-app
+    container_name: ${TEST_RUN_NAME:?}-app
     hostname: zipcodes
     restart: "no"
     pull_policy: always
@@ -41,7 +41,7 @@ services:
   zipcodes-cache:
     image: valkey/valkey:alpine
     pull_policy: always
-    container_name: zipcodes-cache
+    container_name: ${TEST_RUN_NAME:?}-cache
     restart: "no"
     logging: *default-logging
     tmpfs:
@@ -57,5 +57,5 @@ services:
 
 networks:
   zipcodes:
-    name: zipcodes
+    name: ${TEST_RUN_NAME:?}
     external: false

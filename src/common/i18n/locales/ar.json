@@ -1380,6 +1380,7 @@
     },
     "health": {
       "service_status": "حالة الخدمة",
+      "degraded_reasons": "أسباب تدهور الحالة",
       "guidance": "إرشادات الخدمة",
       "maintenance": "تفاصيل الصيانة",
       "maintenance_status": "صيانة",
@@ -1434,6 +1435,8 @@
       "check_label": "{group}: {name}",
       "check": {
         "unknown": "فحص: {key}",
+        "server_token_invalid": "رمز المشغّل غير صالح",
+        "secrets_unreadable": "تعذرت قراءة ملف الأسرار",
         "geoip_city_ipv4": "مدينة GeoIP (IPv4)",
         "geoip_city_ipv6": "مدينة GeoIP (IPv6)",
         "geoip_country": "بلد GeoIP",

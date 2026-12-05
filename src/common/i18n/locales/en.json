@@ -1364,6 +1364,7 @@
     },
     "health": {
       "service_status": "Service status",
+      "degraded_reasons": "Degraded reasons",
       "guidance": "Service guidance",
       "maintenance": "Maintenance details",
       "maintenance_status": "Maintenance",
@@ -1418,6 +1419,8 @@
       "check_label": "{group}: {name}",
       "check": {
         "unknown": "Check: {key}",
+        "server_token_invalid": "Invalid operator token",
+        "secrets_unreadable": "Secrets file could not be read",
         "geoip_city_ipv4": "GeoIP city (IPv4)",
         "geoip_city_ipv6": "GeoIP city (IPv6)",
         "geoip_country": "GeoIP country",

@@ -71,7 +71,7 @@ var serverPageRouteRegistry = []string{
 	"/feed.xml",
 	"/rss.xml",
 	"/sw.js",
-	"/locales/*",
+	"/locales/{lang}.json",
 	"/static/*",
 	"/cli/binaries/{binary}",
 }

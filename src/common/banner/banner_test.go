@@ -45,6 +45,22 @@ func TestRenderUsesResponsiveLayoutsAndSharedGroupBoundaries(t *testing.T) {
 	}
 }
 
+func TestSmallLayoutPreservesAndWrapsTheFirstURL(t *testing.T) {
+	banner := Banner{Micro: "ZIPCODES API", MicroURL: "https://api.example.test/a-very-long-path"}
+	got := Render(banner, Settings{Width: 18, Emojis: true})
+	if !strings.HasPrefix(got, "ZIPCODES API\n") {
+		t.Fatalf("small layout must keep the full app name before the URL: %q", got)
+	}
+	if !strings.Contains(strings.ReplaceAll(got, "\n", ""), banner.MicroURL) {
+		t.Fatalf("small layout truncated the first URL: %q", got)
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(got, "\n"), "\n") {
+		if width := runewidth.StringWidth(line); width > 18 {
+			t.Errorf("small layout line width = %d, want at most 18: %q", width, line)
+		}
+	}
+}
+
 func TestRenderMeasuresTerminalCellsForEmojiAndWideText(t *testing.T) {
 	banner := Banner{Groups: [][]Line{
 		{{Plain: "ZIPCODES · 1.2.3", Fancy: "🚀 ZIPCODES · 📦 1.2.3"}},

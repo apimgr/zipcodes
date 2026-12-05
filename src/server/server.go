@@ -927,7 +927,7 @@ func (s *Server) setupRoutes() {
 	s.apiRoutes = routes.NewRegistry()
 	s.registerDebugRoutes()
 	localeHandler := i18n.LocaleHandler()
-	s.get("/locales/*", http.HandlerFunc(localeHandler.ServeHTTP))
+	s.get("/locales/{lang}.json", http.HandlerFunc(localeHandler.ServeHTTP))
 
 	// Static files
 	s.get("/static/css/runtime.css", s.handleRuntimeCSS)
@@ -1401,23 +1401,24 @@ type healthStats struct {
 }
 
 type healthResponse struct {
-	Project        healthProject      `json:"project"`
-	Status         string             `json:"status"`
-	PendingRestart bool               `json:"pending_restart,omitempty"`
-	RestartReason  []string           `json:"restart_reason,omitempty"`
-	Maintenance    *healthMaintenance `json:"maintenance,omitempty"`
-	Version        string             `json:"version"`
-	GoVersion      string             `json:"go_version"`
-	Build          healthBuild        `json:"build"`
-	Uptime         string             `json:"uptime"`
-	Mode           string             `json:"mode"`
-	DBType         string             `json:"db_type"`
-	DBLocality     string             `json:"db_locality"`
-	Timestamp      time.Time          `json:"timestamp"`
-	UptimeDisplay  string             `json:"-"`
-	Features       healthFeatures     `json:"features"`
-	Checks         healthChecks       `json:"checks"`
-	Stats          healthStats        `json:"stats"`
+	Project         healthProject      `json:"project"`
+	Status          string             `json:"status"`
+	DegradedReasons []string           `json:"degraded_reasons,omitempty"`
+	PendingRestart  bool               `json:"pending_restart,omitempty"`
+	RestartReason   []string           `json:"restart_reason,omitempty"`
+	Maintenance     *healthMaintenance `json:"maintenance,omitempty"`
+	Version         string             `json:"version"`
+	GoVersion       string             `json:"go_version"`
+	Build           healthBuild        `json:"build"`
+	Uptime          string             `json:"uptime"`
+	Mode            string             `json:"mode"`
+	DBType          string             `json:"db_type"`
+	DBLocality      string             `json:"db_locality"`
+	Timestamp       time.Time          `json:"timestamp"`
+	UptimeDisplay   string             `json:"-"`
+	Features        healthFeatures     `json:"features"`
+	Checks          healthChecks       `json:"checks"`
+	Stats           healthStats        `json:"stats"`
 }
 
 type healthMaintenance struct {
@@ -1719,6 +1720,14 @@ func (s *Server) computeHealthResponse() (healthResponse, bool) {
 			response.Status = "restart_required"
 		}
 	}
+	if response.Status == "degraded" {
+		if cfg.Secrets.InvalidToken {
+			response.DegradedReasons = append(response.DegradedReasons, "server_token_invalid")
+		}
+		if cfg.Secrets.Unavailable {
+			response.DegradedReasons = append(response.DegradedReasons, "secrets_unreadable")
+		}
+	}
 	return response, healthy
 }
 
@@ -1858,10 +1867,15 @@ func writeHealthText(w io.Writer, response healthResponse) error {
 	}
 	for _, field := range values {
 		fmt.Fprintln(&output, field.key+":", field.value)
-		if response.PendingRestart && field.key == "status" {
-			fmt.Fprintln(&output, "pending_restart:", true)
-			for _, reason := range response.RestartReason {
-				fmt.Fprintln(&output, "restart_reason:", reason)
+		if field.key == "status" {
+			if len(response.DegradedReasons) > 0 {
+				fmt.Fprintln(&output, "degraded_reasons:", strings.Join(response.DegradedReasons, ", "))
+			}
+			if response.PendingRestart {
+				fmt.Fprintln(&output, "pending_restart:", true)
+				for _, reason := range response.RestartReason {
+					fmt.Fprintln(&output, "restart_reason:", reason)
+				}
 			}
 		}
 	}
@@ -1925,6 +1939,13 @@ func writeHealthFrontendText(w io.Writer, r *http.Request, lang string, response
 		fmt.Sprint(response.Project.Name, " - ", response.Project.Tagline), response.Project.Description,
 	}
 	statusRows := []healthTextRow{{Label: translated("status"), Value: localizedHealthValue(lang, response.Status)}}
+	if len(response.DegradedReasons) > 0 {
+		reasons := make([]string, 0, len(response.DegradedReasons))
+		for _, reason := range response.DegradedReasons {
+			reasons = append(reasons, healthCheckLabel(lang, reason))
+		}
+		statusRows = append(statusRows, healthTextRow{Label: translated("degraded_reasons"), Value: strings.Join(reasons, ", ")})
+	}
 	lines = append(lines, formatHealthTextRows(statusRows, "")...)
 	if response.PendingRestart {
 		lines = append(lines, "", translated("restart_required"))

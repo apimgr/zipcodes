@@ -4313,6 +4313,7 @@ func TestInvalidOperatorTokenFailsClosedAndDegradesHealth(t *testing.T) {
 	srv, _ := newTestServer(t, func(cfg *config.ServerConfig) {
 		cfg.Secrets.Server.Token = "adm_invalid"
 		cfg.Secrets.InvalidToken = true
+		cfg.Secrets.Unavailable = true
 	})
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/server/auth/check", nil)
 	request.Header.Set("Authorization", "Bearer adm_invalid")
@@ -4326,6 +4327,10 @@ func TestInvalidOperatorTokenFailsClosedAndDegradesHealth(t *testing.T) {
 	if healthResponse.Status != "degraded" {
 		t.Fatalf("invalid operator token health = healthy:%t status:%q", healthy, healthResponse.Status)
 	}
+	wantReasons := []string{"server_token_invalid", "secrets_unreadable"}
+	if !reflect.DeepEqual(healthResponse.DegradedReasons, wantReasons) {
+		t.Fatalf("degraded health reasons = %#v, want %#v", healthResponse.DegradedReasons, wantReasons)
+	}
 	foundReason := false
 	for _, check := range healthResponse.Checks.Datasets {
 		if check.Key == "server_token_invalid" && check.Status == "degraded" {
@@ -4334,6 +4339,37 @@ func TestInvalidOperatorTokenFailsClosedAndDegradesHealth(t *testing.T) {
 	}
 	if !foundReason {
 		t.Fatalf("health checks omitted invalid-token reason: %+v", healthResponse.Checks.Datasets)
+	}
+	request = httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
+	response = httptest.NewRecorder()
+	srv.Router().ServeHTTP(response, request)
+	var healthJSON struct {
+		DegradedReasons []string `json:"degraded_reasons"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &healthJSON); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(healthJSON.DegradedReasons, wantReasons) {
+		t.Fatalf("JSON degraded reasons = %#v, want %#v", healthJSON.DegradedReasons, wantReasons)
+	}
+	request = httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz.txt", nil)
+	response = httptest.NewRecorder()
+	srv.Router().ServeHTTP(response, request)
+	textBody := response.Body.String()
+	statusIndex := strings.Index(textBody, "status: degraded")
+	reasonsIndex := strings.Index(textBody, "degraded_reasons: server_token_invalid, secrets_unreadable")
+	versionIndex := strings.Index(textBody, "version:")
+	if statusIndex < 0 || reasonsIndex < 0 || versionIndex < 0 || statusIndex >= reasonsIndex || reasonsIndex >= versionIndex {
+		t.Fatalf("health text degraded reasons missing or out of order: %s", textBody)
+	}
+	request = httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
+	request.Header.Set("Accept", "text/html")
+	response = httptest.NewRecorder()
+	srv.Router().ServeHTTP(response, request)
+	for _, label := range []string{"Invalid operator token", "Secrets file could not be read"} {
+		if !strings.Contains(response.Body.String(), label) {
+			t.Errorf("health HTML omitted translated degraded reason %q: %s", label, response.Body.String())
+		}
 	}
 }
 

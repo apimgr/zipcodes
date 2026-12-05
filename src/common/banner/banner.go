@@ -67,10 +67,15 @@ func Render(b Banner, settings Settings) string {
 	} else if width < 40 {
 		name := strings.TrimSpace(b.Micro)
 		if b.MicroURL != "" {
-			name = truncate(name, max(0, width-visibleWidth(b.MicroURL)-1))
-			result.WriteString(strings.TrimSpace(name+" "+truncate(b.MicroURL, width)) + "\n")
+			line := name + " " + b.MicroURL
+			if visibleWidth(line) <= width {
+				writeColoredWrapped(&result, line, width, settings.Colors)
+			} else {
+				writeColoredWrapped(&result, name, width, settings.Colors)
+				writeColoredWrapped(&result, b.MicroURL, width, settings.Colors)
+			}
 		} else {
-			result.WriteString(truncate(name, width) + "\n")
+			writeColoredWrapped(&result, name, width, settings.Colors)
 		}
 	} else if width < 60 {
 		for _, group := range renderedGroups(b.Groups, false) {
@@ -210,28 +215,4 @@ func colorLine(value string, enabled bool) string {
 		return value
 	}
 	return output.ANSIColor("14", value)
-}
-
-func truncate(value string, width int) string {
-	if width < 1 {
-		return ""
-	}
-	if visibleWidth(value) <= width {
-		return value
-	}
-	var result strings.Builder
-	available := width - visibleWidth("…")
-	if available < 0 {
-		return ""
-	}
-	used := 0
-	for _, valueRune := range value {
-		runeWidth := runewidth.RuneWidth(valueRune)
-		if used+runeWidth > available {
-			break
-		}
-		result.WriteRune(valueRune)
-		used += runeWidth
-	}
-	return result.String() + "…"
 }
