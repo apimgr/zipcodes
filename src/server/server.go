@@ -87,6 +87,9 @@ type Server struct {
 	operatorTokenHash     [32]byte
 	configMu              sync.RWMutex
 	configReload          *config.ConfigReloadManager
+	formSubmissionMu      sync.Mutex
+	formSubmissions       map[formSubmissionKey]*formSubmissionOutcome
+	formSubmissionTTL     time.Duration
 	healthMu              sync.Mutex
 	shuttingDown          bool
 	healthCachedAt        time.Time
@@ -139,6 +142,8 @@ func New(db *database.DB, cfg *config.ServerConfig, address, port, version, buil
 		configDir:         projectpaths.GetConfigDir("zipcodes"),
 		cacheCounters:     newRateCache(),
 		operatorTokenHash: hashOperatorToken(cfg.Secrets.Server.Token),
+		formSubmissions:   make(map[formSubmissionKey]*formSubmissionOutcome),
+		formSubmissionTTL: formSubmissionRetention,
 		healthStats:       newRequestStats(db),
 	}
 
@@ -911,6 +916,7 @@ func (s *Server) setupMiddleware() {
 
 	s.router.Use(s.torResponsePrivacyMiddleware)
 	s.router.Use(s.apiTextNegotiationMiddleware)
+	s.router.Use(s.formSubmissionMiddleware)
 }
 
 func urlNormalizeMiddleware(next http.Handler) http.Handler {

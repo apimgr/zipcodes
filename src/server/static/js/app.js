@@ -300,7 +300,10 @@ document.querySelectorAll('.site-banner-dismiss').forEach((form) => {
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
       });
-      if (response.status === 429) return;
+      if (response.status === 429) {
+        setSubmitFormBusy(form, false);
+        return;
+      }
       if (!response.ok) return form.submit();
       const match = document.cookie.match(/(?:^|;\s*)dismissed_announcements=([^;]*)/);
       const ids = match ? decodeURIComponent(match[1]).split(',').filter(Boolean) : [];
@@ -541,39 +544,72 @@ if ('serviceWorker' in navigator) {
   });
 }
 
-document.querySelectorAll('button[data-action="submit-loading"]').forEach((button) => {
-  const form = button.form;
-  if (!form) return;
-  const reset = () => {
-    const original = button.querySelector('.submit-loading-original');
-    if (original) button.replaceChildren(...original.childNodes);
-    form.querySelectorAll('input[data-submit-loading-value]').forEach((input) => input.remove());
-    button.classList.remove('is-loading');
-    button.disabled = false;
-    button.removeAttribute('aria-busy');
-  };
-  form.addEventListener('submit', (event) => {
-    if (event.submitter && event.submitter !== button) return;
-    const loadingLabel = button.dataset.loadingText;
-    if (!loadingLabel) return;
-    if (button.name) {
-      const submittedValue = document.createElement('input');
-      submittedValue.type = 'hidden';
-      submittedValue.name = button.name;
-      submittedValue.value = button.value;
-      submittedValue.dataset.submitLoadingValue = '';
-      form.append(submittedValue);
+function setSubmitFormBusy(form, busy) {
+  Array.from(form.elements).filter((element) => element.type === 'submit').forEach((button) => {
+    if (busy) {
+      const isInput = button instanceof HTMLInputElement;
+      if (isInput) button.dataset.idleValue ??= button.value;
+      if (isInput && button.name) {
+        button.dataset.idleName ??= button.name;
+        const mirror = document.createElement('input');
+        mirror.type = 'hidden';
+        mirror.name = button.name;
+        mirror.value = button.value;
+        mirror.dataset.submitLoadingValue = '';
+        form.append(mirror);
+        button.removeAttribute('name');
+      }
+      else button.dataset.idleHTML ??= button.innerHTML;
+      button.dataset.idleWidth ??= `${button.getBoundingClientRect().width}px`;
+      button.style.minWidth = button.dataset.idleWidth;
+      button.setAttribute('aria-busy', 'true');
+      button.setAttribute('aria-disabled', 'true');
+      button.classList.add('is-loading');
+      if (button.dataset.loadingText) {
+        if (isInput) button.value = button.dataset.loadingText;
+        else {
+          const label = document.createElement('span');
+          label.className = 'submit-loading-text';
+          label.textContent = button.dataset.loadingText;
+          button.replaceChildren(label);
+        }
+      }
+      return;
     }
-    const original = document.createElement('span');
-    original.className = 'submit-loading-original';
-    while (button.firstChild) original.append(button.firstChild);
-    const loading = document.createElement('span');
-    loading.className = 'submit-loading-text';
-    loading.textContent = loadingLabel;
-    button.replaceChildren(original, loading);
-    button.classList.add('is-loading');
-    button.disabled = true;
-    button.setAttribute('aria-busy', 'true');
+    button.removeAttribute('aria-busy');
+    button.removeAttribute('aria-disabled');
+    button.classList.remove('is-loading');
+    button.style.minWidth = '';
+    if (button.dataset.idleName !== undefined) {
+      button.name = button.dataset.idleName;
+      delete button.dataset.idleName;
+    }
+    if (button instanceof HTMLInputElement && button.dataset.idleValue !== undefined) {
+      button.value = button.dataset.idleValue;
+      delete button.dataset.idleValue;
+      delete button.dataset.idleWidth;
+    } else if (button.dataset.idleHTML !== undefined) {
+      button.innerHTML = button.dataset.idleHTML;
+      delete button.dataset.idleHTML;
+      delete button.dataset.idleWidth;
+    }
   });
-  window.addEventListener('pageshow', reset);
+  if (!busy) form.querySelectorAll('input[data-submit-loading-value]').forEach((input) => input.remove());
+  if (busy) form.dataset.submitting = 'true';
+  else delete form.dataset.submitting;
+}
+
+document.addEventListener('submit', (event) => {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement) || form.method === 'dialog' || event.submitter?.formMethod === 'dialog') return;
+  if (form.dataset.submitting) {
+    event.preventDefault();
+    return;
+  }
+  setSubmitFormBusy(form, true);
+}, true);
+
+window.addEventListener('pageshow', (event) => {
+  if (!event.persisted) return;
+  document.querySelectorAll('form[data-submitting]').forEach((form) => setSubmitFormBusy(form, false));
 });

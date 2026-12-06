@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -616,6 +617,92 @@ func TestTier2NoJavaScriptSearchForm(t *testing.T) {
 	_, result = get(t, "/search?zip=90210&radius=999999")
 	if !strings.Contains(result, `aria-invalid="true"`) || !strings.Contains(result, `role="alert"`) {
 		t.Fatal("no-JS invalid search did not render its validation message")
+	}
+}
+
+func TestTier3BannerDismissRateLimitRestoresSubmitState(t *testing.T) {
+	ctx, cancel := newBrowser(t, false)
+	defer cancel()
+	page := fmt.Sprintf(`<!doctype html><html><body>
+<div class="site-banner"><form class="site-banner-dismiss" method="post" action="https://example.invalid/server/announcements/dismiss">
+<input type="hidden" name="id" value="notice">
+<button id="dismiss" class="btn" type="submit" data-loading-text="Sending">Dismiss</button></form></div>
+<script>
+window.fetchAttempts = 0;
+window.fetch = async () => {
+  window.fetchAttempts++;
+  await new Promise(resolve => setTimeout(resolve, 150));
+  return new Response('', {status: 429});
+};
+document.querySelector('form').addEventListener('submit', event => event.preventDefault());
+</script>
+<script src="%s/static/js/app.js"></script></body></html>`, baseURL(t))
+	pageURL := "data:text/html;base64," + base64.StdEncoding.EncodeToString([]byte(page))
+	var first, retry struct {
+		Attempts     int    `json:"attempts"`
+		Busy         bool   `json:"busy"`
+		AriaDisabled bool   `json:"ariaDisabled"`
+		Disabled     bool   `json:"disabled"`
+		Text         string `json:"text"`
+	}
+	err := chromedp.Run(ctx,
+		chromedp.Navigate(pageURL),
+		chromedp.WaitVisible("#dismiss", chromedp.ByID),
+		chromedp.Click("#dismiss"),
+		chromedp.Sleep(30*time.Millisecond),
+		chromedp.Evaluate(`(() => { const button = document.querySelector('#dismiss'); return {attempts: window.fetchAttempts, busy: button.getAttribute('aria-busy') === 'true', ariaDisabled: button.getAttribute('aria-disabled') === 'true', disabled: button.disabled, text: button.textContent}; })()`, &first),
+		chromedp.Sleep(200*time.Millisecond),
+		chromedp.Evaluate(`(() => { const button = document.querySelector('#dismiss'); return {attempts: window.fetchAttempts, busy: button.hasAttribute('aria-busy'), ariaDisabled: button.hasAttribute('aria-disabled'), disabled: button.disabled, text: button.textContent}; })()`, &retry),
+		chromedp.Click("#dismiss"),
+		chromedp.Sleep(200*time.Millisecond),
+		chromedp.Evaluate(`(() => { const button = document.querySelector('#dismiss'); return {attempts: window.fetchAttempts, busy: button.hasAttribute('aria-busy'), ariaDisabled: button.hasAttribute('aria-disabled'), disabled: button.disabled, text: button.textContent}; })()`, &retry),
+	)
+	if err != nil {
+		t.Fatalf("banner dismiss rate-limit flow failed: %v", err)
+	}
+	if first.Attempts != 1 || !first.Busy || !first.AriaDisabled || first.Disabled || first.Text != "Sending" {
+		t.Fatalf("in-flight submit state = %#v, want one attempt, busy, aria-disabled, enabled, and loading text", first)
+	}
+	if retry.Attempts != 2 || retry.Busy || retry.AriaDisabled || retry.Disabled || retry.Text != "Dismiss" {
+		t.Fatalf("retry submit state = %#v, want two attempts and restored button", retry)
+	}
+}
+
+func TestTier3SubmitLockBlocksRepeatedFormSubmission(t *testing.T) {
+	ctx, cancel := newBrowser(t, false)
+	defer cancel()
+	page := fmt.Sprintf(`<!doctype html><html><body>
+<form method="post" action="https://example.invalid/server/preferences">
+<button id="save" class="btn" type="submit" data-loading-text="Saving">Save</button></form>
+<script>
+window.acceptedSubmits = 0;
+document.querySelector('form').addEventListener('submit', event => {
+  if (!event.defaultPrevented) window.acceptedSubmits++;
+  event.preventDefault();
+});
+</script><script src="%s/static/js/app.js"></script></body></html>`, baseURL(t))
+	pageURL := "data:text/html;base64," + base64.StdEncoding.EncodeToString([]byte(page))
+	var submitted, restored struct {
+		Count        int    `json:"count"`
+		Busy         bool   `json:"busy"`
+		AriaDisabled bool   `json:"ariaDisabled"`
+		Disabled     bool   `json:"disabled"`
+		Text         string `json:"text"`
+	}
+	err := chromedp.Run(ctx,
+		chromedp.Navigate(pageURL),
+		chromedp.WaitVisible("#save", chromedp.ByID),
+		chromedp.Evaluate(`(() => { const form = document.querySelector('form'); const button = document.querySelector('#save'); form.requestSubmit(button); form.requestSubmit(button); return {count: window.acceptedSubmits, busy: button.getAttribute('aria-busy') === 'true', ariaDisabled: button.getAttribute('aria-disabled') === 'true', disabled: button.disabled, text: button.textContent}; })()`, &submitted),
+		chromedp.Evaluate(`window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true})); (() => { const button = document.querySelector('#save'); return {count: window.acceptedSubmits, busy: button.hasAttribute('aria-busy'), ariaDisabled: button.hasAttribute('aria-disabled'), disabled: button.disabled, text: button.textContent}; })()`, &restored),
+	)
+	if err != nil {
+		t.Fatalf("submit-lock browser flow failed: %v", err)
+	}
+	if submitted.Count != 1 || !submitted.Busy || !submitted.AriaDisabled || submitted.Disabled || submitted.Text != "Saving" {
+		t.Fatalf("first-submit state = %#v, want one accepted submit and an enabled busy button", submitted)
+	}
+	if restored.Count != 1 || restored.Busy || restored.AriaDisabled || restored.Disabled || restored.Text != "Save" {
+		t.Fatalf("restored submit state = %#v, want one accepted submit and a ready button", restored)
 	}
 }
 

@@ -62,6 +62,31 @@ func TestCookiePreferencesDialogUsesDataJSHook(t *testing.T) {
 	}
 }
 
+func TestBannerRateLimitResponseRestoresSubmitState(t *testing.T) {
+	script, err := staticFiles.ReadFile("static/js/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(script), "if (response.status === 429) {\n        setSubmitFormBusy(form, false);\n        return;") {
+		t.Fatal("banner dismiss rate-limit response does not restore the submit button state")
+	}
+}
+
+func TestSubmitBusyStatePreservesNamedInputValuesAndNeverDisables(t *testing.T) {
+	script, err := staticFiles.ReadFile("static/js/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, required := range []string{"data-submit-loading-value", "button.removeAttribute('name')", "button.name = button.dataset.idleName", "button.setAttribute('aria-disabled', 'true')"} {
+		if !strings.Contains(string(script), required) {
+			t.Errorf("submit busy state is missing %q", required)
+		}
+	}
+	if strings.Contains(string(script), "button.disabled = true") || strings.Contains(string(script), "button.disabled = false") {
+		t.Fatal("submit busy state must not set disabled")
+	}
+}
+
 func TestPreferencesPageShowsEssentialCookiesAlwaysOn(t *testing.T) {
 	server, _ := newTestServer(t)
 	request := httptest.NewRequest(http.MethodGet, "/server/preferences", nil)

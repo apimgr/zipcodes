@@ -70,7 +70,7 @@ func newTestServer(t *testing.T, configure ...func(*config.ServerConfig)) (*Serv
 		EmailEnabled: func() bool { return true }, ResolveRecipient: func(string) string { return "reports@example.test" },
 	})
 	t.Cleanup(func() {
-		ConfigureCSRFSecrets(nil, nil, time.Time{})
+		ConfigureCSRFSecrets(testCSRFSecret, nil, time.Time{})
 		if err := db.Close(); err != nil {
 			t.Error(err)
 		}
@@ -452,6 +452,9 @@ func TestRenderedFormsShareRequestCSRFToken(t *testing.T) {
 		if token[1] != tokens[0][1] {
 			t.Fatal("forms in one response rendered different CSRF tokens")
 		}
+	}
+	if strings.Contains(body, `name="submit_id"`) {
+		t.Fatal("rendered forms include a submit_id field")
 	}
 	csrfCookieCount := 0
 	for _, cookie := range response.Result().Cookies() {
@@ -2547,6 +2550,7 @@ func TestThemePreferenceRequiresMatchingCSRFToken(t *testing.T) {
 	form := url.Values{"theme": {"light"}, "csrf_token": {"wrong"}}
 	request := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(form.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.AddCookie(&http.Cookie{Name: "csrf_token", Value: "wrong"})
 	response := httptest.NewRecorder()
 	server.Router().ServeHTTP(response, request)
 	if response.Code != http.StatusForbidden {

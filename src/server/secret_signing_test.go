@@ -13,7 +13,7 @@ import (
 func TestCSRFTokenUsesCurrentAndGracePeriodSecrets(t *testing.T) {
 	current := []byte("0123456789abcdef0123456789abcdef")
 	previous := []byte("abcdef0123456789abcdef0123456789")
-	defer ConfigureCSRFSecrets(nil, nil, time.Time{})
+	defer ConfigureCSRFSecrets(testCSRFSecret, nil, time.Time{})
 	ConfigureCSRFSecrets(current, previous, time.Now().Add(time.Minute))
 
 	currentToken := csrfTokenForNonce([]byte("0123456789abcdef"))

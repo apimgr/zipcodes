@@ -26,7 +26,7 @@
       <input class="input" id="geoip-ip" name="ip" type="text" value="{{.LookupIP}}" maxlength="45" inputmode="text" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="geoip-ip-help{{if .Error}} geoip-error{{end}}"{{if .Error}} aria-invalid="true"{{end}}>
       <p class="form-help" id="geoip-ip-help">{{t .Lang "server_pages.geoip.ip_help"}}</p>
     </div>
-    <div class="form-actions"><button class="btn btn-primary" type="submit">{{t .Lang "server_pages.geoip.submit"}}</button></div>
+    <div class="form-actions"><button class="btn btn-primary" type="submit" data-loading-text="{{t .Lang "common.loading"}}">{{t .Lang "server_pages.geoip.submit"}}</button></div>
   </form>
   {{if .Error}}<p class="alert alert-error" id="geoip-error" role="alert">{{.Error}}</p>{{end}}
   {{if .HasLookup}}
