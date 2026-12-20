@@ -302,7 +302,29 @@ func TestOpenAPIOperationIDsArePresentAndUnique(t *testing.T) {
 	}
 	for path := range document.Paths {
 		if strings.HasSuffix(path, ".txt") {
-			t.Fatalf("text representation %q is listed as a separate OpenAPI route", path)
+			operation, ok := document.Paths[path][strings.ToLower(http.MethodGet)]
+			if !ok {
+				t.Errorf("text route %q is missing its GET operation", path)
+				continue
+			}
+			responses, ok := operation["responses"].(map[string]any)
+			if !ok {
+				t.Errorf("text route %q is missing responses", path)
+				continue
+			}
+			response, ok := responses["200"].(map[string]any)
+			if !ok {
+				t.Errorf("text route %q is missing its 200 response", path)
+				continue
+			}
+			content, ok := response["content"].(map[string]any)
+			if !ok {
+				t.Errorf("text route %q is missing content", path)
+				continue
+			}
+			if _, ok := content["text/plain"]; !ok {
+				t.Errorf("text route %q is missing text/plain content", path)
+			}
 		}
 	}
 }

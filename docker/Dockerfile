@@ -26,7 +26,7 @@ ARG BUILD_EPOCH
 ARG COMMIT_ID
 ARG LICENSE=MIT
 
-RUN apk add --no-cache git curl bash tini tor i2pd ca-certificates tzdata
+RUN apk upgrade --no-cache && apk add --no-cache git curl bash tini tor i2pd ca-certificates tzdata
 
 COPY --from=builder /app/binary/zipcodes /usr/local/bin/zipcodes
 COPY docker/rootfs/ /

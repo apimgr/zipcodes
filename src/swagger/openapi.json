@@ -2299,6 +2299,28 @@
         ]
       }
     },
+    "/geoip.txt": {
+      "get": {
+        "description": "Get geolocation information for the request IP as plain text",
+        "operationId": "getGeoipText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Lookup request IP (text)",
+        "tags": [
+          "geoip"
+        ]
+      }
+    },
     "/geoip/batch": {
       "post": {
         "operationId": "postGeoipBatch",
@@ -3128,6 +3150,54 @@
           }
         },
         "summary": "Get server healthz"
+      }
+    },
+    "/server/healthz.txt": {
+      "get": {
+        "operationId": "getServerHealthzText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "404": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Resource not found"
+          },
+          "503": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Health status is unhealthy, in maintenance, or shutting down"
+          }
+        },
+        "summary": "Get server healthz.txt"
       }
     },
     "/server/help": {
@@ -4737,6 +4807,24 @@
         "summary": "Get zipcodes random"
       }
     },
+    "/zipcodes/random.txt": {
+      "get": {
+        "operationId": "getZipcodesRandomText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Return a random ZIP record as text"
+      }
+    },
     "/zipcodes/search": {
       "get": {
         "description": "Search zipcodes by code, city, state, or prefix. List results are paginated with page and limit.",
@@ -4896,6 +4984,24 @@
         ]
       }
     },
+    "/zipcodes/stats.txt": {
+      "get": {
+        "operationId": "getZipcodesStatsText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Dataset statistics as text"
+      }
+    },
     "/zipcodes/{code}": {
       "get": {
         "description": "Get detailed information for a specific zipcode",
@@ -4938,6 +5044,40 @@
           }
         },
         "summary": "Get zipcodes",
+        "tags": [
+          "zipcodes"
+        ]
+      }
+    },
+    "/zipcodes/{code}.txt": {
+      "get": {
+        "description": "Get zipcode information in plain text format",
+        "operationId": "getZipcodesCodeText",
+        "parameters": [
+          {
+            "description": "5-digit zipcode",
+            "example": "94102",
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Get zipcode as plain text",
         "tags": [
           "zipcodes"
         ]

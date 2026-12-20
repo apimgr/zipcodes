@@ -928,11 +928,6 @@ func BuildOpenAPISpec(r *http.Request, apiBasePath string, routeDefinitions []ro
 			delete(paths, path)
 		}
 	}
-	for path := range paths {
-		if strings.HasSuffix(path, ".txt") {
-			delete(paths, path)
-		}
-	}
 	ensureMCPResponses(paths)
 	ensureHealthResponses(paths)
 	completeResponseSchemas(paths, routeDefinitions, r, buildURL)

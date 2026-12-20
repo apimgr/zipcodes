@@ -32,10 +32,33 @@ func TestBuildOpenAPISpecFromRegisteredRoutes(t *testing.T) {
 	if !ok {
 		t.Fatalf("OpenAPI paths have type %T", specification["paths"])
 	}
-	for _, route := range []string{"/", "/zipcodes/{code}", "/server/auth/check", "/server/reports/{name}", "/server/preferences/tokens/{id}/reveal"} {
+	for _, route := range []string{"/", "/zipcodes/{code}", "/server/auth/check", "/server/reports/{name}", "/server/preferences/tokens/{id}/reveal", "/server/healthz.txt"} {
 		if _, exists := paths[route]; !exists {
 			t.Errorf("generated route superset is missing %q", route)
 		}
+	}
+	healthText, ok := paths["/server/healthz.txt"].(map[string]interface{})
+	if !ok {
+		t.Fatal("health text route has no OpenAPI path item")
+	}
+	healthGet, ok := healthText["get"].(map[string]interface{})
+	if !ok {
+		t.Fatal("health text route has no GET operation")
+	}
+	healthResponses, ok := healthGet["responses"].(map[string]interface{})
+	if !ok {
+		t.Fatal("health text route has no responses")
+	}
+	healthOK, ok := healthResponses["200"].(map[string]interface{})
+	if !ok {
+		t.Fatal("health text route has no 200 response")
+	}
+	healthContent, ok := healthOK["content"].(map[string]interface{})
+	if !ok {
+		t.Fatal("health text route has no response content")
+	}
+	if _, ok := healthContent["text/plain"]; !ok {
+		t.Fatalf("health text response media types = %#v", healthContent)
 	}
 	for path, expected := range map[string]string{
 		"/":                       "APIRootResponse",
@@ -199,21 +222,49 @@ func TestBuildOpenAPISpecFromRegisteredRoutes(t *testing.T) {
 			t.Errorf("MCP route %s 403 must describe parsed scope errors and pre-parse canonical origin errors: %#v", route, mcpForbidden)
 		}
 	}
-	for _, route := range []string{"/server/healthz", "/api/healthz"} {
+	for _, route := range []string{"/server/healthz", "/server/healthz.txt", "/api/healthz"} {
 		operation := paths[route].(map[string]interface{})["get"].(map[string]interface{})
 		response, exists := operation["responses"].(map[string]interface{})["503"].(map[string]interface{})
 		if !exists {
 			t.Errorf("health route %s omits its unavailable response", route)
 			continue
 		}
-		schema := response["content"].(map[string]interface{})["application/json"].(map[string]interface{})["schema"].(map[string]interface{})
-		if schema["$ref"] != "#/components/schemas/HealthData" {
+		mediaType := "application/json"
+		if strings.HasSuffix(route, ".txt") {
+			mediaType = "text/plain"
+		}
+		schema := response["content"].(map[string]interface{})[mediaType].(map[string]interface{})["schema"].(map[string]interface{})
+		if strings.HasSuffix(route, ".txt") && schema["type"] != "string" || !strings.HasSuffix(route, ".txt") && schema["$ref"] != "#/components/schemas/HealthData" {
 			t.Errorf("health route %s 503 is not a bare health object: %#v", route, schema)
 		}
 	}
 	for route := range paths {
 		if strings.HasSuffix(route, ".txt") {
-			t.Errorf("representation route %q appears as a separate OpenAPI path", route)
+			item := paths[route].(map[string]interface{})
+			operation, exists := item["get"].(map[string]interface{})
+			if !exists {
+				t.Errorf("text route %q has no GET operation", route)
+				continue
+			}
+			response, exists := operation["responses"].(map[string]interface{})["200"].(map[string]interface{})
+			if !exists {
+				t.Errorf("text route %q has no 200 response", route)
+				continue
+			}
+			content, exists := response["content"].(map[string]interface{})
+			if !exists {
+				t.Errorf("text route %q has no response content", route)
+				continue
+			}
+			media, exists := content["text/plain"].(map[string]interface{})
+			if !exists {
+				t.Errorf("text route %q has no text/plain response", route)
+				continue
+			}
+			schema, exists := media["schema"].(map[string]interface{})
+			if !exists || schema["type"] != "string" {
+				t.Errorf("text route %q response schema = %#v, want string", route, schema)
+			}
 		}
 		if strings.Contains(route, "metrics") || strings.Contains(route, "/debug/") || strings.Contains(route, "/server/tor/") {
 			t.Errorf("internal route %q appears in OpenAPI superset", route)

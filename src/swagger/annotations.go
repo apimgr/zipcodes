@@ -102,6 +102,44 @@ func completeResponseSchemas(paths map[string]interface{}, definitions []routes.
 			responses[code] = response
 		}
 	}
+	completeTextRouteSchemas(paths)
+}
+
+func completeTextRouteSchemas(paths map[string]interface{}) {
+	for path, rawItem := range paths {
+		if !strings.HasSuffix(path, ".txt") {
+			continue
+		}
+	item, ok := rawItem.(map[string]interface{})
+		if !ok {
+			continue
+		}
+	for method, rawOperation := range item {
+		if !isOpenAPIMethod(method) {
+			continue
+		}
+		operation, ok := rawOperation.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		responses, ok := operation["responses"].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		for code, rawResponse := range responses {
+			status, err := strconv.Atoi(code)
+			if err != nil || status == http.StatusNoContent || status == http.StatusNotModified {
+				continue
+			}
+			response, ok := responseMap(rawResponse)
+			if !ok {
+				continue
+			}
+			response["content"] = map[string]interface{}{"text/plain": map[string]interface{}{"schema": map[string]interface{}{"type": "string"}}}
+			responses[code] = response
+		}
+	}
+}
 }
 
 func ensureMCPResponses(paths map[string]interface{}) {
@@ -148,7 +186,7 @@ func ensureMCPResponses(paths map[string]interface{}) {
 }
 
 func ensureHealthResponses(paths map[string]interface{}) {
-	for _, path := range []string{"/server/healthz", "/api/healthz"} {
+	for _, path := range []string{"/server/healthz", "/server/healthz.txt", "/api/healthz"} {
 		item, ok := paths[path].(map[string]interface{})
 		if !ok {
 			continue
@@ -184,6 +222,9 @@ func responseMap(value interface{}) (map[string]interface{}, bool) {
 }
 
 func defaultResponseRepresentation(path string, status int, definition routes.Definition) (string, map[string]interface{}) {
+	if strings.HasSuffix(path, ".txt") {
+		return "text/plain", map[string]interface{}{"type": "string"}
+	}
 	if isHealthEndpoint(path) && status == http.StatusServiceUnavailable {
 		return "application/json", schemaReference("HealthData")
 	}
@@ -303,11 +344,6 @@ func isOpenAPIMethod(method string) bool {
 }
 
 func openAPIPathForRoute(route string, request *http.Request, buildURL func(*http.Request, string) string) (string, string, bool) {
-	// The .txt suffix selects a response representation; it is not a separate
-	// API route in the contract or in OpenAPI.
-	if strings.HasSuffix(route, ".txt") {
-		return "", "", false
-	}
 	// /healthz is a page-class alias of /server/healthz. It is deliberately
 	// absent from OpenAPI even when enabled, per the API route contract.
 	if route == "/healthz" {
