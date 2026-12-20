@@ -32,6 +32,7 @@ func (s *Server) registerDebugRoutes() {
 		{Method: http.MethodGet, Path: "/debug/pprof/cmdline", Handler: http.HandlerFunc(s.handleDebugPprofCmdline)},
 		{Method: http.MethodGet, Path: "/debug/pprof/profile", Handler: http.HandlerFunc(pprof.Profile)},
 		{Method: http.MethodGet, Path: "/debug/pprof/symbol", Handler: http.HandlerFunc(pprof.Symbol)},
+		{Method: http.MethodPost, Path: "/debug/pprof/symbol", Handler: http.HandlerFunc(pprof.Symbol)},
 		{Method: http.MethodGet, Path: "/debug/pprof/trace", Handler: http.HandlerFunc(pprof.Trace)},
 		{Method: http.MethodGet, Path: "/debug/pprof/heap", Handler: http.HandlerFunc(pprof.Handler("heap").ServeHTTP)},
 		{Method: http.MethodGet, Path: "/debug/pprof/goroutine", Handler: http.HandlerFunc(pprof.Handler("goroutine").ServeHTTP)},

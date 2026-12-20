@@ -985,6 +985,27 @@ func TestDebugErrorRouteIsOnlyEnabledInDebugMode(t *testing.T) {
 	}
 }
 
+func TestDebugPprofSymbolPOSTRequiresOperatorToken(t *testing.T) {
+	server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
+		cfg.Secrets.Server.Token = "adm_0123456789abcdefghijklmnopqrstuv"
+	})
+	server.SetDebug(true)
+
+	request := httptest.NewRequest(http.MethodPost, "/debug/pprof/symbol", strings.NewReader(""))
+	response := httptest.NewRecorder()
+	server.Router().ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated pprof symbol POST = %d %s", response.Code, response.Body.String())
+	}
+
+	request.Header.Set("Authorization", "Bearer adm_0123456789abcdefghijklmnopqrstuv")
+	response = httptest.NewRecorder()
+	server.Router().ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("authenticated pprof symbol POST = %d %s", response.Code, response.Body.String())
+	}
+}
+
 func TestComponentGalleryUsesEverySupportedLocale(t *testing.T) {
 	server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
 		cfg.Secrets.Server.Token = "adm_0123456789abcdefghijklmnopqrstuv"

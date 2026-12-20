@@ -2,7 +2,6 @@ package mode
 
 import (
 	"errors"
-	"strings"
 	"testing"
 )
 
@@ -10,17 +9,17 @@ func TestModesAndPresentation(t *testing.T) {
 	if err := Initialize("dev"); err != nil {
 		t.Fatal(err)
 	}
-	if !IsDevelopment() || IsProduction() || ShouldShowDebugEndpoints() || ShouldCacheTemplates() || ShouldCacheStaticFiles() || !ShouldEnableAutoReload() || ShouldEnableProfiling() {
+	if !IsDevelopment() || !IsAppModeDev() || IsProduction() || ShouldShowDebugEndpoints() || ShouldCacheTemplates() || ShouldCacheStaticFiles() || !ShouldEnableAutoReload() || ShouldEnableProfiling() {
 		t.Fatal("development mode flags are inconsistent")
 	}
 	if got := GetCacheHeaders(); got["Cache-Control"] != "no-cache, no-store, must-revalidate" {
 		t.Fatalf("development cache headers = %#v", got)
 	}
-	if detail := GetErrorDetail(errors.New("detail")); !strings.Contains(detail, "Stack trace:") {
-		t.Fatalf("development detail = %q", detail)
+	if detail := GetErrorDetail(errors.New("detail")); detail != "An internal error occurred. Please try again later." {
+		t.Fatalf("development HTTP error detail = %q", detail)
 	}
-	if detail := GetPanicRecoveryDetail("panic"); !strings.Contains(detail, "Panic: panic") {
-		t.Fatalf("panic detail = %q", detail)
+	if detail := GetPanicRecoveryDetail("panic"); detail != "Internal Server Error" {
+		t.Fatalf("panic HTTP detail = %q", detail)
 	}
 	if Development.String() != "development" {
 		t.Fatal("mode string mismatch")
@@ -65,7 +64,7 @@ func TestDebugModeAndFlagPrecedence(t *testing.T) {
 	if err := Initialize("", "debug"); err != nil {
 		t.Fatal(err)
 	}
-	if !IsDebugMode() || !IsDebugEnabled() || !ShouldShowDebugEndpoints() || !ShouldEnableProfiling() {
+	if !IsDebugMode() || !IsAppModeDev() || !IsDebugEnabled() || !ShouldShowDebugEndpoints() || !ShouldEnableProfiling() {
 		t.Fatal("debug mode did not enable its default debug flag")
 	}
 	if GetLogLevel() != "debug" || !ShouldEnableAutoReload() || GetCacheHeaders()["Cache-Control"] != "no-cache, no-store, must-revalidate" {
@@ -94,7 +93,7 @@ func TestModeConfigFallbackAndCLIOverride(t *testing.T) {
 		t.Fatalf("CLI mode precedence = %s, %v", Get(), err)
 	}
 	SetDebugEnabled(true)
-	if GetLogLevel() != "debug" || !strings.Contains(GetErrorDetail(errors.New("detail")), "Stack trace:") {
+	if GetLogLevel() != "debug" || GetErrorDetail(errors.New("detail")) != "An internal error occurred. Please try again later." {
 		t.Fatal("debug flag did not enable diagnostics in production mode")
 	}
 	SetDebugEnabled(false)

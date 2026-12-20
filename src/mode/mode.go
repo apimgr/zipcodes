@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"runtime"
-	"runtime/debug"
 	"strings"
 	"sync"
 
@@ -79,9 +78,9 @@ func IsDevelopment() bool {
 	return Get() == Development
 }
 
-// IsAppModeDev reports whether development mode is selected.
+// IsAppModeDev reports whether development behavior is enabled.
 func IsAppModeDev() bool {
-	return IsDevelopment()
+	return IsDevelopment() || IsDebugMode()
 }
 
 // IsProduction returns true if the current mode is production
@@ -160,21 +159,12 @@ func GetAppModeString() string {
 	return name
 }
 
-// GetErrorDetail returns error details based on the current mode
-// In development mode: returns full error details with stack trace
-// In production mode: returns generic error message
+// GetErrorDetail returns a safe error message for an HTTP response.
 func GetErrorDetail(err error) string {
 	if err == nil {
 		return ""
 	}
 
-	if IsDevelopment() || IsDebugMode() || IsDebugEnabled() {
-		// Return detailed error with stack trace
-		stack := debug.Stack()
-		return fmt.Sprintf("Error: %v\n\nStack trace:\n%s", err, string(stack))
-	}
-
-	// Return generic error message in production
 	return "An internal error occurred. Please try again later."
 }
 
@@ -229,15 +219,8 @@ func ShouldEnableProfiling() bool {
 	return IsDebugEnabled()
 }
 
-// GetPanicRecoveryDetail returns panic recovery details based on mode
-// Development: full stack trace
-// Production: generic error message
+// GetPanicRecoveryDetail returns a safe panic message for an HTTP response.
 func GetPanicRecoveryDetail(recovered interface{}) string {
-	if IsDevelopment() || IsDebugMode() {
-		stack := debug.Stack()
-		return fmt.Sprintf("Panic: %v\n\nStack trace:\n%s", recovered, string(stack))
-	}
-
 	return "Internal Server Error"
 }
 
