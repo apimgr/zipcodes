@@ -50,7 +50,7 @@ Backups include `security/pgp.pub.asc`, `security/pgp.priv.asc.enc`, and `securi
 
 ## Public and discovery endpoints
 
-- `/server/healthz` is public; its root `/healthz` alias is disabled by default and can be enabled with `server.healthz.root.enabled`. `/api/{api_version}/server/healthz` and `/api/healthz` are machine endpoints. See [API reference](api.md) for content negotiation.
+- `/server/healthz` is public; its root `/healthz` alias is disabled by default and can be enabled with `healthz.root.enabled`. `/api/{api_version}/server/healthz` and `/api/healthz` are machine endpoints. See [API reference](api.md) for content negotiation.
 - `/.well-known/llms.txt` and `/llms.txt` list the public API and documentation routes without private configuration.
 - `/.well-known/security.txt` is the canonical security contact file.
 - `robots.txt` and `sitemap.xml` expose public crawling guidance and public HTML routes.
