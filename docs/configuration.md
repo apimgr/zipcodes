@@ -222,7 +222,7 @@ The key, type, default, restart behavior, and purpose below follow the canonical
 | `db.name` | string | `{project_name}` | Yes | Database name |
 | `db.username` | string | `{project_name}` | Yes | Database user |
 | `db.password` | string | `""` | Yes | Database password (secret); `${DB_PASSWORD}` ties it to the environment |
-| `db.sslmode` | string | `""` | Yes | `disable`, `prefer`, `require`, `verify-ca` or `verify-full`; empty: TLS only when the connection string asks for it ("TLS") |
+| `db.sslmode` | string | `""` | Yes | `disable`, `prefer`, `require`, `verify-ca` or `verify-full`; applies to PostgreSQL, MySQL/MariaDB and SQL Server; empty keeps the connection URL's TLS settings |
 | `db.cache.path` | string | `{data_dir}/db/cache.db` | Yes | Local SQLite mirror file kept beside a remote primary database |
 | `db.cache.sync_interval` | duration/size | `30s` | Yes | How often the mirror pulls changes from the remote |
 | `db.cache.max_age` | duration/size | `1h` | Yes | Mirror age after which a read goes to the remote while it is reachable |
@@ -230,9 +230,9 @@ The key, type, default, restart behavior, and purpose below follow the canonical
 | `db.pool.max_idle` | number | `5` | Yes | Max idle connections |
 | `db.pool.max_lifetime` | duration/size | `5m` | Yes | Max connection lifetime |
 | `db.pool.max_idle_time` | duration/size | `1m` | Yes | Max idle time before close |
-| `db.ssl_ca` | string | `""` | Yes | Private CA (not used by `libsql`) |
-| `db.ssl_cert` | string | `""` | Yes | Client certificate path (mutual TLS; not used by `libsql`) |
-| `db.ssl_key` | string | `""` | Yes | Client key path (mutual TLS; not used by `libsql`) |
+| `db.ssl_ca` | string | `""` | Yes | Private CA file name under `{config_dir}/ssl/` (not used by `libsql`) |
+| `db.ssl_cert` | string | `""` | Yes | Client certificate file name under `{config_dir}/ssl/`; requires `db.ssl_key` (not used by `libsql`) |
+| `db.ssl_key` | string | `""` | Yes | Client key file name under `{config_dir}/ssl/`; requires `db.ssl_cert` (not used by `libsql`) |
 #### `log.*`: Logging
 
 | Key | Type | Default | Restart | Purpose |
