@@ -29,6 +29,7 @@ This software embeds the following third-party Go dependencies. The linked licen
 | Library or package | Version | SPDX license | Copyright and license attribution |
 |---------|---------|---------|---------|
 | Go standard library | `go 1.27` | BSD-3-Clause | [License](https://go.dev/LICENSE) |
+| `filippo.io/edwards25519` | `v1.2.0` | BSD-3-Clause | [License](https://github.com/FiloSottile/edwards25519/blob/v1.2.0/LICENSE) |
 | `cloud.google.com/go/auth` | `v0.24.1-0.20261001053825-dbc26066f70a` | Apache-2.0 | [License](https://github.com/googleapis/google-cloud-go/blob/dbc26066f70a/auth/LICENSE) |
 | `cloud.google.com/go/auth/oauth2adapt` | `v0.3.0` | Apache-2.0 | [License](https://github.com/googleapis/google-cloud-go/blob/auth/oauth2adapt/v0.3.0/auth/oauth2adapt/LICENSE) |
 | `cloud.google.com/go/compute/metadata` | `v0.10.0` | Apache-2.0 | [License](https://github.com/googleapis/google-cloud-go/blob/compute/metadata/v0.10.0/compute/metadata/LICENSE) |
@@ -107,6 +108,7 @@ This software embeds the following third-party Go dependencies. The linked licen
 | `github.com/go-playground/locales` | `v0.14.2` | MIT | [License](https://github.com/go-playground/locales/blob/v0.14.2/LICENSE) |
 | `github.com/go-playground/universal-translator` | `v0.18.2` | MIT | [License](https://github.com/go-playground/universal-translator/blob/v0.18.2/LICENSE) |
 | `github.com/go-playground/validator/v10` | `v10.30.5` | MIT | [License](https://github.com/go-playground/validator/blob/v10.30.5/LICENSE) |
+| `github.com/go-sql-driver/mysql` | `v1.11.0` | MPL-2.0 | [License](https://github.com/go-sql-driver/mysql/blob/v1.11.0/LICENSE) |
 | `github.com/go-viper/mapstructure/v2` | `v2.5.0` | MIT | [License](https://github.com/go-viper/mapstructure/blob/v2.5.0/LICENSE) |
 | `github.com/goccy/go-yaml` | `v1.19.2` | MIT | [License](https://github.com/goccy/go-yaml/blob/v1.19.2/LICENSE) |
 | `github.com/gofrs/flock` | `v0.13.1` | BSD-3-Clause | [License](https://github.com/gofrs/flock/blob/v0.13.1/LICENSE) |
@@ -114,7 +116,9 @@ This software embeds the following third-party Go dependencies. The linked licen
 | `github.com/gofrs/uuid/v5` | `v5.5.1` | MIT | [License](https://github.com/gofrs/uuid/blob/v5.5.1/LICENSE) |
 | `github.com/golang-jwt/jwt/v4` | `v4.5.2` | MIT | [License](https://github.com/golang-jwt/jwt/blob/v4.5.2/LICENSE) |
 | `github.com/golang-jwt/jwt/v5` | `v5.3.1` | MIT | [License](https://github.com/golang-jwt/jwt/blob/v5.3.1/LICENSE) |
+| `github.com/golang-sql/civil` | `v0.0.0-20220223132316-b832511892a9` | Apache-2.0 | [License](https://github.com/golang-sql/civil/blob/b832511892a9/LICENSE) |
 | `github.com/golang/protobuf/proto` | `v1.5.4` | BSD-3-Clause | [License](https://github.com/golang/protobuf/blob/v1.5.4/LICENSE) |
+| `github.com/golang-sql/sqlexp` | `v0.1.0` | BSD-3-Clause | [License](https://github.com/golang-sql/sqlexp/blob/v0.1.0/LICENSE) |
 | `github.com/google/go-querystring/query` | `v1.2.0` | BSD-3-Clause | [License](https://github.com/google/go-querystring/blob/v1.2.0/LICENSE) |
 | `github.com/google/s2a-go` | `v0.1.11` | Apache-2.0 | [License](https://github.com/google/s2a-go/blob/v0.1.11/LICENSE.md) |
 | `github.com/google/uuid` | `v1.6.0` | BSD-3-Clause | [License](https://github.com/google/uuid/blob/v1.6.0/LICENSE) |
@@ -155,6 +159,8 @@ This software embeds the following third-party Go dependencies. The linked licen
 | `github.com/liquidweb/liquidweb-go` | `v1.6.4` | Apache-2.0 | [License](https://github.com/liquidweb/liquidweb-go/blob/v1.6.4/LICENSE) |
 | `github.com/magiconair/properties` | `v1.18.12` | BSD-2-Clause | [License](https://github.com/magiconair/properties/blob/v1.18.12/LICENSE.md) |
 | `github.com/mattn/go-isatty` | `v0.0.24` | MIT | [License](https://github.com/mattn/go-isatty/blob/v0.0.24/LICENSE) |
+| `github.com/microsoft/go-mssqldb` | `v1.12.0` | BSD-3-Clause | [License](https://github.com/microsoft/go-mssqldb/blob/v1.12.0/LICENSE.txt) |
+| `github.com/microsoft/go-mssqldb/internal/github.com/swisscom/mssql-always-encrypted/pkg` | `v1.12.0` | MIT | [License](https://github.com/microsoft/go-mssqldb/blob/v1.12.0/internal/github.com/swisscom/mssql-always-encrypted/LICENSE.txt) |
 | `github.com/miekg/dns` | `v1.1.73` | BSD-3-Clause | [License](https://github.com/miekg/dns/blob/v1.1.73/LICENSE) |
 | `github.com/mimuret/golang-iij-dpf/pkg` | `v0.9.1` | MIT | [License](https://github.com/mimuret/golang-iij-dpf/blob/v0.9.1/LICENSE) |
 | `github.com/mitchellh/go-homedir` | `v1.1.0` | MIT | [License](https://github.com/mitchellh/go-homedir/blob/v1.1.0/LICENSE) |
