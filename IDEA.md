@@ -121,14 +121,23 @@ No product-specific exception to AI.md. Public ZIP and GeoIP lookups are read-on
 | Component | Block and elements | Variants | States |
 |-----------|-------------------|----------|--------|
 | ZIP service status | `.status-banner`, `.status-icon`, `.status-text` | `.status-ok`, `.status-warning`, `.status-error`, `.status-info`, `.status-neutral` | Healthy, degraded, restart-required, or unavailable; announced with `role="status"`. Degraded credential states list their human-readable reason beneath the status. |
+| URL endpoint list | `.node-list`, `.node-item` | Responsive flex rows | The list sets `--code-block-flex` and `--code-block-min-width` on its URL code blocks so long endpoints fit beside their status badges without a cross-component selector. |
 | Owner token management | `.token-management-layout`, `.token-list`, `.token-actions`, `.token-primary`, `.token-browser`, `.token-linked`, `.token-create`, `.token-revoke` | Primary, browser, and linked token sections | Raw token is shown only after creation, reveal, or rotation; destructive actions require confirmation. |
+| Theme button | `.theme-button` with the shared `.icon` component | Header theme modes | Sets `--theme-button-icon-fill` and `--theme-button-icon-stroke` so the icon component renders the theme symbol without a cross-component selector. |
 | Preferences actions | `.preferences-actions`, `.preferences-reset` | Destructive reset action | Reset confirmation uses the native popover open state and submits only its Erase action. |
-| Contact honeypot | `.honeypot`, `.honeypot-field` | None | Visually off-screen, `aria-hidden`, `tabindex="-1"`, enabled for form submission, and excluded from keyboard navigation. |
+| Contact honeypot | `.honeypot`, `.honeypot-field` | None | Visually off-screen using `--component-honeypot-offset`, `aria-hidden`, `tabindex="-1"`, enabled for form submission, and excluded from keyboard navigation. |
 | Visitor feedback | `.flash-message`, `.toast-flash` | `.flash-success`, `.flash-info`, `.flash-warning`, `.flash-error` | One-time redirect feedback uses `.toast-visible` while entering and `.toast-removing` when dismissed; errors use `role="alert"` and other messages use `role="status"`. |
-| Submit loading label | `.submit-loading-original`, `.submit-loading-text` inside `.btn[data-action="submit-loading"]` | None | The button's `is-loading` state shows the translated action label while preserving its width. |
+| Submit loading label | `.submit-loading-text` inside a submitting `.btn` | None | The `is-loading` state shows the translated action label while preserving the button width; its spinner alignment uses `--component-button-loading-icon-offset`; the original child nodes return when the page is restored. |
 | Update banner | `.update-banner` inside `.banner-dock` | None | Hidden until an installed-app update is available; labels are translated by the server. |
-| Component gallery preview | `.gallery-preview` | Dark/light/automatic theme and left-to-right/right-to-left direction | Debug-only fixture wrapper for component and layout conformance; `.is-closing` is the modal exit state. |
+| Component gallery preview | `.gallery-preview`, `.gallery-links`, `.gallery-hover`, `.gallery-active`, `.gallery-focus`, `.gallery-disabled`, `.gallery-loading` | Dark/light/automatic theme and left-to-right/right-to-left direction | Debug-only fixture wrapper for component and layout conformance; gallery state classes provide stable interaction targets and `.is-closing` is the modal exit state. The `pages` layer sets documented component properties `--section-card-min-width`, `--section-card-padding-inline`, `--toast-position`, `--toast-flex-wrap`, `--toast-opacity`, `--toast-transform`, `--toast-removing-transform`, `--toast-rtl-transform`, `--toast-transition`, `--toast-gap`, `--toast-padding`, `--nav-link-min-width`, `--nav-link-max-width`, `--nav-link-overflow-wrap`, `--toggle-min-width`, `--toggle-max-width`, `--toggle-flex-wrap`, and `--toggle-track-flex` on the preview wrapper. |
 | Page heading | `.page-title`, `.page-lead` inside `.page-header` | None | Optional lead text follows the page title. |
 | Footer link | `.site-footer-link` | None | Links retain the shared minimum touch target. |
-| Copy button | `.copy-btn` | None | `.copied` is a transient success state after copying to the clipboard. |
+| Copy button | `.copy-btn` | None | `.is-copied` is a transient success state after copying to the clipboard. |
+| Copyable long values | `.copy-value`, `.onion-address`, `.i2p-address` | None | Values next to a copy control stay on one line in a horizontally scrollable box, so long credentials and overlay addresses never widen or wrap the page. |
 | Cookie preference cancel action | `.cookie-preferences-cancel` | Secondary button | Visible only when JavaScript upgrades the native dialog; no-JavaScript form remains available. |
+| Form help text | `.form-help` | None | Supporting text stays readable beneath its associated field in every theme. |
+| Contact review | `.contact-review` | None | The review step keeps its confirmation content within the page container. |
+
+### JavaScript features
+
+No project-defined JavaScript.

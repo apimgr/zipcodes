@@ -133,6 +133,10 @@ This software embeds the following third-party Go dependencies. The linked licen
 | `github.com/hashicorp/hcl` | `v1.0.0` | MPL-2.0 | [License](https://github.com/hashicorp/hcl/blob/v1.0.0/LICENSE) |
 | `github.com/huaweicloud/huaweicloud-sdk-go-v3` | `v0.1.220` | BSD-2-Clause | [License](https://github.com/huaweicloud/huaweicloud-sdk-go-v3/blob/v0.1.220/LICENSE) |
 | `github.com/infobloxopen/infoblox-go-client/v2` | `v2.12.0` | Apache-2.0 | [License](https://github.com/infobloxopen/infoblox-go-client/blob/v2.12.0/LICENSE) |
+| `github.com/jackc/pgpassfile` | `v1.0.0` | MIT | [License](https://github.com/jackc/pgpassfile/blob/v1.0.0/LICENSE) |
+| `github.com/jackc/pgservicefile` | `5a60cdf6a761` | MIT | [License](https://github.com/jackc/pgservicefile/blob/5a60cdf6a761/LICENSE) |
+| `github.com/jackc/pgx/v5` | `v5.9.2` | MIT | [License](https://github.com/jackc/pgx/blob/v5.9.2/LICENSE) |
+| `github.com/jackc/puddle/v2` | `v2.2.2` | MIT | [License](https://github.com/jackc/puddle/blob/v2.2.2/LICENSE) |
 | `github.com/jcmturner/aescts/v2` | `v2.0.0` | Apache-2.0 | [License](https://github.com/jcmturner/aescts/blob/v2.0.0/v2/LICENSE) |
 | `github.com/jcmturner/dnsutils/v2` | `v2.0.0` | Apache-2.0 | [License](https://github.com/jcmturner/dnsutils/blob/v2.0.0/v2/LICENSE) |
 | `github.com/jcmturner/gofork` | `v1.7.6` | BSD-3-Clause | [License](https://github.com/jcmturner/gofork/blob/v1.7.6/LICENSE) |
@@ -241,7 +245,8 @@ This software embeds the following third-party Go dependencies. The linked licen
 | `golang.org/x/crypto` | `v0.58.0` | BSD-3-Clause | [License](https://cs.opensource.google/go/x/crypto/+/v0.58.0:LICENSE) |
 | `golang.org/x/net` | `v0.62.0` | BSD-3-Clause | [License](https://cs.opensource.google/go/x/net/+/v0.62.0:LICENSE) |
 | `golang.org/x/oauth2` | `v0.37.0` | BSD-3-Clause | [License](https://cs.opensource.google/go/x/oauth2/+/v0.37.0:LICENSE) |
-| `golang.org/x/sync/singleflight` | `v0.24.0` | BSD-3-Clause | [License](https://cs.opensource.google/go/x/sync/+/v0.24.0:LICENSE) |
+| `golang.org/x/sync` | `v0.25.0` | BSD-3-Clause | [License](https://cs.opensource.google/go/x/sync/+/v0.25.0:LICENSE) |
+| `golang.org/x/sync/singleflight` | `v0.25.0` | BSD-3-Clause | [License](https://cs.opensource.google/go/x/sync/+/v0.25.0:LICENSE) |
 | `golang.org/x/sys` | `v0.49.0` | BSD-3-Clause | [License](https://cs.opensource.google/go/x/sys/+/v0.49.0:LICENSE) |
 | `golang.org/x/term` | `v0.47.0` | BSD-3-Clause | [License](https://cs.opensource.google/go/x/term/+/v0.47.0:LICENSE) |
 | `golang.org/x/text` | `v0.43.0` | BSD-3-Clause | [License](https://cs.opensource.google/go/x/text/+/v0.43.0:LICENSE) |
