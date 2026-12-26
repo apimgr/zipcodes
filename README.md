@@ -98,13 +98,16 @@ Run `zipcodes --help` for server options. On first start, the server creates its
 Install the `zipcodes-cli` binary for your operating system and architecture from the same release page. Choose a server explicitly; this project does not define a hosted endpoint.
 
 ```sh
-zipcodes-cli --server https://YOUR_SERVER 90210
+zipcodes-cli --server https://YOUR_SERVER lookup 90210
+zipcodes-cli --server https://YOUR_SERVER --format json lookup 90210
+zipcodes-cli --server https://YOUR_SERVER Beverly Hills
+zipcodes-cli --server https://YOUR_SERVER --limit 10 Beverly Hills
 zipcodes-cli --server https://YOUR_SERVER api GET '/api/v1/zipcodes/nearby?zip=90210&radius=10'
 ```
 
 Replace `https://YOUR_SERVER` with the URL of the server you operate. This project does not provide a hosted API endpoint.
 
-With no command in an interactive terminal, a GUI-enabled build opens its GUI when a local display is available; otherwise the client opens its TUI. First-run setup can save the connection to the selected config and, for a named profile, copy it to the default config. The GUI also offers per-user automatic login startup. The native GUI does not yet expose operating-system screen-reader accessibility APIs. The full-screen TUI redraws and is not the screen-reader path; use the CLI commands below, which provide plain, line-oriented output. `--theme dark|light|auto` selects the terminal theme, and `--update check` or `--update yes` checks or installs a verified client update. Optional GUI builds are separate `zipcodes-cli-gui-{os}-{arch}` release files. See the [CLI reference](docs/cli.md) for options, configuration, and token use.
+With no command in an interactive terminal, a GUI-enabled build opens its GUI when a local display is available; otherwise the client opens its TUI. First-run setup can save the connection to the selected config and, for a named profile, copy it to the default config. The GUI also offers per-user automatic login startup. The native GUI does not yet expose operating-system screen-reader accessibility APIs. The full-screen TUI redraws and is not the screen-reader path; use the CLI commands below, which provide plain, line-oriented output. Set `tui.theme` in `cli.yml` to `dark`, `light`, or `system`; system mode follows `COLORFGBG` and defaults to dark when terminal detection is unavailable. `--update check` or `--update yes` checks or installs a verified client update. Optional GUI builds are separate `zipcodes-cli-gui-{os}-{arch}` release files. See the [CLI reference](docs/cli.md) for options, configuration, and token use.
 
 ## Configuration
 

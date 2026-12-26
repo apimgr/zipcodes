@@ -17,12 +17,12 @@ Open `http://172.17.0.1:64580/` on the Docker host. The search page works withou
 The companion CLI connects to an explicitly configured server:
 
 ```sh
-zipcodes-cli --server https://YOUR_SERVER 90210
+zipcodes-cli --server https://YOUR_SERVER lookup 90210
 ```
 
 Replace `https://YOUR_SERVER` with the URL of the server you operate; this project does not provide a hosted endpoint.
 
-Run `zipcodes-cli` without arguments in an interactive terminal for repeated lookups. In scripts or non-interactive shells, provide one five-digit ZIP code.
+Run `zipcodes-cli` without arguments in an interactive terminal for repeated lookups. In scripts or non-interactive shells, use `lookup ZIPCODE` for an exact lookup or pass bare text for a search query.
 
 ## Product data
 

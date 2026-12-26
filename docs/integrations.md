@@ -52,7 +52,7 @@ Built-in operator templates are embedded under `src/server/template/email/`. Ove
 
 Callers translate subject and body strings before rendering, then supply the translated values as ordinary variables. The template engine does not execute translation functions. Integrations should pass event context through the notification event hooks and must keep recipient selection in the owning security/contact subsystem.
 
-Scheduled task failures send the `scheduler_error` template when that event is enabled. Backup and SSL renewal failures use their dedicated templates when enabled, preventing duplicate generic failure messages.
+Scheduled task failure email is sent only after its final retry, or immediately when retries are disabled, and at most once per task name every 24 hours while failures continue. A successful run resets the limit. GeoIP, blocklist, and CVE update tasks log the first two consecutive failed runs and begin email on the third. Backup and SSL renewal failures use their dedicated templates when enabled; other eligible tasks use `scheduler_error`.
 
 ## Monitoring
 
