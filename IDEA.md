@@ -36,7 +36,7 @@ owner_token: zipcodes_owner_token_qwhzkfta
 
 ### Homepage
 
-- Title: `Zipcodes API` (the `app_name` default).
+- Title: the configured localized tagline, or translated “Home” when no tagline is configured; never the app name.
 - Description: use the configured tagline, with the localized welcome description as the fallback.
 - Section `search` — title: “Explore ZIP codes”; description: “Use the tools below to find ZIP code records.”
   - Item `search` — label: “Search ZIP codes”; URL: `/search`; description: “Find records by ZIP code, city, state, or distance.”

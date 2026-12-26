@@ -1,6 +1,6 @@
 # Translation guide
 
-The application uses JSON locale catalogs embedded in its Go binaries. English (`en.json`) is the source catalog; translators work in a copy for their language and never translate or rename keys. The current catalog set has six languages. The supported-language registry, locale files, and this list must stay in sync.
+The application uses JSON locale catalogs embedded in its Go binaries. Web pages render translated text on the server; locale catalogs are not exposed through a browser JSON route. English (`en.json`) is the source catalog; translators work in a copy for their language and never translate or rename keys. The current catalog set has six languages. The supported-language registry, locale files, and this list must stay in sync.
 
 | Code | Language | Direction |
 |---|---|---|
