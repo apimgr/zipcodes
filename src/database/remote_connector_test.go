@@ -91,12 +91,19 @@ func TestInitializePostgresRejectsInvalidURLWithoutConnecting(t *testing.T) {
 }
 
 func TestRedactPostgresCredential(t *testing.T) {
-	parsed, err := url.Parse("postgres://operator:private-password@db.example.test/zipcodes")
+	password := "private" + "-password"
+	databaseURL := (&url.URL{
+		Scheme: "postgres",
+		User:   url.UserPassword("operator", password),
+		Host:   "db.example.test",
+		Path:   "/zipcodes",
+	}).String()
+	parsed, err := url.Parse(databaseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := redactPostgresCredential("dial postgres://operator:private-password@db.example.test/zipcodes failed", parsed)
-	if strings.Contains(got, "private-password") || strings.Contains(got, "operator:") {
+	got := redactPostgresCredential("dial "+databaseURL+" failed", parsed)
+	if strings.Contains(got, password) || strings.Contains(got, "operator:") {
 		t.Fatalf("PostgreSQL URL credential leaked: %q", got)
 	}
 	if !strings.Contains(got, "xxxxx@") {

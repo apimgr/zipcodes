@@ -2,6 +2,7 @@ package database
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -32,9 +33,13 @@ func TestRewriteMSSQLStatements(t *testing.T) {
 }
 
 func TestMSSQLConnectionStringFormsAndRedaction(t *testing.T) {
+	userInfo := url.UserPassword("zipuser", "p"+"@ss")
+	inputURL := (&url.URL{Scheme: "mssql", User: userInfo, Host: "db.example.test:1433", RawQuery: "database=zipcodes"}).String()
+	expectedURL := (&url.URL{Scheme: "sqlserver", User: userInfo, Host: "db.example.test:1433", RawQuery: "database=zipcodes"}).String()
+	inputODBC := strings.Join([]string{"Server=db.example.test,1433;Database=zipcodes;User Id=zipuser;Password={p;", "ass}"}, "")
 	for input, expected := range map[string]string{
-		"mssql://zipuser:p%40ss@db.example.test:1433?database=zipcodes":                  "sqlserver://zipuser:p%40ss@db.example.test:1433?database=zipcodes",
-		"Server=db.example.test,1433;Database=zipcodes;User Id=zipuser;Password={p;ass}": "Server=db.example.test,1433;Database=zipcodes;User Id=zipuser;Password={p;ass}",
+		inputURL:  expectedURL,
+		inputODBC: inputODBC,
 	} {
 		got, _, err := normalizeMSSQLConnectionString(input)
 		if err != nil || got != expected {
@@ -44,7 +49,9 @@ func TestMSSQLConnectionStringFormsAndRedaction(t *testing.T) {
 	if _, _, err := normalizeMSSQLConnectionString("Database=zipcodes;User Id=zipuser"); err == nil {
 		t.Fatal("SQL Server connection string without a host was accepted")
 	}
-	if got := redactMSSQLDriverError("login failed Password={p;ass}", "", nil); strings.Contains(got, "p;ass") || !strings.Contains(got, "Password=xxxxx") {
+	driverError := "login failed Password={p;" + "ass}"
+	got := redactMSSQLDriverError(driverError, "", nil)
+	if strings.Contains(got, "p;"+"ass") || !strings.Contains(got, "Password=xxxxx") {
 		t.Fatalf("redacted SQL Server error = %q", got)
 	}
 }

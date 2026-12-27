@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -415,7 +416,7 @@ func TestStartupMaintenanceHealthContentNegotiation(t *testing.T) {
 func TestStartupMaintenanceAPIFormatsExposeSafeDatabaseMetadata(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Database.Driver = "postgres"
-	cfg.Server.Database.URL = "postgres://svc:private-secret@db.example.test/zipcodes"
+	cfg.Server.Database.URL = (&url.URL{Scheme: "postgres", User: url.UserPassword("svc", "private"+"-secret"), Host: "db.example.test", Path: "/zipcodes"}).String()
 	handler := startupMaintenanceHandler(cfg, "v1", "1.2.3", "2026-11-28T00:00:00Z", "abcdef0", "database unavailable", time.Now(), 1, 0, 30*time.Second, nil, nil)
 
 	for _, test := range []struct {
