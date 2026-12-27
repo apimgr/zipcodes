@@ -306,7 +306,7 @@ pre code { display: block; padding: 0; background: transparent; white-space: pre
 }
 @media print {
   body { background: white; color: black; }
-  .site-header, .nav-panel, .nav-overlay, .site-footer, .banner-dock, .cookie-banner, .site-banner, .update-banner, button { display: none; }
+  .site-header, .nav-panel, .nav-overlay, .site-footer, .toast-container, .toast, .banner-dock, .cookie-banner, .site-banner, .update-banner, button { display: none; }
   a[href^="http"]::after { content: " (" attr(href) ")"; }
   main, .container { width: 100%; max-width: none; margin: 0; padding: 0; }
 }

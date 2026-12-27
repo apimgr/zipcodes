@@ -37,6 +37,11 @@ func TestEmbeddedStylesheetsMeetArchitectureConstraints(t *testing.T) {
 			t.Errorf("%s:%d contains a template action in a plain CSS file", stylesheet, sourceLine(data, offset))
 			return nil
 		}
+		if path.Base(stylesheet) == "common.css" {
+			for _, violation := range cssMediaBehaviorViolations(data) {
+				t.Errorf("%s:%d %s", stylesheet, violation.line, violation.message)
+			}
+		}
 		parser := css.NewParser(parse.NewInput(bytes.NewReader(data)), false)
 		layer := ""
 		layerParents := make([]string, 0, 4)
@@ -83,15 +88,15 @@ func TestEmbeddedStylesheetsMeetArchitectureConstraints(t *testing.T) {
 					importantParents = importantParents[:len(importantParents)-1]
 				}
 			case css.BeginRulesetGrammar:
-			selector := strings.TrimSpace(string(value) + cssTokensString(parser.Values()))
-			checkCSSRuleset(t, stylesheet, data, parser.Offset(), layer, selector)
-			if strings.Contains(selector, ":focus-visible") {
-				location := fmt.Sprintf("%s:%d", stylesheet, sourceLine(data, parser.Offset()))
-				if isSharedCSSFocusVisibleRule(layer, selector) {
-					focusVisibleRules = append(focusVisibleRules, location)
+				selector := strings.TrimSpace(string(value) + cssTokensString(parser.Values()))
+				checkCSSRuleset(t, stylesheet, data, parser.Offset(), layer, selector)
+				if strings.Contains(selector, ":focus-visible") {
+					location := fmt.Sprintf("%s:%d", stylesheet, sourceLine(data, parser.Offset()))
+					if isSharedCSSFocusVisibleRule(layer, selector) {
+						focusVisibleRules = append(focusVisibleRules, location)
+					}
 				}
-			}
-			selectors = append(selectors, selector)
+				selectors = append(selectors, selector)
 			case css.EndRulesetGrammar:
 				if len(selectors) > 0 {
 					selectors = selectors[:len(selectors)-1]
@@ -113,6 +118,193 @@ func TestEmbeddedStylesheetsMeetArchitectureConstraints(t *testing.T) {
 	}
 	if !focusVisibleRingFound {
 		t.Error("base :focus-visible rule must draw the shared --focus-ring token")
+	}
+}
+
+type cssMediaDeclaration struct {
+	query    string
+	layer    string
+	selector string
+	property string
+	value    string
+	line     int
+}
+
+type cssMediaFrame struct {
+	query string
+	layer string
+}
+
+type cssMediaViolation struct {
+	line    int
+	message string
+}
+
+func cssMediaBehaviorViolations(source []byte) []cssMediaViolation {
+	parser := css.NewParser(parse.NewInput(bytes.NewReader(source)), false)
+	frames := make([]cssMediaFrame, 0, 4)
+	rules := make([]cssMediaDeclaration, 0, 16)
+	selectors := make([]string, 0, 2)
+	layer := ""
+	query := ""
+	mediaLines := map[string]int{}
+	for {
+		grammar, _, value := parser.Next()
+		if grammar == css.ErrorGrammar {
+			break
+		}
+		switch grammar {
+		case css.BeginAtRuleGrammar:
+			frames = append(frames, cssMediaFrame{query: query, layer: layer})
+			atRule := strings.ToLower(strings.TrimSpace(string(value) + cssTokensString(parser.Values())))
+			if strings.HasPrefix(atRule, "@layer ") {
+				layer = strings.TrimSpace(strings.TrimPrefix(atRule, "@layer "))
+			}
+			if printOverride, reducedMotionOverride := cssImportantOverrideMedia(atRule); printOverride || reducedMotionOverride {
+				if printOverride {
+					query = "@media print"
+				} else {
+					query = "@media (prefers-reduced-motion: reduce)"
+				}
+				mediaLines[query] = sourceLine(source, parser.Offset())
+			}
+		case css.EndAtRuleGrammar:
+			if len(frames) > 0 {
+				frame := frames[len(frames)-1]
+				frames = frames[:len(frames)-1]
+				query, layer = frame.query, frame.layer
+			}
+		case css.BeginRulesetGrammar:
+			selectors = append(selectors, strings.TrimSpace(string(value)+cssTokensString(parser.Values())))
+		case css.EndRulesetGrammar:
+			if len(selectors) > 0 {
+				selectors = selectors[:len(selectors)-1]
+			}
+		case css.DeclarationGrammar, css.CustomPropertyGrammar:
+			if query == "" || len(selectors) == 0 {
+				continue
+			}
+			rules = append(rules, cssMediaDeclaration{
+				query:    query,
+				layer:    layer,
+				selector: selectors[len(selectors)-1],
+				property: strings.ToLower(strings.TrimSpace(string(value))),
+				value:    strings.ToLower(strings.TrimSpace(cssTokensString(parser.Values()))),
+				line:     sourceLine(source, parser.Offset()),
+			})
+		}
+	}
+
+	var violations []cssMediaViolation
+	reducedQuery := "@media (prefers-reduced-motion: reduce)"
+	printQuery := "@media print"
+	reducedLine := mediaLines[reducedQuery]
+	printLine := mediaLines[printQuery]
+	if reducedLine == 0 {
+		reducedLine = 1
+	}
+	if printLine == 0 {
+		printLine = 1
+	}
+	if !hasCSSMediaDeclaration(rules, reducedQuery, "utilities", "*", "animation", "none") ||
+		!hasCSSMediaDeclaration(rules, reducedQuery, "utilities", "*", "transition", "none") {
+		violations = append(violations, cssMediaViolation{line: reducedLine, message: "reduced-motion utilities must remove animation and transition for every element"})
+	}
+	if !hasCSSMediaDeclaration(rules, reducedQuery, "utilities", "*", "scroll-behavior", "auto") {
+		violations = append(violations, cssMediaViolation{line: reducedLine, message: "reduced-motion utilities must set scroll-behavior to auto"})
+	}
+	if !hasCSSMediaDeclaration(rules, printQuery, "utilities", "body", "background", "white") ||
+		!hasCSSMediaDeclaration(rules, printQuery, "utilities", "body", "color", "black") {
+		violations = append(violations, cssMediaViolation{line: printLine, message: "print utilities must use a white background and black text"})
+	}
+	for _, selector := range []string{".site-header", ".nav-panel", ".nav-overlay", ".toast-container", ".banner-dock", ".cookie-banner", ".site-banner", ".update-banner"} {
+		if !hasCSSMediaDeclaration(rules, printQuery, "utilities", selector, "display", "none") {
+			violations = append(violations, cssMediaViolation{line: printLine, message: "print utilities must hide " + selector})
+		}
+	}
+	if !hasCSSMediaDeclarationContaining(rules, printQuery, "utilities", "a[href^=\"http\"]::after", "content", "attr(href)") {
+		violations = append(violations, cssMediaViolation{line: printLine, message: "print utilities must show HTTP link URLs"})
+	}
+	return violations
+}
+
+func hasCSSMediaDeclaration(rules []cssMediaDeclaration, query, layer, selector, property, value string) bool {
+	for _, rule := range rules {
+		if rule.query == query && rule.layer == layer && rule.property == property && rule.value == value && cssSelectorListContains(rule.selector, selector) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCSSMediaDeclarationContaining(rules []cssMediaDeclaration, query, layer, selector, property, value string) bool {
+	for _, rule := range rules {
+		if rule.query == query && rule.layer == layer && rule.property == property && strings.Contains(rule.value, value) && cssSelectorListContains(rule.selector, selector) {
+			return true
+		}
+	}
+	return false
+}
+
+func cssSelectorListContains(selectorList, want string) bool {
+	for _, selector := range strings.Split(selectorList, ",") {
+		if strings.TrimSpace(selector) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestCSSMediaBehaviorRequirements(t *testing.T) {
+	valid := `@layer utilities {
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto; animation: none; transition: none; }
+}
+@media print {
+  body { background: white; color: black; }
+  .site-header, .nav-panel, .nav-overlay, .toast-container, .banner-dock, .cookie-banner, .site-banner, .update-banner { display: none; }
+  a[href^="http"]::after { content: " (" attr(href) ")"; }
+}
+}`
+	if violations := cssMediaBehaviorViolations([]byte(valid)); len(violations) != 0 {
+		t.Fatalf("valid motion and print rules were rejected: %+v", violations)
+	}
+
+	for _, test := range []struct {
+		name    string
+		badCSS  string
+		message string
+	}{
+		{
+			name:    "reduced motion",
+			badCSS:  strings.Replace(valid, "animation: none", "animation: running", 1),
+			message: "reduced-motion utilities must remove animation and transition",
+		},
+		{
+			name:    "print colors",
+			badCSS:  strings.Replace(valid, "background: white", "background: var(--color-bg)", 1),
+			message: "print utilities must use a white background and black text",
+		},
+		{
+			name:    "print toasts",
+			badCSS:  strings.Replace(valid, ".nav-overlay, .toast-container,", ".nav-overlay,", 1),
+			message: "print utilities must hide .toast-container",
+		},
+		{
+			name:    "print link URLs",
+			badCSS:  strings.Replace(valid, `content: " (" attr(href) ")"`, "content: none", 1),
+			message: "print utilities must show HTTP link URLs",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			violations := cssMediaBehaviorViolations([]byte(test.badCSS))
+			for _, violation := range violations {
+				if strings.Contains(violation.message, test.message) {
+					return
+				}
+			}
+			t.Fatalf("CSS media contract did not report %q: %+v", test.message, violations)
+		})
 	}
 }
 
