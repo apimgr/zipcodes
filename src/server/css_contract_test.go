@@ -222,8 +222,8 @@ func cssMediaBehaviorViolations(source []byte) []cssMediaViolation {
 			violations = append(violations, cssMediaViolation{line: printLine, message: "print utilities must hide " + selector})
 		}
 	}
-	if !hasCSSMediaDeclarationContaining(rules, printQuery, "utilities", "a[href^=\"http\"]::after", "content", "attr(href)") {
-		violations = append(violations, cssMediaViolation{line: printLine, message: "print utilities must show HTTP link URLs"})
+	if !hasCSSMediaDeclarationContaining(rules, printQuery, "utilities", "a[href]::after", "content", "attr(href)") {
+		violations = append(violations, cssMediaViolation{line: printLine, message: "print utilities must show link URLs"})
 	}
 	return violations
 }
@@ -263,7 +263,7 @@ func TestCSSMediaBehaviorRequirements(t *testing.T) {
 @media print {
   body { background: white; color: black; }
   .site-header, .nav-panel, .nav-overlay, .toast-container, .banner-dock, .cookie-banner, .site-banner, .update-banner { display: none; }
-  a[href^="http"]::after { content: " (" attr(href) ")"; }
+  a[href]::after { content: " (" attr(href) ")"; }
 }
 }`
 	if violations := cssMediaBehaviorViolations([]byte(valid)); len(violations) != 0 {
@@ -293,7 +293,7 @@ func TestCSSMediaBehaviorRequirements(t *testing.T) {
 		{
 			name:    "print link URLs",
 			badCSS:  strings.Replace(valid, `content: " (" attr(href) ")"`, "content: none", 1),
-			message: "print utilities must show HTTP link URLs",
+			message: "print utilities must show link URLs",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
