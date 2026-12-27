@@ -121,6 +121,7 @@ No product-specific exception to AI.md. Public ZIP and GeoIP lookups are read-on
 | Component | Block and elements | Variants | States |
 |-----------|-------------------|----------|--------|
 | ZIP service status | `.status-banner`, `.status-icon`, `.status-text` | `.status-ok`, `.status-warning`, `.status-error`, `.status-info`, `.status-neutral` | Healthy, degraded, restart-required, or unavailable; announced with `role="status"`. Degraded credential states list their human-readable reason beneath the status. |
+| Health refresh | `.health-refresh`, `.auto-refresh` | Manual same-URL refresh; 30-second automatic refresh with Pause/Resume | The manual link and localized last-checked timestamp work without JavaScript. The `app.js` enhancement starts paused for reduced-motion or previously paused visitors; the countdown is not a live region. |
 | URL endpoint list | `.node-list`, `.node-item` | Responsive flex rows | The list sets `--code-block-flex` and `--code-block-min-width` on its URL code blocks so long endpoints fit beside their status badges without a cross-component selector. |
 | Owner token management | `.token-management-layout`, `.token-list`, `.token-actions`, `.token-primary`, `.token-browser`, `.token-linked`, `.token-create`, `.token-revoke` | Primary, browser, and linked token sections | Raw token is shown only after creation, reveal, or rotation; destructive actions require confirmation. |
 | Theme button | `.theme-button` with the shared `.icon` component | Header theme modes | Sets `--theme-button-icon-fill` and `--theme-button-icon-stroke` so the icon component renders the theme symbol without a cross-component selector. |
@@ -140,4 +141,6 @@ No product-specific exception to AI.md. Public ZIP and GeoIP lookups are read-on
 
 ### JavaScript features
 
-No project-defined JavaScript.
+| Feature | File | Page | User action and why HTML/CSS cannot do it |
+|---------|------|------|-------------------------------------------|
+| Health page auto-refresh | `static/js/app.js` | `/server/healthz` | Visitors can pause or resume the 30-second page refresh; JavaScript is required to refresh in place and honor the reduced-motion preference. The manual same-URL refresh link remains available without JavaScript. |
