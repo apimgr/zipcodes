@@ -1,8 +1,10 @@
 package config
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -270,16 +272,15 @@ func TestEnsureContactWebhookSecrets(t *testing.T) {
 
 func TestCanonicalLogConfiguration(t *testing.T) {
 	cfg := DefaultConfig()
-	if err := yaml.Unmarshal([]byte(`server:
-  logs:
-    level: debug
-    access:
-      format: json
-      rotate: never
-    audit:
-      enabled: false
-      format: json
-      group: audit-readers
+	if err := yaml.Unmarshal([]byte(`log:
+  level: debug
+  access:
+    type: json
+    rotate: never
+  audit:
+    enabled: false
+    type: json
+    group: audit-readers
 `), cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -291,6 +292,226 @@ func TestCanonicalLogConfiguration(t *testing.T) {
 	}
 	if cfg.Server.Logs.Audit.Group != "audit-readers" {
 		t.Fatalf("audit group = %q", cfg.Server.Logs.Audit.Group)
+	}
+	encoded, err := yaml.Marshal(DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]any
+	if err := yaml.Unmarshal(encoded, &root); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := root["log"]; !ok {
+		t.Fatal("default YAML does not expose top-level log configuration")
+	}
+	server, _ := root["server"].(map[string]any)
+	if _, ok := server["logs"]; ok {
+		t.Fatal("default YAML still exposes server.logs")
+	}
+	if _, ok := server["scheduler"]; ok {
+		t.Fatal("default YAML still exposes server.scheduler")
+	}
+	scheduler, _ := root["scheduler"].(map[string]any)
+	if _, ok := scheduler["tasks"]; ok {
+		t.Fatal("default YAML still nests scheduler tasks under tasks")
+	}
+	if _, ok := scheduler["geoip_update"]; !ok {
+		t.Fatal("default YAML is missing the top-level scheduler task keys")
+	}
+}
+
+func TestCanonicalSchedulerKeysBridgeToRuntime(t *testing.T) {
+	cfg := DefaultConfig()
+	if err := yaml.Unmarshal([]byte(`scheduler:
+  timezone: UTC
+  catch_up_window: 2h
+  geoip_update:
+    enabled: false
+    schedule: "0 4 * * 0"
+    retry_on_fail: true
+    retry_delay: 30m
+`), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.Scheduler.Timezone != "UTC" || cfg.Server.Scheduler.CatchUpWindow != "2h" || cfg.Server.Scheduler.Tasks["geoip_update"].Enabled || cfg.Server.Scheduler.Tasks["geoip_update"].Schedule != "0 4 * * 0" {
+		t.Fatalf("canonical scheduler config was not bridged to runtime: %#v", cfg.Server.Scheduler)
+	}
+	encoded, err := yaml.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]any
+	if err := yaml.Unmarshal(encoded, &root); err != nil {
+		t.Fatal(err)
+	}
+	scheduler, _ := root["scheduler"].(map[string]any)
+	if _, ok := scheduler["tasks"]; ok {
+		t.Fatalf("canonical scheduler tasks were serialized under tasks: %#v", scheduler)
+	}
+	if task, ok := scheduler["geoip_update"].(map[string]any); !ok || task["enabled"] != false || task["schedule"] != "0 4 * * 0" {
+		t.Fatalf("canonical scheduler task was not serialized: %#v", scheduler["geoip_update"])
+	}
+}
+
+func TestCanonicalNotifyKeysBridgeToRuntime(t *testing.T) {
+	cfg := DefaultConfig()
+	if err := yaml.Unmarshal([]byte(`notify:
+  webui:
+    position: bottom-left
+    duration: 4
+  email:
+    smtp_host: mail.example.test
+    smtp_port: 2525
+    smtp_username: relay-user
+    smtp_tls: starttls
+    from_name: ZIPCODES
+    from_email: mail@example.test
+    reply_to: reply@example.test
+    events_security_alert: false
+    events_backup_failed: true
+  database_error:
+    enabled: false
+    failures: 5
+    repeat: 2h
+  disk_low:
+    enabled: false
+    threshold_percent: 90
+    repeat: 3h
+`), cfg); err != nil {
+		t.Fatal(err)
+	}
+	notifications := cfg.Server.Notifications
+	if notifications.WebUI.Position != "bottom-left" || notifications.Email.SMTP.Host != "mail.example.test" || notifications.Email.SMTP.Port != 2525 || notifications.Email.SMTP.Username != "relay-user" || notifications.Email.SMTP.TLS != "starttls" || notifications.Email.From.Name != "ZIPCODES" || notifications.Email.From.Email != "mail@example.test" || notifications.Email.ReplyTo != "reply@example.test" {
+		t.Fatalf("canonical notify settings were not bridged to runtime: %#v", notifications)
+	}
+	if notifications.Email.Events.SecurityAlert || !notifications.Email.Events.BackupFailed || notifications.DatabaseError.Enabled || notifications.DiskLow.ThresholdPercent != 90 {
+		t.Fatalf("canonical notify switches were not bridged to runtime: %#v", notifications)
+	}
+	encoded, err := yaml.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]any
+	if err := yaml.Unmarshal(encoded, &root); err != nil {
+		t.Fatal(err)
+	}
+	server, _ := root["server"].(map[string]any)
+	if _, exists := server["notifications"]; exists {
+		t.Fatal("server.notifications was serialized beside canonical notify")
+	}
+	notify, _ := root["notify"].(map[string]any)
+	email, _ := notify["email"].(map[string]any)
+	if email["smtp_host"] != "mail.example.test" || email["smtp_port"] != 2525 || email["events_security_alert"] != false {
+		t.Fatalf("flattened notify keys were not serialized: %#v", email)
+	}
+	for _, nested := range []string{"smtp", "from", "events"} {
+		if _, exists := email[nested]; exists {
+			t.Fatalf("nested notify email group %q was serialized", nested)
+		}
+	}
+}
+
+func TestSMTPSecretUsesCanonicalNotifyPathAndReadsLegacyPath(t *testing.T) {
+	secrets := SecretsConfig{
+		Notify: SecretNotifyConfig{Email: SecretNotifyEmailConfig{SMTPPassword: "smtp-secret"}},
+		Server: SecretServerConfig{Notifications: SecretNotificationsConfig{Email: SecretEmailConfig{SMTP: SecretSMTPConfig{Password: "smtp-secret"}}}},
+	}
+	encoded, err := yaml.Marshal(secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]any
+	if err := yaml.Unmarshal(encoded, &root); err != nil {
+		t.Fatal(err)
+	}
+	server, _ := root["server"].(map[string]any)
+	if _, exists := server["notifications"]; exists {
+		t.Fatal("legacy server.notifications was serialized in secrets.yml")
+	}
+	notify, _ := root["notify"].(map[string]any)
+	email, _ := notify["email"].(map[string]any)
+	if email["smtp_password"] != "smtp-secret" {
+		t.Fatalf("canonical SMTP secret = %#v", email["smtp_password"])
+	}
+	var legacy SecretsConfig
+	if err := yaml.Unmarshal([]byte("server:\n  notifications:\n    email:\n      smtp:\n        password: legacy-secret\n"), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy.Notify.Email.SMTPPassword != "legacy-secret" || legacy.Server.Notifications.Email.SMTP.Password != "legacy-secret" {
+		t.Fatalf("legacy SMTP secret was not bridged: %#v", legacy)
+	}
+}
+
+func TestCanonicalMetricsLokiConfigurationUsesRootMetricsSection(t *testing.T) {
+	cfg := DefaultConfig()
+	if err := yaml.Unmarshal([]byte(`metrics:
+  loki:
+    enabled: true
+    url: https://logs.example.test/loki/api/v1/push
+    debug: true
+    tenant: example
+    environment: production
+  allow_unauthenticated: true
+`), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Server.Logs.Remote.Loki.Enabled || cfg.Server.Logs.Remote.Loki.PushURL != "https://logs.example.test/loki/api/v1/push" || !cfg.Server.Logs.Remote.Loki.Debug || cfg.Server.Logs.Remote.Loki.TenantID != "example" || cfg.Server.Logs.Remote.Loki.Environment != "production" {
+		t.Fatalf("canonical Loki config was not bridged to runtime: %#v", cfg.Server.Logs.Remote.Loki)
+	}
+	if !cfg.Server.Metrics.Auth.AllowUnauthenticated {
+		t.Fatal("canonical metrics.allow_unauthenticated was not bridged to runtime")
+	}
+	encoded, err := yaml.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values map[string]any
+	if err := yaml.Unmarshal(encoded, &values); err != nil {
+		t.Fatal(err)
+	}
+	metrics, _ := values["metrics"].(map[string]any)
+	loki, _ := metrics["loki"].(map[string]any)
+	if loki["url"] != "https://logs.example.test/loki/api/v1/push" || loki["debug"] != true {
+		t.Fatalf("canonical Loki config was not serialized: %#v", loki)
+	}
+	server, _ := values["server"].(map[string]any)
+	if _, exists := server["metrics"]; exists {
+		t.Fatal("server.metrics was serialized beside canonical metrics")
+	}
+}
+
+func TestCanonicalSyslogTLSConfigurationUsesFlatKeys(t *testing.T) {
+	cfg := DefaultConfig()
+	if err := yaml.Unmarshal([]byte(`log:
+  syslog:
+    enabled: true
+    transport: tls
+    tls_verify_peer: false
+    tls_ca_file: ssl/collector-ca.pem
+    tls_client_cert_file: ssl/collector-client.pem
+    tls_client_key_file: ssl/collector-key.pem
+`), cfg); err != nil {
+		t.Fatal(err)
+	}
+	syslog := cfg.Log.Syslog
+	if !syslog.Enabled || syslog.TLSVerifyPeer || syslog.TLSCAFile != "ssl/collector-ca.pem" || syslog.TLSClientCert != "ssl/collector-client.pem" || syslog.TLSClientKey != "ssl/collector-key.pem" {
+		t.Fatalf("flat syslog TLS keys were not loaded: %#v", syslog)
+	}
+	encoded, err := yaml.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values map[string]any
+	if err := yaml.Unmarshal(encoded, &values); err != nil {
+		t.Fatal(err)
+	}
+	logConfig, _ := values["log"].(map[string]any)
+	syslogConfig, _ := logConfig["syslog"].(map[string]any)
+	if syslogConfig["tls_verify_peer"] != false || syslogConfig["tls_ca_file"] != "ssl/collector-ca.pem" || syslogConfig["tls_client_cert_file"] != "ssl/collector-client.pem" || syslogConfig["tls_client_key_file"] != "ssl/collector-key.pem" {
+		t.Fatalf("flat syslog TLS keys were not serialized: %#v", syslogConfig)
+	}
+	if _, exists := syslogConfig["tls"]; exists {
+		t.Fatalf("nested syslog TLS configuration was serialized: %#v", syslogConfig)
 	}
 }
 
@@ -309,7 +530,7 @@ func TestLoggingConfigValidationFallsBackToDefaults(t *testing.T) {
 
 func TestRemoteLoggingDefaultsAndValidation(t *testing.T) {
 	defaults := DefaultConfig().Server.Logs
-	if defaults.Remote.Loki.Enabled || defaults.Remote.Syslog.Enabled || defaults.Remote.Loki.QueueCapacity != 10000 || defaults.Remote.Syslog.QueueCapacity != 10000 || defaults.Remote.Syslog.TLS.VerifyPeer != true {
+	if defaults.Remote.Loki.Enabled || defaults.Remote.Syslog.Enabled || defaults.Remote.Loki.QueueCapacity != 10000 || defaults.Remote.Syslog.QueueCapacity != 10000 || defaults.Remote.Syslog.TLSVerifyPeer != true {
 		t.Fatalf("remote logging defaults = %#v", defaults.Remote)
 	}
 
@@ -443,13 +664,21 @@ func TestIPBlockCleanupTaskCannotBeDisabled(t *testing.T) {
 	}
 }
 
+func TestCookieKeyRotationDefaultScheduleIsMandatory(t *testing.T) {
+	cfg := DefaultConfig()
+	task := cfg.Server.Scheduler.Tasks["cookie_key_rotation"]
+	if !task.Enabled || task.Schedule != "20 3 * * *" {
+		t.Fatalf("cookie key rotation default = %#v", task)
+	}
+}
+
 func TestNonSkippableSchedulerTasksCannotBeDisabled(t *testing.T) {
 	cfg := DefaultConfig()
-	for _, name := range []string{"health_probe", "healthcheck_self", "i2p_health", "keyserver_retry", "log_rotation", "security_cleanup", "ssl_renewal", "token_cleanup", "tor_health"} {
+	for _, name := range []string{"cookie_key_rotation", "health_probe", "healthcheck_self", "i2p_health", "keyserver_retry", "log_rotation", "security_cleanup", "ssl_renewal", "token_cleanup", "tor_health"} {
 		cfg.Server.Scheduler.Tasks[name] = ScheduledTaskConfig{Enabled: false, Schedule: "@every 2h"}
 	}
 	validateConfig(cfg)
-	for _, name := range []string{"health_probe", "healthcheck_self", "i2p_health", "keyserver_retry", "log_rotation", "security_cleanup", "ssl_renewal", "token_cleanup", "tor_health"} {
+	for _, name := range []string{"cookie_key_rotation", "health_probe", "healthcheck_self", "i2p_health", "keyserver_retry", "log_rotation", "security_cleanup", "ssl_renewal", "token_cleanup", "tor_health"} {
 		if task := cfg.Server.Scheduler.Tasks[name]; !task.Enabled || task.Schedule != "@every 2h" {
 			t.Errorf("non-skippable task %s = %#v; want enabled with configured schedule preserved", name, task)
 		}
@@ -784,6 +1013,78 @@ func TestCanonicalWebConfigurationAndSEOValidation(t *testing.T) {
 	}
 }
 
+func TestWebCSRFConfigurationLoadsAndValidates(t *testing.T) {
+	defaults := DefaultConfig().Web.CSRF
+	if !defaults.Enabled || defaults.Secure != "auto" || len(defaults.ExemptPaths) != 0 {
+		t.Fatalf("CSRF defaults = %#v", defaults)
+	}
+	path := filepath.Join(t.TempDir(), "server.yml")
+	contents := "web:\n  csrf:\n    enabled: false\n    secure: 'true'\n    exempt_paths: [/external/*]\n"
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Web.CSRF.Enabled || cfg.Web.CSRF.Secure != "true" || !reflect.DeepEqual(cfg.Web.CSRF.ExemptPaths, []string{"/external/*"}) {
+		t.Fatalf("loaded CSRF config = %#v", cfg.Web.CSRF)
+	}
+
+	cfg.Web.CSRF.Secure = "sometimes"
+	cfg.Web.CSRF.ExemptPaths = []string{"/api/**", "https://example.test/hook", "/malformed/[", "/external/*"}
+	validateConfig(cfg)
+	if cfg.Web.CSRF.Secure != defaults.Secure || !reflect.DeepEqual(cfg.Web.CSRF.ExemptPaths, []string{"/external/*"}) {
+		t.Fatalf("invalid CSRF settings were not normalized: %#v", cfg.Web.CSRF)
+	}
+}
+
+func TestWebLLMsConfigurationValidatesCustomSections(t *testing.T) {
+	cfg := DefaultConfig()
+	if !cfg.Web.LLMs.IncludeEndpoints || cfg.Web.LLMs.IncludeSchemas || len(cfg.Web.LLMs.CustomSections) != 0 {
+		t.Fatalf("llms defaults = %#v", cfg.Web.LLMs)
+	}
+	cfg.Web.LLMs.IncludeEndpoints = false
+	cfg.Web.LLMs.IncludeSchemas = true
+	cfg.Web.LLMs.CustomSections = []WebLLMsCustomSection{
+		{Title: "  First  ", Content: "safe"},
+		{Title: "", Content: "empty title"},
+		{Title: strings.Repeat("x", 81), Content: "long title"},
+		{Title: "Long content", Content: strings.Repeat("x", 4097)},
+	}
+	for index := 0; index < 11; index++ {
+		cfg.Web.LLMs.CustomSections = append(cfg.Web.LLMs.CustomSections, WebLLMsCustomSection{Title: fmt.Sprintf("Section %d", index), Content: "valid"})
+	}
+	validateConfig(cfg)
+	if cfg.Web.LLMs.IncludeEndpoints || !cfg.Web.LLMs.IncludeSchemas {
+		t.Fatalf("llms flags were not preserved: %#v", cfg.Web.LLMs)
+	}
+	if len(cfg.Web.LLMs.CustomSections) != 10 {
+		t.Fatalf("validated custom section count = %d, want 10", len(cfg.Web.LLMs.CustomSections))
+	}
+	if cfg.Web.LLMs.CustomSections[0].Title != "First" {
+		t.Fatalf("custom section title was not trimmed: %q", cfg.Web.LLMs.CustomSections[0].Title)
+	}
+}
+
+func TestLoadWebLLMsConfigurationFromYAML(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.yml")
+	data := []byte("web:\n  llms:\n    include_endpoints: false\n    include_schemas: true\n    custom_sections:\n      - title: Operator notes\n        content: '[guide](https://docs.example.test)'\n")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Web.LLMs.IncludeEndpoints || !cfg.Web.LLMs.IncludeSchemas {
+		t.Fatalf("loaded llms flags = %#v", cfg.Web.LLMs)
+	}
+	if len(cfg.Web.LLMs.CustomSections) != 1 || cfg.Web.LLMs.CustomSections[0].Title != "Operator notes" || cfg.Web.LLMs.CustomSections[0].Content != "[guide](https://docs.example.test)" {
+		t.Fatalf("loaded llms custom sections = %#v", cfg.Web.LLMs.CustomSections)
+	}
+}
+
 func TestGeneratedServerConfigOmitsAreaSettings(t *testing.T) {
 	data := generateConfigYAML(DefaultConfig())
 	for _, forbidden := range []string{"branding:", "seo:", "web:", "web-ui:", "web-robots:", "web-security:", "cors:"} {
@@ -791,8 +1092,8 @@ func TestGeneratedServerConfigOmitsAreaSettings(t *testing.T) {
 			t.Errorf("generated server.yml contains area setting %q", forbidden)
 		}
 	}
-	if !strings.Contains(data, "pidfile: true") {
-		t.Fatal("generated server.yml omitted the enabled server.pidfile default")
+	if !strings.Contains(data, "pid: true") || strings.Contains(data, "pidfile:") {
+		t.Fatal("generated server.yml did not use the canonical server.pid key")
 	}
 }
 
@@ -1227,7 +1528,7 @@ func TestPersistServerModePreservesSettingsAndRejectsUnsafeInputs(t *testing.T) 
 	}
 }
 
-func TestPersistServerModeRejectsSymlink(t *testing.T) {
+func TestPersistServerModeWritesTargetAndPreservesSymlink(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("creating symlinks requires elevated privileges on Windows")
 	}
@@ -1240,8 +1541,71 @@ func TestPersistServerModeRejectsSymlink(t *testing.T) {
 	if err := os.Symlink(target, path); err != nil {
 		t.Fatal(err)
 	}
-	if err := PersistServerMode(path, "debug"); err == nil {
-		t.Fatal("PersistServerMode followed a symlink")
+	if err := PersistServerMode(path, "debug"); err != nil {
+		t.Fatalf("PersistServerMode() through symlink: %v", err)
+	}
+	linkInfo, err := os.Lstat(path)
+	if err != nil || linkInfo.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("server.yml path info = %v, error = %v; want original symlink", linkInfo, err)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || !strings.Contains(string(data), "mode: debug") {
+		t.Fatalf("resolved server.yml target = %q, error = %v; want updated mode", data, err)
+	}
+}
+
+func TestSaveConfigCreatesDanglingSymlinkTarget(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks requires elevated privileges on Windows")
+	}
+	configDir := t.TempDir()
+	targetDir := filepath.Join(t.TempDir(), "nested")
+	if err := os.MkdirAll(targetDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(configDir, "server.yml")
+	target := filepath.Join(targetDir, "server.yml")
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	if err := saveConfig(DefaultConfig(), path); err != nil {
+		t.Fatalf("saveConfig() through dangling symlink: %v", err)
+	}
+	linkInfo, err := os.Lstat(path)
+	if err != nil || linkInfo.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("server.yml path info = %v, error = %v; want original symlink", linkInfo, err)
+	}
+	if info, err := os.Stat(target); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("created target info = %v, error = %v; want mode 0600", info, err)
+	}
+}
+
+func TestPersistSettingRefusesNestedSymlinkDropIn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks requires elevated privileges on Windows")
+	}
+	configDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server:\n  port: 8080\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropInDir := filepath.Join(configDir, "server.d")
+	if err := os.Mkdir(dropInDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "linked.yml")
+	original := []byte("server:\n  port: 8123\n")
+	if err := os.WriteFile(target, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dropInDir, "linked.yml")); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	if err := PersistSetting(configDir, []string{"server", "port"}, "8124"); err == nil {
+		t.Fatal("PersistSetting wrote through a nested symlink drop-in")
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || !bytes.Equal(data, original) {
+		t.Fatalf("symlink drop-in target = %q, error = %v; want unchanged source", data, err)
 	}
 }
 

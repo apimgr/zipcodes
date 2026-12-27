@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	clientcommand "github.com/apimgr/zipcodes/src/client/command"
 	clientgui "github.com/apimgr/zipcodes/src/client/gui"
 	clienttui "github.com/apimgr/zipcodes/src/client/tui"
 	"github.com/apimgr/zipcodes/src/common/display"
@@ -39,8 +40,9 @@ var (
 )
 
 const (
-	projectName = "zipcodes"
-	internalOrg = "apimgr"
+	projectName        = "zipcodes"
+	internalOrg        = "apimgr"
+	defaultSearchLimit = 20
 )
 
 type cliConfig struct {
@@ -59,9 +61,6 @@ type cliConfig struct {
 	Display struct {
 		Mode string `yaml:"mode"`
 	} `yaml:"display"`
-	Theme struct {
-		Mode string `yaml:"mode"`
-	} `yaml:"theme"`
 	Output struct {
 		Format  string `yaml:"format"`
 		Color   string `yaml:"color"`
@@ -211,11 +210,12 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 	helpLanguage := resolveCLIHelpLanguage(args)
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	normalizedArgs := normalizeBooleanFlagArgs(args, "--debug")
+	normalizedArgs := normalizeBooleanFlagArgs(args, "--"+clientcommand.FlagDebug)
 	helpRequested := false
 	valueFlags := map[string]struct{}{
-		"server": {}, "token": {}, "token-file": {}, "config": {}, "output": {},
-		"color": {}, "lang": {}, "update": {}, "theme": {},
+		clientcommand.FlagServer: {}, clientcommand.FlagToken: {}, clientcommand.FlagTokenFile: {},
+		clientcommand.FlagConfig: {}, clientcommand.FlagFormat: {}, clientcommand.FlagColor: {},
+		clientcommand.FlagLanguage: {}, clientcommand.FlagUpdate: {},
 	}
 	for index := 0; index < len(normalizedArgs); index++ {
 		argument := normalizedArgs[index]
@@ -241,22 +241,33 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 			break
 		}
 	}
+	searchTerminator := hasLeadingOptionTerminator(normalizedArgs, valueFlags)
 	serverHelp := i18n.T(helpLanguage, "client.help.server", nil)
 	if isValidServerURL(OfficialSite) {
 		serverHelp = i18n.T(helpLanguage, "client.help.server_default", map[string]any{"url": OfficialSite})
 	}
-	serverFlag := flags.String("server", "", serverHelp)
-	tokenFlag := flags.String("token", "", i18n.T(helpLanguage, "client.help.token", nil))
-	tokenFileFlag := flags.String("token-file", "", i18n.T(helpLanguage, "client.help.token_file", nil))
-	configFlag := flags.String("config", "", i18n.T(helpLanguage, "client.help.config", nil))
-	outputFlag := flags.String("output", "", i18n.T(helpLanguage, "client.help.output", nil))
-	colorFlag := flags.String("color", "", i18n.T(helpLanguage, "client.help.color", nil))
-	languageFlag := flags.String("lang", "", i18n.T(helpLanguage, "client.help.language", nil))
-	updateFlag := flags.String("update", "", i18n.T(helpLanguage, "client.help.update", nil))
+	serverFlag := flags.String(clientcommand.FlagServer, "", serverHelp)
+	tokenFlag := flags.String(clientcommand.FlagToken, "", i18n.T(helpLanguage, "client.help.token", nil))
+	tokenFileFlag := flags.String(clientcommand.FlagTokenFile, "", i18n.T(helpLanguage, "client.help.token_file", nil))
+	configFlag := flags.String(clientcommand.FlagConfig, "", i18n.T(helpLanguage, "client.help.config", nil))
+	formatFlag := flags.String(clientcommand.FlagFormat, "", i18n.T(helpLanguage, "client.help.format", nil))
+	var searchLimit int
+	searchLimitProvided := false
+	flags.Func(clientcommand.FlagLimit, i18n.T(helpLanguage, "client.help.limit", nil), func(value string) error {
+		parsed, err := strconv.Atoi(value)
+		if err != nil {
+			return err
+		}
+		searchLimit = parsed
+		searchLimitProvided = true
+		return nil
+	})
+	colorFlag := flags.String(clientcommand.FlagColor, "", i18n.T(helpLanguage, "client.help.color", nil))
+	languageFlag := flags.String(clientcommand.FlagLanguage, "", i18n.T(helpLanguage, "client.help.language", nil))
+	updateFlag := flags.String(clientcommand.FlagUpdate, "", i18n.T(helpLanguage, "client.help.update", nil))
 	var debugFlag truthyFlag
-	flags.Var(&debugFlag, "debug", i18n.T(helpLanguage, "client.help.debug", nil))
-	themeFlag := flags.String("theme", "", i18n.T(helpLanguage, "client.help.theme", nil))
-	showVersion := flags.Bool("version", false, i18n.T(helpLanguage, "client.help.version", nil))
+	flags.Var(&debugFlag, clientcommand.FlagDebug, i18n.T(helpLanguage, "client.help.debug", nil))
+	showVersion := flags.Bool(clientcommand.FlagVersion, false, i18n.T(helpLanguage, "client.help.version", nil))
 	flags.BoolVar(showVersion, "v", false, i18n.T(helpLanguage, "client.help.version", nil))
 	flags.Usage = func() {
 		usageOutput := stderr
@@ -270,17 +281,12 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 		_, _ = fmt.Fprintln(usageOutput, i18n.T(helpLanguage, "client.help.interactive", values))
 		_, _ = fmt.Fprintln(usageOutput, i18n.T(helpLanguage, "client.help.summary", nil))
 		_, _ = fmt.Fprintf(usageOutput, "  -h, --help              %s\n", i18n.T(helpLanguage, "client.help.help", nil))
+		_, _ = fmt.Fprintln(usageOutput, shellcmd.HelpText(name, helpLanguage))
 		_, _ = fmt.Fprintln(usageOutput, i18n.T(helpLanguage, "client.help.commands_title", nil))
-		_, _ = fmt.Fprintf(usageOutput, "  lookup ZIPCODE          %s\n", i18n.T(helpLanguage, "client.help.command_lookup", nil))
-		_, _ = fmt.Fprintf(usageOutput, "  search QUERY            %s\n", i18n.T(helpLanguage, "client.help.command_search", nil))
-		_, _ = fmt.Fprintf(usageOutput, "  nearby ZIPCODE [MILES]  %s\n", i18n.T(helpLanguage, "client.help.command_nearby", nil))
-		_, _ = fmt.Fprintf(usageOutput, "  city CITY               %s\n", i18n.T(helpLanguage, "client.help.command_city", nil))
-		_, _ = fmt.Fprintf(usageOutput, "  state STATE             %s\n", i18n.T(helpLanguage, "client.help.command_state", nil))
-		_, _ = fmt.Fprintf(usageOutput, "  autocomplete QUERY      %s\n", i18n.T(helpLanguage, "client.help.command_autocomplete", nil))
-		_, _ = fmt.Fprintf(usageOutput, "  stats                   %s\n", i18n.T(helpLanguage, "client.help.command_stats", nil))
-		_, _ = fmt.Fprintf(usageOutput, "  random                  %s\n", i18n.T(helpLanguage, "client.help.command_random", nil))
-		_, _ = fmt.Fprintf(usageOutput, "  dataset                 %s\n", i18n.T(helpLanguage, "client.help.command_dataset", nil))
-		_, _ = fmt.Fprintf(usageOutput, "  api METHOD /api/PATH [JSON_BODY]  %s\n", i18n.T(helpLanguage, "client.help.command_api", nil))
+		for _, command := range clientcommand.Definitions() {
+			_, _ = fmt.Fprintf(usageOutput, "  %-24s %s\n", command.Usage, i18n.T(helpLanguage, "client.help."+command.HelpKey, nil))
+		}
+		_, _ = fmt.Fprintf(usageOutput, "  %s METHOD /api/PATH [JSON_BODY]  %s\n", clientcommand.APICommand, i18n.T(helpLanguage, "client.help.command_api", nil))
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(normalizedArgs); err != nil {
@@ -314,15 +320,18 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 		return withCLIExitCode(2, errors.New(i18n.T(earlyLanguage, "client.messages.update_with_command", nil)))
 	}
 	commandProvided := flags.NArg() > 0 || updateAction != ""
-	apiCommand := flags.NArg() > 0 && strings.EqualFold(flags.Arg(0), "api")
-	projectCommand := flags.NArg() > 0 && isZIPCommand(flags.Arg(0))
+	apiCommand := flags.NArg() > 0 && strings.EqualFold(flags.Arg(0), clientcommand.APICommand)
+	explicitLookupCommand := flags.NArg() > 0 && strings.EqualFold(flags.Arg(0), "lookup")
+	projectCommand := flags.NArg() > 0 && isZIPCommand(flags.Arg(0)) && !explicitLookupCommand
+	bareSearchCommand := flags.NArg() > 0 && (searchTerminator || !apiCommand && !projectCommand && !explicitLookupCommand)
+	searchCommand := bareSearchCommand || flags.NArg() > 0 && strings.EqualFold(flags.Arg(0), "search")
+	if searchLimitProvided && (!searchCommand || searchLimit < 1 || searchLimit > 250) {
+		return withCLIExitCode(2, errors.New(i18n.T(earlyLanguage, "client.messages.invalid_search_limit", nil)))
+	}
+	projectCommand = projectCommand || bareSearchCommand
 	if apiCommand && (flags.NArg() < 3 || flags.NArg() > 4) {
 		flags.Usage()
 		return withCLIExitCode(2, errors.New(i18n.T(earlyLanguage, "client.messages.api_usage", nil)))
-	}
-	if flags.NArg() > 0 && !apiCommand && !projectCommand && (flags.NArg() != 1 || !zipPattern.MatchString(flags.Arg(0))) {
-		flags.Usage()
-		return withCLIExitCode(65, errors.New(i18n.T(earlyLanguage, "client.messages.invalid_zip", nil)))
 	}
 	if err := ensureClientDirectories(); err != nil {
 		return withCLIExitCode(78, localizedClientFailure(earlyLanguage, "directories_init_failed", err))
@@ -331,6 +340,16 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 	cfg, configPath, err := loadConfigFor(*configFlag, earlyLanguage)
 	if err != nil {
 		return withCLIExitCode(78, localizedClientFailure(earlyLanguage, "config_load_failed", err))
+	}
+	effectiveSearchLimit := defaultSearchLimit
+	if searchCommand {
+		effectiveSearchLimit, err = configuredSearchLimit(cfg.Defaults["limit"])
+		if err != nil {
+			return withCLIExitCode(78, errors.New(i18n.T(earlyLanguage, "client.messages.invalid_search_limit_config", nil)))
+		}
+		if searchLimitProvided {
+			effectiveSearchLimit = searchLimit
+		}
 	}
 	if _, statErr := os.Stat(configPath); errors.Is(statErr, os.ErrNotExist) {
 		if strings.TrimSpace(*configFlag) != "" && filepath.Ext(strings.TrimSpace(*configFlag)) != "" {
@@ -409,15 +428,13 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 	if !cfg.TUI.Enabled && displayMode == display.DisplayModeTUI {
 		displayMode = display.DisplayModeHeadless
 	}
-	serverFlagProvided, tokenFlagProvided, themeFlagProvided := false, false, false
+	serverFlagProvided, tokenFlagProvided := false, false
 	flags.Visit(func(flag *flag.Flag) {
 		switch flag.Name {
-		case "server":
+		case clientcommand.FlagServer:
 			serverFlagProvided = true
-		case "token":
+		case clientcommand.FlagToken:
 			tokenFlagProvided = true
-		case "theme":
-			themeFlagProvided = true
 		}
 	})
 	server := ""
@@ -444,9 +461,9 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 	}
 	if serverFlagProvided {
 		if strings.TrimSpace(*serverFlag) == "" {
-			return withCLIExitCode(2, errors.New(i18n.T(language, "client.messages.server_source_invalid", map[string]any{"source": "--server"})))
+			return withCLIExitCode(2, errors.New(i18n.T(language, "client.messages.server_source_invalid", map[string]any{"source": "--" + clientcommand.FlagServer})))
 		}
-		if err := addCandidate(*serverFlag, "--server", true, true); err != nil {
+		if err := addCandidate(*serverFlag, "--"+clientcommand.FlagServer, true, true); err != nil {
 			return err
 		}
 	}
@@ -470,36 +487,9 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 	if err := addCandidate(OfficialSite, "OfficialSite", false, false); err != nil {
 		return err
 	}
-	configuredTheme := strings.ToLower(strings.TrimSpace(cfg.Theme.Mode))
-	if configuredTheme != "" && configuredTheme != "dark" && configuredTheme != "light" && configuredTheme != "auto" {
-		configuredTheme = ""
-	}
-	theme := configuredTheme
-	flagTheme := strings.ToLower(strings.TrimSpace(*themeFlag))
-	if themeFlagProvided {
-		if flagTheme == "dark" || flagTheme == "light" || flagTheme == "auto" {
-			theme = flagTheme
-		} else {
-			if !cfg.Output.Quiet {
-				_, _ = fmt.Fprintln(stderr, i18n.T(language, "client.messages.invalid_theme", nil))
-			}
-		}
-	}
-	if theme == "" || (theme == "auto" && !themeFlagProvided) {
-		theme = strings.ToLower(strings.TrimSpace(cfg.TUI.Theme))
-		if theme != "dark" && theme != "light" && theme != "system" {
-			theme = "dark"
-		}
-	}
-	configChanged := false
-	if (configuredTheme == "" || configuredTheme != strings.ToLower(strings.TrimSpace(cfg.Theme.Mode))) && (themeFlagProvided && (flagTheme == "dark" || flagTheme == "light" || flagTheme == "auto")) {
-		cfg.Theme.Mode = flagTheme
-		configChanged = true
-	}
-	if configChanged {
-		if err := saveConfig(cfg, configPath); err != nil {
-			return withCLIExitCode(74, localizedClientFailure(language, "config_save_failed", err))
-		}
+	theme := strings.ToLower(strings.TrimSpace(cfg.TUI.Theme))
+	if theme != "dark" && theme != "light" && theme != "system" {
+		theme = "dark"
 	}
 	client, trace, err := newHTTPClient(cfg, language)
 	if err != nil {
@@ -524,7 +514,7 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 	if selectedCandidate == nil {
 		if displayMode == display.DisplayModeTUI {
 			if terminal, ok := stdout.(*os.File); ok && terminal == os.Stdout && environment.IsTerminal && !environment.IsDumbTerminal() {
-				server, setupToken, err = runServerSetupWizardTUI(input, stdout, cfg, configPath, language)
+				server, setupToken, err = runServerSetupWizardTUI(input, stdout, cfg, configPath, language, theme)
 			} else {
 				server, err = runServerSetupWizard(input, stdout, cfg, configPath, language)
 			}
@@ -670,7 +660,11 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 			cfg.Auth.Token = issuedToken
 			saveErr = saveConfig(cfg, configPath)
 		}
-		if err := writeCLIOutput(stdout, stderr, output.Bytes(), cfg.Output.Pager, language); err != nil {
+		outputFormat := "plain"
+		if json.Valid(output.Bytes()) {
+			outputFormat = "json"
+		}
+		if err := writeCLIOutputWithInput(input, stdout, stderr, output.Bytes(), cfg.Output.Pager, outputFormat, language); err != nil {
 			return err
 		}
 		if saveErr != nil {
@@ -684,15 +678,33 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 		return nil
 	}
 	if projectCommand {
-		path, err := zipCommandPath(flags.Args(), discovery.Data.API.CurrentVersion, language)
+		commandArgs := flags.Args()
+		if bareSearchCommand {
+			commandArgs = append([]string{"search"}, commandArgs...)
+		}
+		path, err := zipCommandPath(commandArgs, discovery.Data.API.CurrentVersion, language)
 		if err != nil {
 			return withCLIExitCode(2, err)
+		}
+		if searchCommand {
+			parsedPath, err := url.Parse(path)
+			if err != nil {
+				return withCLIExitCode(2, errors.New(i18n.T(language, "client.messages.invalid_search_limit", nil)))
+			}
+			query := parsedPath.Query()
+			query.Set("limit", strconv.Itoa(effectiveSearchLimit))
+			parsedPath.RawQuery = query.Encode()
+			path = parsedPath.String()
 		}
 		var output bytes.Buffer
 		if err := runAPICommand(client, server, http.MethodGet, path, "", token, &output, language); err != nil {
 			return err
 		}
-		return writeCLIOutput(stdout, stderr, output.Bytes(), cfg.Output.Pager, language)
+		outputFormat := "plain"
+		if json.Valid(output.Bytes()) {
+			outputFormat = "json"
+		}
+		return writeCLIOutputWithInput(input, stdout, stderr, output.Bytes(), cfg.Output.Pager, outputFormat, language)
 	}
 	if displayMode == display.DisplayModeTUI || displayMode == display.DisplayModeGUI {
 		if err := printClientStartupBanner(name, Version, server, language, stdout, colorEnabled, cfg.Output.Emoji); err != nil {
@@ -715,7 +727,14 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 		flags.Usage()
 		return withCLIExitCode(2, errors.New(i18n.T(language, "client.messages.interactive_required", nil)))
 	}
-	body, err := lookupZipWithToken(client, server, discovery.Data.API.CurrentVersion, flags.Arg(0), token, language)
+	lookupCode := flags.Arg(0)
+	if explicitLookupCommand {
+		if flags.NArg() != 2 || !zipPattern.MatchString(flags.Arg(1)) {
+			return withCLIExitCode(2, errors.New(i18n.T(language, "client.messages.usage_lookup", nil)))
+		}
+		lookupCode = flags.Arg(1)
+	}
+	body, err := lookupZipWithToken(client, server, discovery.Data.API.CurrentVersion, lookupCode, token, language)
 	if err != nil {
 		return err
 	}
@@ -723,17 +742,37 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 	if format == "" {
 		format = "table"
 	}
-	if strings.TrimSpace(*outputFlag) != "" {
-		format = strings.ToLower(strings.TrimSpace(*outputFlag))
+	if strings.TrimSpace(*formatFlag) != "" {
+		format = strings.ToLower(strings.TrimSpace(*formatFlag))
 	}
-	if envFormat := strings.TrimSpace(os.Getenv("ZIPCODES_OUTPUT_FORMAT")); envFormat != "" && strings.TrimSpace(*outputFlag) == "" {
+	if envFormat := strings.TrimSpace(os.Getenv("ZIPCODES_OUTPUT_FORMAT")); envFormat != "" && strings.TrimSpace(*formatFlag) == "" {
 		format = strings.ToLower(envFormat)
 	}
 	var output bytes.Buffer
 	if err := writeLookupFormatLocalized(&output, body, format, language, colorEnabled, theme); err != nil {
 		return err
 	}
-	return writeCLIOutput(stdout, stderr, output.Bytes(), cfg.Output.Pager, language)
+	return writeCLIOutputWithInput(input, stdout, stderr, output.Bytes(), cfg.Output.Pager, format, language)
+}
+
+func hasLeadingOptionTerminator(args []string, valueFlags map[string]struct{}) bool {
+	for index := 0; index < len(args); index++ {
+		argument := args[index]
+		if argument == "--" {
+			return true
+		}
+		if !strings.HasPrefix(argument, "-") || argument == "-" {
+			return false
+		}
+		nameValue := strings.TrimLeft(argument, "-")
+		if strings.Contains(nameValue, "=") {
+			nameValue = strings.SplitN(nameValue, "=", 2)[0]
+		}
+		if _, consumesNext := valueFlags[nameValue]; consumesNext && !strings.Contains(argument, "=") {
+			index++
+		}
+	}
+	return false
 }
 
 func resolveCLIHelpLanguage(args []string) string {
@@ -743,7 +782,7 @@ func resolveCLIHelpLanguage(args []string) string {
 		if argument == "--" {
 			break
 		}
-		for _, flagName := range []string{"--lang", "-lang"} {
+		for _, flagName := range []string{"--" + clientcommand.FlagLanguage, "-" + clientcommand.FlagLanguage} {
 			if argument == flagName && index+1 < len(args) {
 				language = args[index+1]
 				index++
@@ -753,7 +792,7 @@ func resolveCLIHelpLanguage(args []string) string {
 				language = strings.TrimPrefix(argument, flagName+"=")
 			}
 		}
-		for _, flagName := range []string{"--config", "-config"} {
+		for _, flagName := range []string{"--" + clientcommand.FlagConfig, "-" + clientcommand.FlagConfig} {
 			if argument == flagName && index+1 < len(args) {
 				configName = args[index+1]
 				index++
@@ -772,12 +811,7 @@ func resolveCLIHelpLanguage(args []string) string {
 }
 
 func isZIPCommand(value string) bool {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "lookup", "search", "nearby", "city", "state", "autocomplete", "stats", "random", "dataset":
-		return true
-	default:
-		return false
-	}
+	return clientcommand.IsZIP(strings.ToLower(strings.TrimSpace(value)))
 }
 
 func zipCommandPath(args []string, apiVersion string, languages ...string) (string, error) {
@@ -1312,13 +1346,13 @@ func readSetupLine(input io.Reader) (string, error) {
 	}
 }
 
-func runServerSetupWizardTUI(input io.Reader, output io.Writer, cfg *cliConfig, configPath, language string) (string, string, error) {
+func runServerSetupWizardTUI(input io.Reader, output io.Writer, cfg *cliConfig, configPath, language, theme string) (string, string, error) {
 	var discovery discoveryResponse
 	client, _, err := newHTTPClient(cfg, language)
 	if err != nil {
 		return "", "", err
 	}
-	result, err := clienttui.RunSetupWithOptions(input, output, cfg.Theme.Mode, func(server, token string) error {
+	result, err := clienttui.RunSetupWithOptions(input, output, theme, func(server, token string) error {
 		if !isValidServerURL(server) {
 			return errors.New(i18n.T(language, "client.setup.invalid_server", nil))
 		}
@@ -2044,14 +2078,13 @@ func loadConfig() (*cliConfig, string, error) {
 }
 
 func defaultCLIConfig() *cliConfig {
-	cfg := &cliConfig{Defaults: make(map[string]any)}
+	cfg := &cliConfig{Defaults: map[string]any{"limit": defaultSearchLimit}}
 	cfg.Lang = "auto"
 	cfg.Server.APIVersion = "v1"
 	cfg.Server.Timeout = "30s"
 	cfg.Server.Retry = 3
 	cfg.Server.RetryDelay = "1s"
 	cfg.Display.Mode = "auto"
-	cfg.Theme.Mode = "auto"
 	cfg.Output.Format = "table"
 	cfg.Output.Color = "auto"
 	cfg.Output.Pager = "auto"
@@ -2066,6 +2099,17 @@ func defaultCLIConfig() *cliConfig {
 	cfg.Cache.TTL = "5m"
 	cfg.Cache.MaxSize = "100MB"
 	return cfg
+}
+
+func configuredSearchLimit(value any) (int, error) {
+	if value == nil {
+		return defaultSearchLimit, nil
+	}
+	limit, err := strconv.Atoi(strings.TrimSpace(fmt.Sprint(value)))
+	if err != nil || limit < 1 || limit > 250 {
+		return 0, errors.New("defaults.limit must be an integer from 1 to 250")
+	}
+	return limit, nil
 }
 
 func localizedServerSettingsFailure(language string, cause error) error {

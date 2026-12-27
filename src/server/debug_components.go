@@ -48,8 +48,8 @@ func (s *Server) handleDebugComponents(w http.ResponseWriter, r *http.Request) {
 	}
 	page := componentGalleryPage{
 		Lang: lang, Variants: variants, Rows: rows,
-		ButtonSizes: []string{"sm", "md", "lg", "xl"}, InputSizes: []string{"sm", "md", "lg"},
-		ToggleSizes: []string{"sm", "md", "lg"}, TileSizes: []string{"sm", "md", "lg", "xl"},
+		ButtonSizes: []string{"sm", "lg", "xl"}, InputSizes: []string{"sm", "lg"},
+		ToggleSizes: []string{"sm", "lg"}, TileSizes: []string{"sm", "lg", "xl"},
 	}
 	body, err := renderPageTemplate(r, "template/page/debug_components.tmpl", "gallery", page)
 	if err != nil {

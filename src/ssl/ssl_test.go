@@ -21,6 +21,34 @@ import (
 	"github.com/go-acme/lego/v5/certificate"
 )
 
+func TestCredentialAndEncryptionKeyChangesAreDetected(t *testing.T) {
+	credentials := map[string]string{"DNS_API_TOKEN": "credential-value"}
+	base := Config{LetsEncrypt: LetsEncryptConfig{
+		DNSCredentials: credentials,
+		EncryptionKey:  []byte("encryption-key-value"),
+	}}
+	unchanged := Config{LetsEncrypt: LetsEncryptConfig{
+		DNSCredentials: map[string]string{"DNS_API_TOKEN": "credential-value"},
+		EncryptionKey:  []byte("encryption-key-value"),
+	}}
+	if certificateConfigChanged(base, unchanged) {
+		t.Fatal("equivalent credential and encryption-key configuration was reported changed")
+	}
+	credentialChanged := unchanged
+	credentialChanged.LetsEncrypt.DNSCredentials = map[string]string{"DNS_API_TOKEN": "different-value"}
+	if !certificateConfigChanged(base, credentialChanged) {
+		t.Fatal("changed DNS credential was not detected")
+	}
+	keyChanged := unchanged
+	keyChanged.LetsEncrypt.EncryptionKey = []byte("different-encryption-key")
+	if !certificateConfigChanged(base, keyChanged) {
+		t.Fatal("changed encryption key was not detected")
+	}
+	if sameCredentials(map[string]string{"TOKEN": ""}, map[string]string{"OTHER": ""}) {
+		t.Fatal("different credential keys with empty values were treated as equal")
+	}
+}
+
 func TestTLSConfigurationAndHTTPChallenges(t *testing.T) {
 	if cfg, err := NewManager(Config{}).GetTLSConfig([]string{"example.test"}); err != nil || cfg != nil {
 		t.Fatalf("disabled TLS = %v, %v", cfg, err)
@@ -362,6 +390,42 @@ func TestDNSProviderAliasesAndPrivateFilePath(t *testing.T) {
 	}
 	if _, err := resolveProviderFileCredentials("rfc2136", map[string]string{"DNSUPDATE_TSIG_FILE": "../outside"}, root); err == nil {
 		t.Fatal("accepted path traversal")
+	}
+}
+
+func TestDNSProviderReadsLinkedSSLDirectoryAndPrivateFileTarget(t *testing.T) {
+	root := t.TempDir()
+	sslTarget := filepath.Join(root, "external-ssl")
+	if err := os.MkdirAll(sslTarget, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configDir := filepath.Join(root, "config")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sslLink := filepath.Join(configDir, "ssl")
+	if err := os.Symlink(sslTarget, sslLink); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	target := filepath.Join(root, "external-tsig.key")
+	if err := os.WriteFile(target, []byte("private key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keyLink := filepath.Join(sslTarget, "tsig.key")
+	if err := os.Symlink(target, keyLink); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	resolved, err := resolveProviderFileCredentials("rfc2136", map[string]string{"DNSUPDATE_TSIG_FILE": "tsig.key"}, sslLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved["DNSUPDATE_TSIG_FILE"] != target {
+		t.Fatalf("resolved TSIG path = %q, want %q", resolved["DNSUPDATE_TSIG_FILE"], target)
+	}
+	for _, link := range []string{sslLink, keyLink} {
+		if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("credential resolution changed symlink %s: info=%v error=%v", link, info, err)
+		}
 	}
 }
 

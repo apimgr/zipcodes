@@ -13,6 +13,7 @@ import (
 	"io"
 	"log"
 	"math/big"
+	"net"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 type FileConfig struct {
@@ -81,7 +83,6 @@ type Manager struct {
 	remote                []remoteSink
 	remoteLokiStatusValue *LokiDeliveryStatus
 	remoteSecrets         []string
-	remoteDebugEnabled    bool
 	remoteShutdownTimeout time.Duration
 	remoteWarningMu       sync.Mutex
 	remoteWarningAt       map[string]time.Time
@@ -136,7 +137,7 @@ func Configure(directory string, cfg Config) (*Manager, error) {
 	if current, ok := console.(*Manager); ok {
 		console = current.console
 	}
-	m := &Manager{files: make(map[string]*fileWriter), console: console, level: level, done: make(chan struct{}), remoteSecrets: append([]string(nil), cfg.Remote.Secrets...), remoteDebugEnabled: cfg.Remote.IncludeDebug, remoteShutdownTimeout: boundedShutdownTimeout(cfg.Remote.ShutdownTimeout), remoteWarningAt: make(map[string]time.Time)}
+	m := &Manager{files: make(map[string]*fileWriter), console: console, level: level, done: make(chan struct{}), remoteSecrets: append([]string(nil), cfg.Remote.Secrets...), remoteShutdownTimeout: boundedShutdownTimeout(cfg.Remote.ShutdownTimeout), remoteWarningAt: make(map[string]time.Time)}
 	m.startRemoteWarningWorker()
 	for _, kind := range []string{"access", "server", "error", "audit", "security", "debug"} {
 		fileCfg, ok := cfg.Files[kind]
@@ -186,7 +187,11 @@ func Configure(directory string, cfg Config) (*Manager, error) {
 		if kind == "audit" {
 			m.auditEvents = fileCfg.Events
 			m.includeAuditUserAgent = fileCfg.IncludeUserAgent
-			m.files[kind].anchor = filepath.Join(directory, "audit.anchor")
+			m.files[kind].anchor = auditAnchorPath(directory, fileCfg.Filename)
+			if err := secureAuditAnchor(m.files[kind].anchor); err != nil {
+				_ = m.Close()
+				return nil, fmt.Errorf("secure audit anchor: %w", err)
+			}
 			m.auditPrev, m.auditBrokenReason, m.auditBrokenLine = verifyAuditFile(path, m.files[kind].anchor)
 			m.files[kind].lastHash = m.auditPrev
 		}
@@ -201,7 +206,7 @@ func Configure(directory string, cfg Config) (*Manager, error) {
 		m.mu.Lock()
 		m.auditBrokenReported = true
 		if writer := m.files["audit"]; writer != nil {
-			_, auditErr := m.appendAuditLocked(writer, AuditEvent{Event: "security.audit_chain_broken", Category: "security", Severity: "critical", ActorType: "system", Details: map[string]any{"file": "audit.log", "line": m.auditBrokenLine, "reason": m.auditBrokenReason}, Success: false})
+			_, auditErr := m.appendAuditLocked(writer, AuditEvent{Event: "security.audit_chain_broken", Category: "security", Severity: "critical", ActorType: "system", Details: map[string]any{"file": filepath.Base(writer.path), "line": m.auditBrokenLine, "reason": m.auditBrokenReason}, Success: false})
 			m.mu.Unlock()
 			if auditErr != nil {
 				_ = m.Close()
@@ -226,7 +231,7 @@ func ConfigureConsole(cfg Config) *Manager {
 	if level == "" {
 		level = "info"
 	}
-	manager := &Manager{files: make(map[string]*fileWriter), console: console, level: level, done: make(chan struct{}), auditUnavailable: true, remoteSecrets: append([]string(nil), cfg.Remote.Secrets...), remoteDebugEnabled: cfg.Remote.IncludeDebug, remoteShutdownTimeout: boundedShutdownTimeout(cfg.Remote.ShutdownTimeout), remoteWarningAt: make(map[string]time.Time)}
+	manager := &Manager{files: make(map[string]*fileWriter), console: console, level: level, done: make(chan struct{}), auditUnavailable: true, remoteSecrets: append([]string(nil), cfg.Remote.Secrets...), remoteShutdownTimeout: boundedShutdownTimeout(cfg.Remote.ShutdownTimeout), remoteWarningAt: make(map[string]time.Time)}
 	manager.startRemoteWarningWorker()
 	manager.configureRemote(cfg.Remote)
 	defaultManagerMu.Lock()
@@ -400,7 +405,7 @@ func (m *Manager) RotateDueContext(ctx context.Context) error {
 		return nil
 	}
 	var first error
-	brokenReason, brokenLine := "", 0
+	brokenReason, brokenFile, brokenLine := "", "", 0
 	now := time.Now().UTC()
 	for _, file := range m.files {
 		if err := lockMutexContext(ctx, &file.mu); err != nil {
@@ -419,13 +424,14 @@ func (m *Manager) RotateDueContext(ctx context.Context) error {
 		}
 		if file.anchor != "" && file.brokenReason != "" {
 			brokenReason, brokenLine = file.brokenReason, file.brokenLine
+			brokenFile = filepath.Base(file.path)
 			file.brokenReason, file.brokenLine = "", 0
 		}
 		file.mu.Unlock()
 	}
 	m.mu.Unlock()
 	if brokenReason != "" && ctx.Err() == nil {
-		if err := m.WriteAudit(AuditEvent{Event: "security.audit_chain_broken", Category: "security", Severity: "critical", ActorType: "system", Details: map[string]any{"file": "audit.log", "line": brokenLine, "reason": brokenReason}, Success: false}); err != nil && first == nil {
+		if err := m.WriteAudit(AuditEvent{Event: "security.audit_chain_broken", Category: "security", Severity: "critical", ActorType: "system", Details: map[string]any{"file": brokenFile, "line": brokenLine, "reason": brokenReason}, Success: false}); err != nil && first == nil {
 			first = err
 		}
 	}
@@ -642,11 +648,11 @@ func (m *Manager) appendAuditLocked(writer *fileWriter, event AuditEvent) (strin
 	if event.ActorID != "" && event.ActorType != "system" && event.ActorType != "anonymous" {
 		actor["id"] = event.ActorID
 	}
-	if event.ActorIP != "" {
+	if event.ActorIP != "" && event.ActorType != "system" {
 		actor["ip"] = event.ActorIP
 	}
-	if m.includeAuditUserAgent && event.UserAgent != "" {
-		actor["user_agent"] = asciiText(controls.ReplaceAllString(event.UserAgent, ""))
+	if m.includeAuditUserAgent && event.UserAgent != "" && event.ActorType != "system" {
+		actor["user_agent"] = sanitizeAuditUserAgent(event.UserAgent)
 	}
 	id, err := auditID()
 	if err != nil {
@@ -702,6 +708,17 @@ func (m *Manager) appendAuditLocked(writer *fileWriter, event AuditEvent) (strin
 	return id, nil
 }
 
+func sanitizeAuditUserAgent(value string) string {
+	value = strings.ToValidUTF8(controls.ReplaceAllString(value, ""), "")
+	if len(value) > 256 {
+		value = value[:256]
+		for !utf8.ValidString(value) {
+			value = value[:len(value)-1]
+		}
+	}
+	return value
+}
+
 func (m *Manager) auditEventEnabled(category string) bool {
 	if len(m.auditEvents) == 0 {
 		return true
@@ -739,6 +756,14 @@ func safeAuditValue(value any) any {
 	switch typed := value.(type) {
 	case map[string]any:
 		return safeDetails(typed)
+	case map[string]string:
+		clean := make(map[string]any, len(typed))
+		for key, item := range typed {
+			if safeKey(key) {
+				clean[key] = item
+			}
+		}
+		return clean
 	case []any:
 		clean := make([]any, len(typed))
 		for index, item := range typed {
@@ -751,6 +776,12 @@ func safeAuditValue(value any) any {
 			clean[index] = safeDetails(item)
 		}
 		return clean
+	case []map[string]string:
+		clean := make([]any, len(typed))
+		for index, item := range typed {
+			clean[index] = safeAuditValue(item)
+		}
+		return clean
 	default:
 		return value
 	}
@@ -761,7 +792,7 @@ func safeKey(key string) bool {
 	if lower == "token_prefix" {
 		return true
 	}
-	for _, blocked := range []string{"token", "password", "secret", "private", "email", "body", "credential"} {
+	for _, blocked := range []string{"token", "password", "secret", "key", "private", "email", "body", "credential"} {
 		if strings.Contains(lower, blocked) {
 			return false
 		}
@@ -790,19 +821,39 @@ func auditID() (string, error) {
 
 func verifyAuditFile(path, anchorPath string) (string, string, int) {
 	anchor := strings.Repeat("0", 64)
-	hasAnchor := false
-	if data, err := os.ReadFile(anchorPath); err == nil && len(strings.TrimSpace(string(data))) == 64 {
-		anchor = strings.TrimSpace(string(data))
-		hasAnchor = true
+	anchorInfo, anchorStatErr := os.Lstat(anchorPath)
+	hasAnchor := anchorStatErr == nil
+	anchorMalformed := anchorStatErr != nil && !errors.Is(anchorStatErr, os.ErrNotExist)
+	if hasAnchor {
+		if !anchorInfo.Mode().IsRegular() {
+			anchorMalformed = true
+		} else if data, err := os.ReadFile(anchorPath); err != nil {
+			anchorMalformed = true
+		} else {
+			anchorText := strings.TrimSpace(string(data))
+			decoded, decodeErr := hex.DecodeString(anchorText)
+			if len(anchorText) != 64 || decodeErr != nil || strings.ToLower(anchorText) != anchorText {
+				anchorMalformed = true
+			} else {
+				anchor = hex.EncodeToString(decoded)
+			}
+		}
 	}
 	data, err := os.ReadFile(path)
 	if err != nil || len(data) == 0 {
+		if anchorMalformed {
+			return anchor, "anchor_mismatch", 0
+		}
 		return anchor, "", 0
 	}
 	previous := anchor
-	brokenReported := false
+	brokenReported := anchorMalformed
 	brokenReason := ""
 	brokenLine := 0
+	if anchorMalformed {
+		brokenReason = "anchor_mismatch"
+		brokenLine = 1
+	}
 	first := true
 	for index, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
 		lineNumber := index + 1
@@ -846,11 +897,37 @@ func VerifyAuditFile(path string) (int, int, error) {
 	if !info.Mode().IsRegular() {
 		return 0, 0, errors.New("audit path is not a regular file")
 	}
-	_, reason, line := verifyAuditFile(path, filepath.Join(filepath.Dir(path), "audit.anchor"))
+	_, reason, line := verifyAuditFile(path, auditAnchorPath(filepath.Dir(path), filepath.Base(path)))
 	if reason != "" {
 		return auditLineCount(path), line, nil
 	}
 	return auditLineCount(path), 0, nil
+}
+
+func auditAnchorPath(directory, filename string) string {
+	filename = filepath.Base(filename)
+	stem := strings.TrimSuffix(filename, filepath.Ext(filename))
+	if stem == "" {
+		stem = filename
+	}
+	return filepath.Join(directory, stem+".anchor")
+}
+
+func secureAuditAnchor(path string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("audit anchor is not a regular file")
+	}
+	if info.Mode().Perm() != 0o600 {
+		return os.Chmod(path, 0o600)
+	}
+	return nil
 }
 
 func auditLineCount(path string) int {
@@ -1014,7 +1091,7 @@ func (m *Manager) rotationLoop() {
 			return
 		case now := <-ticker.C:
 			m.mu.Lock()
-			brokenReason, brokenLine := "", 0
+			brokenReason, brokenFile, brokenLine := "", "", 0
 			var rotationErr error
 			for _, file := range m.files {
 				file.mu.Lock()
@@ -1025,6 +1102,7 @@ func (m *Manager) rotationLoop() {
 				}
 				if file.anchor != "" && file.brokenReason != "" {
 					brokenReason, brokenLine = file.brokenReason, file.brokenLine
+					brokenFile = filepath.Base(file.path)
 					file.brokenReason, file.brokenLine = "", 0
 				}
 				file.mu.Unlock()
@@ -1035,7 +1113,7 @@ func (m *Manager) rotationLoop() {
 				_ = m.WriteEvent("error", "ERROR scheduled log rotation failed: %v", rotationErr)
 			}
 			if brokenReason != "" {
-				_ = m.WriteAudit(AuditEvent{Event: "security.audit_chain_broken", Category: "security", Severity: "critical", ActorType: "system", Details: map[string]any{"file": "audit.log", "line": brokenLine, "reason": brokenReason}, Success: false})
+				_ = m.WriteAudit(AuditEvent{Event: "security.audit_chain_broken", Category: "security", Severity: "critical", ActorType: "system", Details: map[string]any{"file": brokenFile, "line": brokenLine, "reason": brokenReason}, Success: false})
 			}
 		}
 	}
@@ -1169,6 +1247,11 @@ func formatMessage(format, level, message string) []byte {
 func formatSecurity(format, message string) []byte {
 	message = asciiText(controls.ReplaceAllString(flattenLine(message), ""))
 	timeText := time.Now().Format(time.RFC3339)
+	if format == "fail2ban" {
+		if fail2banMessage, ok := fail2banAuditMessage(message); ok {
+			return []byte(fmt.Sprintf("%s [security] %s\n", timeText, fail2banMessage))
+		}
+	}
 	if format == "json" {
 		line, _ := json.Marshal(map[string]string{"time": time.Now().UTC().Format(time.RFC3339Nano), "event": message})
 		return append([]byte(asciiText(string(line))), '\n')
@@ -1182,6 +1265,29 @@ func formatSecurity(format, message string) []byte {
 		return []byte(fmt.Sprintf("%s [security] %s\n", timeText, asciiText(message)))
 	default:
 		return []byte(fmt.Sprintf("%s [security] %s\n", timeText, asciiText(message)))
+	}
+}
+
+func fail2banAuditMessage(message string) (string, bool) {
+	var entry struct {
+		Event string `json:"event"`
+		Actor struct {
+			IP string `json:"ip"`
+		} `json:"actor"`
+		Details struct {
+			Class string `json:"class"`
+		} `json:"details"`
+	}
+	if err := json.Unmarshal([]byte(message), &entry); err != nil || net.ParseIP(entry.Actor.IP) == nil {
+		return "", false
+	}
+	switch {
+	case entry.Event == "security.rate_limit_exceeded":
+		return "Rate limit exceeded from " + entry.Actor.IP, true
+	case entry.Event == "rate_limit_hit" && entry.Details.Class == "auth_failures":
+		return "Failed authentication attempt from " + entry.Actor.IP, true
+	default:
+		return "", false
 	}
 }
 

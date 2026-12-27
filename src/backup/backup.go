@@ -549,7 +549,8 @@ func setRestoredBackupPassword(contents []byte, password string) ([]byte, error)
 	if len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode {
 		return nil, errors.New("restored secrets.yml has no server settings")
 	}
-	server := yamlMappingValue(document.Content[0], "server")
+	root := document.Content[0]
+	server := yamlMappingValue(root, "server")
 	if server == nil {
 		return nil, errors.New("restored secrets.yml has no server settings")
 	}
@@ -575,14 +576,21 @@ func setRestoredBackupPassword(contents []byte, password string) ([]byte, error)
 	if err != nil {
 		return nil, errors.New("could not encrypt the scheduled-backup password")
 	}
-	backupSettings := yamlMappingValue(server, "backup")
+	backupSettings := yamlMappingValue(root, "backup")
 	if backupSettings == nil {
 		backupSettings = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-		setYAMLMappingValue(server, "backup", backupSettings)
+		setYAMLMappingValue(root, "backup", backupSettings)
 	} else if backupSettings.Kind != yaml.MappingNode {
 		return nil, errors.New("restored secrets.yml has invalid backup settings")
 	}
-	setYAMLMappingValue(backupSettings, "encryption_password", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: encrypted})
+	encryption := yamlMappingValue(backupSettings, "encryption")
+	if encryption == nil {
+		encryption = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		setYAMLMappingValue(backupSettings, "encryption", encryption)
+	} else if encryption.Kind != yaml.MappingNode {
+		return nil, errors.New("restored secrets.yml has invalid backup encryption settings")
+	}
+	setYAMLMappingValue(encryption, "password", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: encrypted})
 	updated, err := yaml.Marshal(&document)
 	if err != nil {
 		return nil, errors.New("could not encode restored secrets.yml")
@@ -709,7 +717,7 @@ func collectFiles(ctx context.Context, options Options) (map[string][]byte, erro
 	options.fileMtimes["app_secrets.json"] = 0
 	dropInDir := projectpaths.ResolveConfigDropInDir(options.ConfigDir, false)
 	configEntries := []struct{ source, archive string }{
-		{filepath.Base(dropInDir), "server.d"}, {"secrets.yml", "secrets.yml"}, {"assets", "assets"}, {"template", "template"},
+		{filepath.Base(dropInDir), "server.d"}, {"secrets.yml", "secrets.yml"}, {"template", "template"},
 	}
 	for _, entry := range configEntries {
 		if err := addPath(ctx, files, options.fileMtimes, options.ConfigDir, entry.source, entry.archive, options.Limits); err != nil {
@@ -724,6 +732,15 @@ func collectFiles(ctx context.Context, options Options) (map[string][]byte, erro
 				}
 				files["secrets.yml"] = sanitized
 			}
+		}
+	}
+	if options.DataDir != "" {
+		assetsPath, err := projectpaths.ResolveAppFileTarget(filepath.Join(options.DataDir, "assets"))
+		if err != nil {
+			return nil, fmt.Errorf("resolve branding assets directory: %w", err)
+		}
+		if err := addBrandingAssets(ctx, files, options.fileMtimes, assetsPath, options.Limits); err != nil {
+			return nil, err
 		}
 	}
 	if err := addSecurityFiles(ctx, files, options.fileMtimes, filepath.Join(options.ConfigDir, "security"), options.Limits); err != nil {
@@ -868,7 +885,7 @@ func collectFiles(ctx context.Context, options Options) (map[string][]byte, erro
 		}
 	}
 	if options.IncludeData && options.DataDir != "" {
-		if err := addPath(ctx, files, options.fileMtimes, options.DataDir, ".", "data", options.Limits); err != nil {
+		if err := addDataFiles(ctx, files, options.fileMtimes, options.DataDir, options.DatabasePath, options.Limits); err != nil {
 			return nil, err
 		}
 	}
@@ -890,21 +907,21 @@ func sanitizeBackupSecrets(contents []byte) ([]byte, error) {
 		return contents, nil
 	}
 	root := document.Content[0]
-	server := yamlMappingValue(root, "server")
-	if server == nil || server.Kind != yaml.MappingNode {
-		return contents, nil
-	}
 	changed := false
-	for _, key := range []string{"token"} {
-		if value := yamlMappingValue(server, key); value != nil && value.Value != "" {
-			value.Value = ""
-			changed = true
+	if server := yamlMappingValue(root, "server"); server != nil && server.Kind == yaml.MappingNode {
+		for _, key := range []string{"token"} {
+			if value := yamlMappingValue(server, key); value != nil && value.Value != "" {
+				value.Value = ""
+				changed = true
+			}
 		}
 	}
-	if backup := yamlMappingValue(server, "backup"); backup != nil && backup.Kind == yaml.MappingNode {
-		if value := yamlMappingValue(backup, "encryption_password"); value != nil && value.Value != "" {
-			value.Value = ""
-			changed = true
+	if backup := yamlMappingValue(root, "backup"); backup != nil && backup.Kind == yaml.MappingNode {
+		if encryption := yamlMappingValue(backup, "encryption"); encryption != nil && encryption.Kind == yaml.MappingNode {
+			if value := yamlMappingValue(encryption, "password"); value != nil && value.Value != "" {
+				value.Value = ""
+				changed = true
+			}
 		}
 	}
 	if !changed {
@@ -954,17 +971,114 @@ func addSecurityFiles(ctx context.Context, files map[string][]byte, mtimes map[s
 	})
 }
 
+func addBrandingAssets(ctx context.Context, files map[string][]byte, mtimes map[string]int64, source string, limits Limits) error {
+	info, err := os.Stat(source)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect branding assets directory %s: %w", source, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("branding assets path is not a directory: %s", source)
+	}
+	return filepath.WalkDir(source, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		resolved := path
+		if entry.Type()&os.ModeSymlink != 0 {
+			var err error
+			resolved, err = projectpaths.ResolveAppFileTarget(path)
+			if err != nil {
+				return fmt.Errorf("resolve branding asset %s: %w", path, err)
+			}
+			info, err := os.Stat(resolved)
+			if err != nil || !info.Mode().IsRegular() {
+				return fmt.Errorf("branding asset symlink does not target a regular file: %s", path)
+			}
+		}
+		relative, err := filepath.Rel(source, path)
+		if err != nil {
+			return err
+		}
+		return addFile(ctx, files, mtimes, resolved, filepath.ToSlash(filepath.Join("assets", relative)), limits)
+	})
+}
+
+func addDataFiles(ctx context.Context, files map[string][]byte, mtimes map[string]int64, root, databasePath string, limits Limits) error {
+	databaseArtifacts := make(map[string]struct{}, 4)
+	if databasePath == "" || databasePath == ":memory:" {
+		databasePath = filepath.Join(root, "db", "server.db")
+	}
+	if filepath.IsAbs(databasePath) {
+		for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+			artifact, err := filepath.Abs(databasePath + suffix)
+			if err == nil {
+				databaseArtifacts[filepath.Clean(artifact)] = struct{}{}
+			}
+		}
+	}
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	return filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if path == root {
+			return nil
+		}
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if relative == "assets" {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			return err
+		}
+		if _, skip := databaseArtifacts[filepath.Clean(absolute)]; skip {
+			return nil
+		}
+		return addFile(ctx, files, mtimes, path, filepath.ToSlash(filepath.Join("data", relative)), limits)
+	})
+}
+
 func addPath(ctx context.Context, files map[string][]byte, mtimes map[string]int64, root, sourceRelative, archivePrefix string, limits Limits) error {
 	source := filepath.Join(root, sourceRelative)
+	resolved, err := projectpaths.ResolveAppFileTarget(source)
+	if err != nil {
+		return fmt.Errorf("resolve backup source %s: %w", source, err)
+	}
+	source = resolved
 	info, err := os.Lstat(source)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("inspect backup source %s: %w", source, err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return errors.New("symbolic links are not supported in backup sources")
 	}
 	if info.IsDir() {
 		return filepath.WalkDir(source, func(path string, entry os.DirEntry, walkErr error) error {
@@ -975,7 +1089,17 @@ func addPath(ctx context.Context, files map[string][]byte, mtimes map[string]int
 				return err
 			}
 			if entry.Type()&os.ModeSymlink != 0 {
-				return fmt.Errorf("symbolic link in backup source %s", path)
+				resolved, err := projectpaths.ResolveAppFileTarget(path)
+				if err != nil {
+					return fmt.Errorf("resolve backup source %s: %w", path, err)
+				}
+				info, err := os.Stat(resolved)
+				if err != nil {
+					return fmt.Errorf("inspect backup link target %s: %w", path, err)
+				}
+				if !info.Mode().IsRegular() {
+					return fmt.Errorf("backup source symlink does not target a regular file: %s", path)
+				}
 			}
 			if entry.IsDir() {
 				return nil
@@ -1001,12 +1125,14 @@ func addFile(ctx context.Context, files map[string][]byte, mtimes map[string]int
 	if _, err := safeArchivePath(archiveName); err != nil {
 		return err
 	}
+	resolved, err := projectpaths.ResolveAppFileTarget(source)
+	if err != nil {
+		return fmt.Errorf("resolve backup source %s: %w", source, err)
+	}
+	source = resolved
 	info, err := os.Lstat(source)
 	if err != nil {
 		return fmt.Errorf("inspect backup source %s: %w", source, err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("symbolic links are not supported in backup sources: %s", source)
 	}
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("backup source is not a regular file: %s", source)
@@ -1445,21 +1571,31 @@ func mapRestoreTargets(files map[string][]byte, options RestoreOptions) (map[str
 	var restoredCert, restoredKey string
 	for name, data := range files {
 		var target string
+		resolveTarget := false
 		switch {
 		case name == "server.yml":
 			target = filepath.Join(options.ConfigDir, "server.yml")
+			resolveTarget = true
 		case name == "server.db":
 			databasePath := options.DatabasePath
 			if databasePath == "" {
 				databasePath = filepath.Join(options.DataDir, "db", "server.db")
 			}
 			target = databasePath
+			resolveTarget = true
 		case strings.HasPrefix(name, "server.d/"):
 			target = filepath.Join(options.ConfigDir, filepath.FromSlash(name))
 		case strings.HasPrefix(name, "yaml.d/"):
 			target = filepath.Join(options.ConfigDir, "server.d", filepath.FromSlash(strings.TrimPrefix(name, "yaml.d/")))
-		case strings.HasPrefix(name, "assets/") || strings.HasPrefix(name, "template/") || strings.HasPrefix(name, "security/") || strings.HasPrefix(name, "ssl/") || name == "secrets.yml":
+		case strings.HasPrefix(name, "assets/"):
+			assetsDirectory, err := projectpaths.ResolveAppFileTarget(filepath.Join(options.DataDir, "assets"))
+			if err != nil {
+				return nil, fmt.Errorf("resolve branding assets restore directory: %w", err)
+			}
+			target = filepath.Join(assetsDirectory, filepath.FromSlash(strings.TrimPrefix(name, "assets/")))
+		case strings.HasPrefix(name, "template/") || strings.HasPrefix(name, "security/") || strings.HasPrefix(name, "ssl/") || name == "secrets.yml":
 			target = filepath.Join(options.ConfigDir, filepath.FromSlash(name))
+			resolveTarget = name == "secrets.yml"
 		case strings.HasPrefix(name, "ssl-external/cert-"):
 			target = filepath.Join(options.ConfigDir, "ssl", "external-cert-"+strings.TrimPrefix(name, "ssl-external/cert-"))
 			restoredCert = target
@@ -1471,6 +1607,13 @@ func mapRestoreTargets(files map[string][]byte, options RestoreOptions) (map[str
 		default:
 			return nil, fmt.Errorf("backup path %q is not a supported restore destination", name)
 		}
+		if resolveTarget {
+			resolved, err := projectpaths.ResolveAppFileTarget(target)
+			if err != nil {
+				return nil, fmt.Errorf("resolve restore target %s: %w", target, err)
+			}
+			target = resolved
+		}
 		if !filepath.IsAbs(target) {
 			return nil, errors.New("restore target directories must be absolute")
 		}
@@ -1480,7 +1623,10 @@ func mapRestoreTargets(files map[string][]byte, options RestoreOptions) (map[str
 		targets[target] = data
 	}
 	if restoredCert != "" || restoredKey != "" {
-		configPath := filepath.Join(options.ConfigDir, "server.yml")
+		configPath, err := projectpaths.ResolveAppFileTarget(filepath.Join(options.ConfigDir, "server.yml"))
+		if err != nil {
+			return nil, fmt.Errorf("resolve server.yml restore target: %w", err)
+		}
 		config, ok := targets[configPath]
 		if !ok {
 			return nil, errors.New("backup external TLS files have no server.yml")
@@ -1592,6 +1738,13 @@ func installFilesAtomically(ctx context.Context, files map[string][]byte) error 
 		if err := rejectSymlinkParents(parent); err != nil {
 			cleanup(false)
 			return err
+		}
+		if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			cleanup(false)
+			return fmt.Errorf("restore destination is a symlink: %s", target)
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			cleanup(false)
+			return fmt.Errorf("inspect restore destination: %w", err)
 		}
 		if files[target] == nil {
 			staged = append(staged, stagedFile{target: target, deleting: true})

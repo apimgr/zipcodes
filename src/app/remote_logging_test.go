@@ -41,21 +41,35 @@ func TestResolveSyslogTLSFilesConfinesFilesAndRequiresPrivateKeyMode(t *testing.
 	}
 }
 
-func TestResolveSyslogTLSFilesRejectsSymlinks(t *testing.T) {
+func TestResolveSyslogTLSFilesReadsSymlinkTargetsWithoutChangingLinks(t *testing.T) {
 	root := t.TempDir()
-	sslDirectory := filepath.Join(root, "ssl")
-	if err := os.Mkdir(sslDirectory, 0o700); err != nil {
+	externalDirectory := filepath.Join(root, "external-ssl")
+	if err := os.Mkdir(externalDirectory, 0o700); err != nil {
 		t.Fatal(err)
+	}
+	sslDirectory := filepath.Join(root, "ssl")
+	if err := os.Symlink(externalDirectory, sslDirectory); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
 	}
 	target := filepath.Join(root, "outside.pem")
 	if err := os.WriteFile(target, []byte("fixture"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(target, filepath.Join(sslDirectory, "linked.pem")); err != nil {
+	link := filepath.Join(externalDirectory, "linked.pem")
+	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := resolveSyslogTLSFiles(sslDirectory, config.RemoteSyslogTLSConfig{CAFile: "linked.pem"}); err == nil {
-		t.Fatal("accepted a symlinked syslog CA file")
+	resolved, err := resolveSyslogTLSFiles(sslDirectory, config.RemoteSyslogTLSConfig{CAFile: "linked.pem"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.CAFile != target {
+		t.Fatalf("resolved CA file = %q, want target %q", resolved.CAFile, target)
+	}
+	for _, path := range []string{sslDirectory, link} {
+		if info, err := os.Lstat(path); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("TLS resolution changed symlink %s: info=%v error=%v", path, info, err)
+		}
 	}
 }
 
@@ -64,7 +78,7 @@ func TestRemoteLoggingConfigUsesSecretStoreAndRedactsAllSecrets(t *testing.T) {
 	cfg.Server.Logs.Remote.Loki.Enabled = true
 	cfg.Server.Logs.Remote.Loki.PushURL = "https://logs.example.test/loki/api/v1/push"
 	cfg.Server.Logs.Remote.Loki.Auth.Type = "bearer"
-	cfg.Secrets.Server.Logs.Remote.Loki.Auth.BearerToken = "loki-secret-value"
+	cfg.Secrets.Metrics.Loki.Token.Push = "loki-secret-value"
 	cfg.Secrets.Server.Token = "server-secret-value"
 	cfg.Secrets.Server.SSL.LetsEncrypt.DNSCredentials = map[string]string{"DNS_TOKEN": "dns-secret-value"}
 	remote := remoteLoggingConfig(cfg, t.TempDir())

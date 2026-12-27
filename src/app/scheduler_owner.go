@@ -38,6 +38,15 @@ func schedulerTaskTimeout(cfg *config.ServerConfig, name string) time.Duration {
 			if parsed, err := time.ParseDuration(strings.TrimSpace(task.Timeout)); err == nil && parsed > 0 {
 				return parsed
 			}
+			interval := scheduledInterval(task.Schedule)
+			timeout := interval / 2
+			if timeout > time.Hour {
+				return time.Hour
+			}
+			if timeout < 10*time.Second {
+				return 10 * time.Second
+			}
+			return timeout
 		}
 	}
 	return time.Hour

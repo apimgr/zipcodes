@@ -41,7 +41,7 @@ func (s *Server) handleBrowserReport(w http.ResponseWriter, r *http.Request) {
 	if burstLimit <= 0 {
 		burstLimit = defaults.RateLimitPerIPBurst
 	}
-	identity := "ip:" + requestIP(r.RemoteAddr)
+	identity := browserReportRateLimitIdentity(requestIP(r.RemoteAddr))
 	now := time.Now()
 	wait, rateErr := s.cacheCounters.consumeTokenBucket(s.db, identity, "reports", burstLimit, float64(minuteLimit), now)
 	if rateErr != nil {
@@ -80,6 +80,7 @@ func (s *Server) handleBrowserReport(w http.ResponseWriter, r *http.Request) {
 
 	if s.db != nil {
 		violations, otherCount := browserReportAuditSummary(name, payload, mediaType)
+		violations = sampleCSPViolations(violations, current.Web.CSP.ReportsSampleRate, cspReportSampled)
 		for _, violation := range violations {
 			if err := s.db.RecordAuditEventFromSourceWithUserAgent("security", "security.csp_violation", auditRequestSource(r), requestIP(r.RemoteAddr), "", "endpoint", r.URL.Path, map[string]any{"blocked_uri": violation.BlockedURI, "violated_directive": violation.ViolatedDirective}, true); err != nil {
 				log.Printf("WARN could not record browser security report")
@@ -92,6 +93,29 @@ func (s *Server) handleBrowserReport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func sampleCSPViolations(violations []sanitizedCSPViolation, sampleRate float64, shouldStore func(float64) bool) []sanitizedCSPViolation {
+	if sampleRate <= 0 {
+		return nil
+	}
+	if sampleRate >= 1 {
+		return violations
+	}
+	if shouldStore == nil {
+		return nil
+	}
+	selected := make([]sanitizedCSPViolation, 0, len(violations))
+	for _, violation := range violations {
+		if shouldStore(sampleRate) {
+			selected = append(selected, violation)
+		}
+	}
+	return selected
+}
+
+func browserReportRateLimitIdentity(clientIP string) string {
+	return "browser-report-ip:" + clientIP
 }
 
 func validBrowserReportPayload(name string, payload json.RawMessage, mediaType string) bool {

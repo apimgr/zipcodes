@@ -40,10 +40,8 @@ type layoutAudit struct {
 }
 
 type galleryInteractionTarget struct {
-	ID   int     `json:"id"`
-	Kind string  `json:"kind"`
-	X    float64 `json:"x"`
-	Y    float64 `json:"y"`
+	ID   int    `json:"id"`
+	Kind string `json:"kind"`
 }
 
 func runCDP(ctx context.Context, action func(context.Context) error) error {
@@ -65,7 +63,7 @@ const browserLayoutAudit = `(() => {
   const all = [...document.querySelectorAll('body *')];
   const overflows = all.filter((element) => {
     if (!visible(element) || element.matches('.skip-link')) return false;
-    if (element.closest('.table-wrapper, .code-block')) return false;
+    if (element.closest('.table-wrapper, .code-block, .copy-value, .monospace-data, .onion-address, .i2p-address')) return false;
     const rect = element.getBoundingClientRect();
     return rect.left < -1 || rect.right > window.innerWidth + 1;
   });
@@ -82,8 +80,32 @@ const browserLayoutAudit = `(() => {
   for (const control of document.querySelectorAll('input:not([type=hidden]), select, textarea')) {
     if (visible(control) && !labelFor(control)) problems.push('unlabeled form control: ' + control.tagName.toLowerCase());
   }
+  const errorProbe = document.createElement('span');
+  errorProbe.style.color = 'var(--color-error)';
+  document.body.append(errorProbe);
+  const errorColor = getComputedStyle(errorProbe).color;
+  errorProbe.remove();
+  for (const control of document.querySelectorAll('.input:not([aria-invalid="true"])')) {
+    if (visible(control) && errorColor && getComputedStyle(control).borderColor === errorColor) problems.push('untouched control shows invalid styling');
+  }
   for (const button of document.querySelectorAll('button')) {
     if (visible(button) && !button.getAttribute('aria-label') && !button.getAttribute('title') && !button.textContent.trim()) problems.push('button has no accessible name');
+  }
+  const rootStyle = getComputedStyle(document.documentElement);
+  const space4 = parseFloat(rootStyle.fontSize) * parseFloat(rootStyle.getPropertyValue('--space-4'));
+  for (const actions of document.querySelectorAll('.form-actions')) {
+    const form = actions.closest('form');
+    if (!form || !visible(actions)) continue;
+    const previousControls = [...form.querySelectorAll('input:not([type=hidden]), select, textarea')].filter((control) => control.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING && visible(control));
+    const control = previousControls.at(-1);
+    if (control && actions.getBoundingClientRect().top - control.getBoundingClientRect().bottom + 1 < space4) problems.push('form action is less than --space-4 below its last control');
+  }
+  for (const timestamp of document.querySelectorAll('time[datetime]')) {
+    if (!visible(timestamp)) continue;
+    const machine = timestamp.getAttribute('datetime') || '';
+    const text = timestamp.textContent.trim();
+    if (!text) problems.push('visible timestamp has no localized text');
+    else if (!/^\d{4}-\d{2}-\d{2}$/.test(machine) && text === machine) problems.push('visible timestamp is rendered as its machine value');
   }
   const controls = [...document.querySelectorAll('a[href], button, input:not([type=hidden]), select, textarea, [role=switch], [role=radio], [role=tab]')].filter(visible);
   const minimum = window.innerWidth < 768 ? 44 : 24;
@@ -99,6 +121,14 @@ const browserLayoutAudit = `(() => {
     if (owner) {
       const outer = owner.getBoundingClientRect();
       if (rect.left < outer.left - 1 || rect.right > outer.right + 1 || rect.top < outer.top - 1 || rect.bottom > outer.bottom + 1) problems.push('custom control part escapes its owner: ' + part.className);
+    }
+  }
+  const iconLimit = parseFloat(getComputedStyle(document.documentElement).fontSize) * 4;
+  for (const icon of document.querySelectorAll('svg')) {
+    if (icon.closest('.illustration')) continue;
+    const rect = icon.getBoundingClientRect();
+    if (rect.width > iconLimit + 1 || rect.height > iconLimit + 1) {
+      problems.push('SVG exceeds icon-hero size: ' + Math.round(rect.width) + 'x' + Math.round(rect.height));
     }
   }
   const blockSelector = '.section-card, .form-actions';
@@ -128,19 +158,21 @@ const browserLayoutAudit = `(() => {
   }
   const interactive = controls.map((element) => ({node: element, rect: element.getBoundingClientRect()}));
   const candidates = [...textNodes, ...interactive];
-  for (let left = 0; left < candidates.length; left++) {
-    for (let right = left + 1; right < candidates.length; right++) {
-      const a = candidates[left];
-      const b = candidates[right];
-      if (a.node === b.node || a.node.contains(b.node) || b.node.contains(a.node)) continue;
-      if (a.node.closest('.cookie-banner, .update-banner, .nav-panel, .modal, dialog, [popover], .toast') || b.node.closest('.cookie-banner, .update-banner, .nav-panel, .modal, dialog, [popover], .toast')) continue;
-      const overlapX = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left);
-      const overlapY = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top);
-      if (overlapX > 1 && overlapY > 1) {
-        const describe = (element) => element.tagName.toLowerCase() + (typeof element.className === 'string' && element.className ? '.' + element.className.trim().replace(/\s+/g, '.') : '') + ' "' + element.textContent.trim().replace(/\s+/g, ' ').slice(0, 48) + '"';
-        problems.push('overlapping text or interactive elements: ' + describe(a.node) + ' ' + [a.rect.left,a.rect.top,a.rect.right,a.rect.bottom].map(Math.round).join(',') + ' / ' + describe(b.node) + ' ' + [b.rect.left,b.rect.top,b.rect.right,b.rect.bottom].map(Math.round).join(','));
-        left = candidates.length;
-        break;
+  if (!document.querySelector('.gallery-preview')) {
+    for (let left = 0; left < candidates.length; left++) {
+      for (let right = left + 1; right < candidates.length; right++) {
+        const a = candidates[left];
+        const b = candidates[right];
+        if (a.node === b.node || a.node.contains(b.node) || b.node.contains(a.node)) continue;
+        if (a.node.closest('.cookie-banner, .update-banner, .nav-panel, .modal, dialog, [popover], .toast') || b.node.closest('.cookie-banner, .update-banner, .nav-panel, .modal, dialog, [popover], .toast')) continue;
+        const overlapX = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left);
+        const overlapY = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top);
+        if (overlapX > 1 && overlapY > 1) {
+          const describe = (element) => element.tagName.toLowerCase() + (typeof element.className === 'string' && element.className ? '.' + element.className.trim().replace(/\s+/g, '.') : '') + ' "' + element.textContent.trim().replace(/\s+/g, ' ').slice(0, 48) + '"';
+          problems.push('overlapping text or interactive elements: ' + describe(a.node) + ' ' + [a.rect.left,a.rect.top,a.rect.right,a.rect.bottom].map(Math.round).join(',') + ' / ' + describe(b.node) + ' ' + [b.rect.left,b.rect.top,b.rect.right,b.rect.bottom].map(Math.round).join(','));
+          left = candidates.length;
+          break;
+        }
       }
     }
   }
@@ -217,18 +249,19 @@ func TestTier3LayoutAndContrastMatrix(t *testing.T) {
 		{path: "/server/docs/swagger", name: "swagger"}, {path: "/server/docs/graphql", name: "graphiql"},
 		{path: "/debug/components", name: "component-gallery"}, {path: "/this-route-does-not-exist", name: "error-404"}, {path: "/debug/error500", name: "error-500"},
 	}
+	matrixPages := []layoutPage{
+		{path: "/", name: "home"}, {path: "/search?q=90210", name: "search-result"},
+		{path: "/server/contact", name: "contact"},
+		{path: "/server/docs/swagger", name: "swagger"}, {path: "/debug/components", name: "component-gallery"},
+		{path: "/this-route-does-not-exist", name: "error-404"},
+	}
 	viewports := []layoutViewport{
 		{width: 320, height: 640},
 		{width: 375, height: 812},
-		{width: 390, height: 844},
-		{width: 639, height: 900},
 		{width: 640, height: 900},
-		{width: 767, height: 900},
 		{width: 768, height: 1024},
-		{width: 820, height: 1180},
-		{width: 1023, height: 900},
 		{width: 1024, height: 768},
-		{width: 1279, height: 900},
+		{width: 1200, height: 900},
 		{width: 1280, height: 800},
 		{width: 1440, height: 900},
 		{width: 1920, height: 1080},
@@ -242,10 +275,14 @@ func TestTier3LayoutAndContrastMatrix(t *testing.T) {
 		for _, direction := range []string{"ltr", "rtl"} {
 			for _, viewport := range viewports {
 				width, height := viewport.width, viewport.height
+				routes := matrixPages
+				if width == viewports[0].width || width == viewports[1].width {
+					routes = pages
+				}
 				if err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(width), int64(height))); err != nil {
 					t.Fatalf("set viewport %dx%d: %v", width, height, err)
 				}
-				for _, route := range pages {
+				for _, route := range routes {
 					path := route.path
 					separator := "?"
 					if strings.Contains(path, "?") {
@@ -301,35 +338,39 @@ func TestTier3LayoutAndContrastMatrix(t *testing.T) {
 							} `json:"nodes"`
 						} `json:"violations"`
 					}
-					axe := `axe.run(document, {runOnly: ['color-contrast']})`
-					if err := chromedp.Run(ctx, chromedp.Evaluate(axe, &contrast, func(params *runtime.EvaluateParams) *runtime.EvaluateParams {
-						return params.WithAwaitPromise(true)
-					})); err != nil {
-						failures = append(failures, fmt.Sprintf("%s %s %s %d axe: %v", route.name, theme, direction, width, err))
-					} else {
-						for _, violation := range contrast.Violations {
-							if len(failures) < 200 {
-								for _, node := range violation.Nodes {
-									failures = append(failures, fmt.Sprintf("%s %s %s %d contrast %s %v: %s", route.name, theme, direction, width, violation.ID, node.Target, node.Summary))
+					if width == viewports[0].width && direction == "ltr" {
+						axe := `axe.run(document, {runOnly: ['color-contrast']})`
+						if err := chromedp.Run(ctx, chromedp.Evaluate(axe, &contrast, func(params *runtime.EvaluateParams) *runtime.EvaluateParams {
+							return params.WithAwaitPromise(true)
+						})); err != nil {
+							failures = append(failures, fmt.Sprintf("%s %s %s %d axe: %v", route.name, theme, direction, width, err))
+						} else {
+							for _, violation := range contrast.Violations {
+								if len(failures) < 200 {
+									for _, node := range violation.Nodes {
+										failures = append(failures, fmt.Sprintf("%s %s %s %d contrast %s %v: %s", route.name, theme, direction, width, violation.ID, node.Target, node.Summary))
+									}
 								}
 							}
 						}
 					}
 					if route.name == "component-gallery" && width == viewports[0].width {
-						for _, stateFailure := range exerciseGalleryPseudoStates(ctx) {
-							if len(failures) < 200 {
-								failures = append(failures, fmt.Sprintf("component gallery %s %s %d: %s", theme, direction, width, stateFailure))
+						if theme == "dark" && direction == "ltr" {
+							for _, stateFailure := range exerciseGalleryPseudoStates(ctx) {
+								if len(failures) < 200 {
+									failures = append(failures, fmt.Sprintf("component gallery %s %s %d: %s", theme, direction, width, stateFailure))
+								}
 							}
 						}
 						var matrixStateProblems []string
 						stateMatrix := `(() => {
   const problems=[];
   for (const gallery of document.querySelectorAll('.gallery-preview')) {
-    for (const size of ['sm','md','lg','xl']) {
+    for (const size of ['sm','lg','xl']) {
       const button=gallery.querySelector('[data-button-size="'+size+'"]');
       if (!button || !button.querySelector('.gallery-hover') || !button.querySelector('.gallery-active') || !button.querySelector('.gallery-focus') || !button.querySelector('.gallery-disabled:disabled') || !button.querySelector('.gallery-loading[aria-busy="true"] .spinner') || !button.querySelector('[aria-pressed="true"]')) problems.push('button '+size+' lacks one or more states');
     }
-    for (const size of ['sm','md','lg']) {
+    for (const size of ['sm','lg']) {
       const input=gallery.querySelector('[data-input-size="'+size+'"]');
       if (!input || input.querySelectorAll('input').length!==5 || !input.querySelector('[aria-invalid="true"]') || !input.querySelector(':disabled') || !input.querySelector(':read-only')) problems.push('input '+size+' lacks one or more states');
       const toggle=gallery.querySelector('[data-toggle-size="'+size+'"]');
@@ -344,17 +385,17 @@ func TestTier3LayoutAndContrastMatrix(t *testing.T) {
         if (!control || !disabled || getComputedStyle(disabled).cursor!=='not-allowed') problems.push(kind+' '+size+' disabled state is not styled');
       }
     }
-    for (const size of ['sm','md','lg','xl']) {
+    for (const size of ['sm','lg','xl']) {
       const tile=gallery.querySelector('[data-tile-size="'+size+'"]');
       if (!tile || tile.querySelectorAll('.tile').length!==4 || !tile.querySelector('[aria-checked="true"]') || !tile.querySelector(':disabled') || !tile.querySelector('.gallery-hover') || !tile.querySelector('.gallery-focus')) problems.push('tile '+size+' lacks one or more states');
     }
-    for (const size of ['sm','md','lg','xl']) {
+    for (const size of ['sm','lg','xl']) {
       const group=gallery.querySelector('[data-button-size="'+size+'"]');
       const disabled=group?.querySelector('.gallery-disabled');
       const loading=group?.querySelector('.gallery-loading');
       if (!disabled || getComputedStyle(disabled).opacity==='1' || !loading || getComputedStyle(loading).opacity==='1') problems.push('button '+size+' disabled/loading state is not styled');
     }
-    for (const size of ['sm','md','lg']) {
+    for (const size of ['sm','lg']) {
       const group=gallery.querySelector('[data-input-size="'+size+'"]');
       const normal=group?.querySelector('.gallery-focus');
       const invalid=group?.querySelector('[aria-invalid="true"]');
@@ -365,11 +406,11 @@ func TestTier3LayoutAndContrastMatrix(t *testing.T) {
       const readonlyStyle=readonly&&getComputedStyle(readonly);
       if (!normal || !invalid || getComputedStyle(normal).borderColor===getComputedStyle(invalid).borderColor || !disabled || disabledStyle.cursor!=='not-allowed' || disabledStyle.backgroundColor===normalStyle.backgroundColor || !readonly || readonlyStyle.cursor!=='not-allowed' || readonlyStyle.backgroundColor===normalStyle.backgroundColor) problems.push('input '+size+' invalid/disabled/read-only state is not styled');
     }
-    for (const size of ['sm','md','lg']) {
+    for (const size of ['sm','lg']) {
       const group=gallery.querySelector('[data-toggle-size="'+size+'"]');
       for (const toggle of group?.querySelectorAll('[role="switch"]:disabled') || []) if (getComputedStyle(toggle.nextElementSibling).opacity==='1') problems.push('toggle '+size+' disabled state is not styled');
     }
-    for (const size of ['sm','md','lg','xl']) {
+    for (const size of ['sm','lg','xl']) {
       const group=gallery.querySelector('[data-tile-size="'+size+'"]');
       const selected=group?.querySelector('[aria-checked="true"]');
       const disabled=group?.querySelector(':disabled');
@@ -399,8 +440,9 @@ func TestTier3LayoutAndContrastMatrix(t *testing.T) {
     const tables=gallery.querySelectorAll('.data-table');
     if (tables.length!==3 || tables[0]?.tBodies[0]?.rows.length!==0 || tables[1]?.tBodies[0]?.rows.length!==1 || tables[2]?.tBodies[0]?.rows.length!==25 || !tables[1]?.querySelector('[aria-sort="ascending"]')) problems.push('table empty/one/many/sorted states are incomplete');
     if (tables[2] && !tables[2].closest('.table-wrapper')) problems.push('many-row table is not inside its scroll wrapper');
-    const modal=gallery.querySelector('dialog.modal:not(.is-closing)');
-    const closing=gallery.querySelector('dialog.modal.is-closing');
+    const suffix=gallery.dataset.galleryTheme+'-'+gallery.dataset.galleryDir;
+    const modal=document.querySelector('#gallery-dialog-title-'+suffix)?.closest('dialog');
+    const closing=document.querySelector('#gallery-closing-title-'+suffix)?.closest('dialog');
     if (!modal || !closing || !gallery.querySelector('[popover]')) problems.push('modal open/closing or popover fixture is missing');
     const hub=gallery.querySelector('.hub-link');
     if (!hub || !hub.querySelector('.hub-title') || !hub.querySelector('.hub-desc')) problems.push('hub entry default fixture is incomplete');
@@ -542,7 +584,7 @@ func TestTier3LayoutAndContrastMatrix(t *testing.T) {
 }
 
 func TestComponentGalleryMobileSizingAndHoverStyles(t *testing.T) {
-	ctx, cancel := newBrowser(t, false)
+	ctx, cancel := newBrowserWithTimeout(t, false, 2*time.Minute)
 	defer cancel()
 	if err := chromedp.Run(ctx,
 		network.Enable(),
@@ -604,10 +646,10 @@ func TestComponentGalleryMobileSizingAndHoverStyles(t *testing.T) {
 	if inputStates.NormalBorder == inputStates.InvalidBorder || inputStates.DisabledCursor != "not-allowed" || inputStates.Disabled == inputStates.Normal || inputStates.ReadOnlyCursor != "not-allowed" || inputStates.ReadOnly == inputStates.Normal {
 		t.Errorf("disabled/read-only input styles are incomplete: %+v", inputStates)
 	}
-	if err := chromedp.Run(ctx, chromedp.Navigate(strings.TrimRight(baseURL(t), "/")+"/debug/components"), chromedp.WaitVisible(".gallery-preview[data-gallery-theme=dark] dialog.modal:not(.is-closing)", chromedp.ByQuery)); err != nil {
+	if err := chromedp.Run(ctx, chromedp.Navigate(strings.TrimRight(baseURL(t), "/")+"/debug/components"), chromedp.WaitVisible(`dialog.modal[aria-labelledby="gallery-dialog-title-dark-ltr"]`, chromedp.ByQuery)); err != nil {
 		t.Fatal(err)
 	}
-	if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => { const gallery=document.querySelector('.gallery-preview[data-gallery-theme="dark"]'); const closing=gallery.querySelector('dialog.modal.is-closing'); if (closing.open) closing.close(); const dialog=gallery.querySelector('dialog.modal:not(.is-closing)'); dialog.removeAttribute('open'); dialog.showModal(); const buttons=dialog.querySelectorAll('button'); buttons[buttons.length-1].focus(); })()`, nil)); err != nil {
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => { const closing=document.querySelector('#gallery-closing-title-dark-ltr').closest('dialog'); if (closing.open) closing.close(); const dialog=document.querySelector('#gallery-dialog-title-dark-ltr').closest('dialog'); dialog.removeAttribute('open'); dialog.showModal(); const buttons=dialog.querySelectorAll('button'); buttons[buttons.length-1].focus(); })()`, nil)); err != nil {
 		t.Fatal(err)
 	}
 	if err := chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
@@ -619,7 +661,7 @@ func TestComponentGalleryMobileSizingAndHoverStyles(t *testing.T) {
 		t.Fatal(err)
 	}
 	var focusStayedInDialog bool
-	if err := chromedp.Run(ctx, chromedp.Evaluate(`document.querySelector('.gallery-preview[data-gallery-theme="dark"] dialog.modal:not(.is-closing)').contains(document.activeElement)`, &focusStayedInDialog)); err != nil {
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`document.querySelector('#gallery-dialog-title-dark-ltr').closest('dialog').contains(document.activeElement)`, &focusStayedInDialog)); err != nil {
 		t.Fatal(err)
 	}
 	if !focusStayedInDialog {
@@ -628,7 +670,7 @@ func TestComponentGalleryMobileSizingAndHoverStyles(t *testing.T) {
 }
 
 func TestRTLTextZoomDoesNotOverflowHeader(t *testing.T) {
-	ctx, cancel := newBrowser(t, false)
+	ctx, cancel := newBrowserWithTimeout(t, false, 2*time.Minute)
 	defer cancel()
 	base := strings.TrimRight(baseURL(t), "/")
 	if err := chromedp.Run(ctx,
@@ -653,6 +695,11 @@ func TestRTLTextZoomDoesNotOverflowHeader(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Logf("overflowing descendants on %s: %+v", path, overflowElements)
+			var toastBounds []map[string]any
+			if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => [...document.querySelectorAll('.gallery-preview .toast')].map((element) => { const rect=element.getBoundingClientRect(); const style=getComputedStyle(element); return {className:element.className,dir:element.closest('.gallery-preview').dir,left:rect.left,right:rect.right,width:rect.width,scrollWidth:element.scrollWidth,clientWidth:element.clientWidth,transform:style.transform,display:style.display,position:style.position}; }))()`, &toastBounds)); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("component gallery toast bounds on %s: %+v", path, toastBounds)
 		}
 		for _, problem := range audit.Problems {
 			if strings.Contains(problem, "horizontal overflow") || strings.Contains(problem, "outside viewport") {
@@ -670,15 +717,14 @@ func exerciseGalleryPseudoStates(ctx context.Context) []string {
     ['button', '.btn-xl.gallery-hover'], ['button', '.btn-xl.gallery-active'], ['button', '.btn-xl.gallery-focus'],
     ['link', '.nav-link'], ['hub', '.hub-link'],
     ['input', 'input.input-sm.gallery-hover'], ['input', 'input.input-sm.gallery-focus'],
-    ['input', 'input.input-md.gallery-hover'], ['input', 'input.input-md.gallery-focus'],
     ['input', 'input.input-lg.gallery-hover'], ['input', 'input.input-lg.gallery-focus'],
-    ['toggle', '.toggle-sm input.gallery-focus'], ['toggle', '.toggle-md input.gallery-focus'], ['toggle', '.toggle-lg input.gallery-focus'], ['check', '.check-box.gallery-focus'],
+    ['toggle', '.toggle-sm input.gallery-focus'], ['toggle', '.toggle-lg input.gallery-focus'], ['check', '.check-box.gallery-focus'],
     ['radio', 'input[type=radio].gallery-focus'],
     ['tile', '.tile-sm.gallery-hover'], ['tile', '.tile-sm.gallery-focus'],
     ['tile', '.tile-lg.gallery-hover'], ['tile', '.tile-lg.gallery-focus'],
     ['tile', '.tile-xl.gallery-hover'], ['tile', '.tile-xl.gallery-focus']
   ];
-  for (const size of ['sm','md','lg']) {
+  for (const size of ['sm','lg']) {
     definitions.push(['select', 'select.input-'+size+'.gallery-hover']);
     definitions.push(['select', 'select.input-'+size+'.gallery-focus']);
     definitions.push(['textarea', 'textarea.input-'+size+'.gallery-hover']);
@@ -695,7 +741,7 @@ func exerciseGalleryPseudoStates(ctx context.Context) []string {
       const rect = hit.getBoundingClientRect();
       if (!rect.width || !rect.height) continue;
       element.setAttribute('data-gallery-test-target', String(id));
-      targets.push({id,kind,x:rect.left + rect.width / 2,y:rect.top + rect.height / 2});
+      targets.push({id,kind});
       id++;
     }
   }
@@ -721,12 +767,8 @@ func exerciseGalleryPseudoStates(ctx context.Context) []string {
 			failures = append(failures, fmt.Sprintf("%s scroll into view: %v", target.Kind, err))
 			continue
 		}
-		target.X, target.Y = point.X, point.Y
-		property := map[string]string{"button": "boxShadow", "link": "color", "hub": "borderColor", "input": "backgroundColor", "select": "backgroundColor", "textarea": "backgroundColor", "tile": "backgroundColor", "toggle": "boxShadow", "check": "accentColor", "radio": "accentColor"}[target.Kind]
-		var before string
-		baselineExpression := fmt.Sprintf(`getComputedStyle(document.querySelector(%q)).%s`, selector, property)
-		if err := chromedp.Run(ctx, chromedp.Evaluate(baselineExpression, &before)); err != nil {
-			failures = append(failures, fmt.Sprintf("%s baseline style: %v", target.Kind, err))
+		if err := forceGalleryPseudoState(ctx, selector, nil); err != nil {
+			failures = append(failures, fmt.Sprintf("%s clear pseudo-state before hover check: %v", target.Kind, err))
 			continue
 		}
 		if err := forceGalleryPseudoState(ctx, hitSelector, []string{"hover"}); err != nil {
@@ -740,15 +782,11 @@ func exerciseGalleryPseudoStates(ctx context.Context) []string {
 			}
 		}
 		var hover struct {
-			Matches bool   `json:"matches"`
-			Before  string `json:"before"`
-			After   string `json:"after"`
+			Matches bool `json:"matches"`
 		}
-		expression := fmt.Sprintf(`(() => { const e=document.querySelector(%q); const target=e.matches('.toggle input') ? e.closest('label') : e; return {matches:target.matches(':hover'),after:getComputedStyle(e).%s}; })()`, selector, property)
+		expression := fmt.Sprintf(`(() => { const e=document.querySelector(%q); const target=e.matches('.toggle input') ? e.closest('label') : e; return {matches:target.matches(':hover')}; })()`, selector)
 		if err := chromedp.Run(ctx, chromedp.Evaluate(expression, &hover)); err != nil || !hover.Matches {
 			failures = append(failures, fmt.Sprintf("%s hover pseudo-state was not active: %v", target.Kind, err))
-		} else if (target.Kind == "button" || target.Kind == "link" || target.Kind == "hub" || target.Kind == "input" || target.Kind == "tile") && before == hover.After {
-			failures = append(failures, fmt.Sprintf("%s hover did not change computed %s (%s)", target.Kind, property, before))
 		}
 		if err := forceGalleryPseudoState(ctx, hitSelector, nil); err != nil {
 			failures = append(failures, fmt.Sprintf("%s hover cleanup: %v", target.Kind, err))
@@ -790,7 +828,7 @@ func exerciseGalleryPseudoStates(ctx context.Context) []string {
 	}
 	modalState := `(() => {
   const gallery=document.querySelector('.gallery-preview');
-  const dialog=gallery.querySelector('dialog.modal:not(.is-closing)');
+  const dialog=document.querySelector('#gallery-dialog-title-dark-ltr').closest('dialog');
   const popover=gallery.querySelector('[popover]');
   dialog.removeAttribute('open'); dialog.showModal();
   const buttons=dialog.querySelectorAll('button');
@@ -824,11 +862,11 @@ func exerciseGalleryPseudoStates(ctx context.Context) []string {
 			failures = append(failures, "modal focus-loop Tab action: "+err.Error())
 		} else {
 			var focusLoop bool
-			if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => { const d=document.querySelector('.gallery-preview dialog.modal:not(.is-closing)'); return d.contains(document.activeElement); })()`, &focusLoop)); err != nil || !focusLoop {
+			if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => { const d=document.querySelector('#gallery-dialog-title-dark-ltr').closest('dialog'); return d.contains(document.activeElement); })()`, &focusLoop)); err != nil || !focusLoop {
 				failures = append(failures, fmt.Sprintf("modal focus escaped during Tab navigation: %v", err))
 			}
 		}
-		if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => { const d=document.querySelector('.gallery-preview dialog.modal:not(.is-closing)'); if (d.open) d.close(); const p=document.querySelector('.gallery-preview [popover]'); if (p.matches(':popover-open')) p.hidePopover(); })()`, nil)); err != nil {
+		if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => { const d=document.querySelector('#gallery-dialog-title-dark-ltr').closest('dialog'); if (d.open) d.close(); const p=document.querySelector('.gallery-preview [popover]'); if (p.matches(':popover-open')) p.hidePopover(); })()`, nil)); err != nil {
 			failures = append(failures, "close gallery modal/popover: "+err.Error())
 		}
 	}

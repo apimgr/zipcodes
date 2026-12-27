@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -110,14 +113,6 @@ func TestPGPImportRequiresTypedConfirmation(t *testing.T) {
 	}
 }
 
-func TestOperatorSourceIPUsesLocalForCLI(t *testing.T) {
-	t.Setenv("SSH_CONNECTION", "2001:db8::5 52134 192.0.2.10 22")
-	t.Setenv("SSH_CLIENT", "198.51.100.4 52134 22")
-	if got := operatorSourceIP(); got != "local" {
-		t.Fatalf("CLI operator source IP = %q, want local", got)
-	}
-}
-
 func TestPGPExportConfirmationAndReason(t *testing.T) {
 	for _, test := range []struct {
 		input   string
@@ -211,7 +206,7 @@ func TestProjectPGPRotationReencryptsReportsAndSignsNewKey(t *testing.T) {
 	if _, err := projectsecurity.DecryptProjectMessage(secret, oldPrivate, rotatedBody); err == nil {
 		t.Fatal("rotated report remained encrypted to the previous key")
 	}
-	metadata, found := loadPGPMetadata(db)
+	metadata, found := mustLoadPGPMetadata(t, db)
 	if !found || metadata.Fingerprint != projectsecurity.ProjectKeyFingerprint(newEntities[0]) || metadata.LastRotatedAt == nil {
 		t.Fatalf("rotated key metadata = %#v", metadata)
 	}
@@ -357,11 +352,7 @@ func TestProjectPGPRotationRecoveryUsesDatabaseMarkerWithoutReports(t *testing.T
 	}
 	rotatedAt := time.Now().UTC()
 	metadata := projectPGPMetadata{Fingerprint: projectsecurity.ProjectKeyFingerprint(entity), CreatedAt: rotatedAt, ExpiresAt: rotatedAt.Add(2 * 365 * 24 * time.Hour), LastRotatedAt: &rotatedAt, KeyserversPublished: map[string]string{}}
-	encodedMetadata, err := encodePGPMetadata(metadata)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.ReencryptPGPSecurityReports(context.Background(), func(body []byte) ([]byte, error) { return body, nil }, encodedMetadata); err != nil {
+	if err := db.ReencryptPGPSecurityReports(context.Background(), func(body []byte) ([]byte, error) { return body, nil }, metadata); err != nil {
 		t.Fatalf("commit rotation metadata with no report bodies: %v", err)
 	}
 	for path, value := range map[string][]byte{
@@ -394,7 +385,7 @@ func TestProjectPGPRotationRecoveryUsesDatabaseMarkerWithoutReports(t *testing.T
 	if err != nil || !bytes.Equal(retiredPrivate, oldPrivate) {
 		t.Fatalf("retired private key was not preserved: %v", err)
 	}
-	stored, found := loadPGPMetadata(db)
+	stored, found := mustLoadPGPMetadata(t, db)
 	if !found || stored.Fingerprint != metadata.Fingerprint {
 		t.Fatalf("committed fingerprint = %q, found=%v", stored.Fingerprint, found)
 	}
@@ -439,11 +430,7 @@ func TestProjectPGPRotationRecoveryReplacesExistingRetiredKey(t *testing.T) {
 		LastRotatedAt:       &rotatedAt,
 		KeyserversPublished: map[string]string{},
 	}
-	encodedMetadata, err := encodePGPMetadata(metadata)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.ReencryptPGPSecurityReports(context.Background(), func(body []byte) ([]byte, error) { return body, nil }, encodedMetadata); err != nil {
+	if err := db.ReencryptPGPSecurityReports(context.Background(), func(body []byte) ([]byte, error) { return body, nil }, metadata); err != nil {
 		t.Fatalf("commit rotation metadata without reports: %v", err)
 	}
 	if err := recoverProjectPGPRotation(context.Background(), cfg, securityDir, db, secret); err != nil {
@@ -487,6 +474,80 @@ func newPGPCommandTestState(t *testing.T) (*database.DB, string, *config.ServerC
 	return db, securityDir, cfg, secrets["installation_secret"]
 }
 
+func mustLoadPGPMetadata(t *testing.T, db *database.DB) (projectPGPMetadata, bool) {
+	t.Helper()
+	metadata, found, err := loadPGPMetadata(db)
+	if err != nil {
+		t.Fatalf("load project PGP metadata: %v", err)
+	}
+	return metadata, found
+}
+
+func TestLoadPGPMetadataMigratesLegacyAppSecret(t *testing.T) {
+	db, _, _, _ := newPGPCommandTestState(t)
+	createdAt := time.Now().UTC().Truncate(time.Second)
+	want := projectPGPMetadata{Fingerprint: strings.Repeat("A", 40), CreatedAt: createdAt, ExpiresAt: createdAt.Add(2 * 365 * 24 * time.Hour), KeyserversPublished: map[string]string{"keys.example": "2026-12-20T00:00:00Z"}}
+	encoded, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyValue := base64.StdEncoding.EncodeToString(encoded)
+	if err := db.SetAppSecret("pgp.metadata", legacyValue); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := loadPGPMetadata(db)
+	if err != nil || !found || got.Fingerprint != want.Fingerprint || got.CreatedAt != want.CreatedAt || got.KeyserversPublished["keys.example"] != want.KeyserversPublished["keys.example"] {
+		t.Fatalf("migrated PGP metadata = %#v, found=%v, err=%v", got, found, err)
+	}
+	if _, found, err := db.GetAppSecret("pgp.metadata"); err != nil || found {
+		t.Fatalf("legacy PGP app secret remains: found=%v err=%v", found, err)
+	}
+	stored, storedFound, err := db.GetPGPKeyMetadata(context.Background())
+	if err != nil || !storedFound || stored.Fingerprint != want.Fingerprint {
+		t.Fatalf("migrated metadata row = %#v found=%v err=%v", stored, storedFound, err)
+	}
+}
+
+func TestLoadPGPMetadataPropagatesDatabaseAndMalformedRowErrors(t *testing.T) {
+	t.Run("malformed table metadata", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "malformed.db")
+		db, err := database.Initialize(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		rawDB, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rawDB.ExecContext(context.Background(), `INSERT INTO security_pgp_key_metadata(id,fingerprint,created_at,expires_at,keyservers_published) VALUES(1,?,?,?,?)`, strings.Repeat("A", 40), time.Now().UTC().Format(time.RFC3339Nano), time.Now().UTC().Add(24*time.Hour).Format(time.RFC3339Nano), "not-json"); err != nil {
+			t.Fatal(err)
+		}
+		if err := rawDB.Close(); err != nil {
+			t.Fatal(err)
+		}
+		db, err = database.Initialize(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+		if _, _, err := loadPGPMetadata(db); err == nil {
+			t.Fatal("malformed PGP metadata was treated as missing")
+		}
+	})
+	t.Run("database error", func(t *testing.T) {
+		db, _, _, _ := newPGPCommandTestState(t)
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := loadPGPMetadata(db); err == nil {
+			t.Fatal("closed database error was treated as missing PGP metadata")
+		}
+	})
+}
+
 func TestProjectPGPIdentityUsesResolvedFQDN(t *testing.T) {
 	t.Setenv("DOMAIN", "resolved.example.test")
 	cfg := config.DefaultConfig()
@@ -523,7 +584,7 @@ func TestPGPGenerateWritesRecoverableKeyAndMetadata(t *testing.T) {
 		t.Fatalf("read recovered private key: entities=%d error=%v", len(privateEntities), err)
 	}
 	wantFingerprint := projectsecurity.ProjectKeyFingerprint(publicEntities[0])
-	metadata, found := loadPGPMetadata(db)
+	metadata, found := mustLoadPGPMetadata(t, db)
 	if !found || metadata.Fingerprint != wantFingerprint || metadata.Revoked {
 		t.Fatalf("generated key metadata = %#v, found=%v", metadata, found)
 	}
@@ -568,7 +629,7 @@ func TestPGPImportRequiresTypedConfirmationAndAllowsIdentityOverride(t *testing.
 	if err != nil || len(entities) != 1 {
 		t.Fatalf("read imported public key: entities=%d error=%v", len(entities), err)
 	}
-	metadata, found := loadPGPMetadata(db)
+	metadata, found := mustLoadPGPMetadata(t, db)
 	if !found || metadata.Fingerprint != projectsecurity.ProjectKeyFingerprint(entities[0]) {
 		t.Fatalf("import metadata = %#v, found=%v", metadata, found)
 	}
@@ -598,7 +659,7 @@ func TestPGPDeleteRemovesKeyMaterialAndRevokesMetadata(t *testing.T) {
 	if err := runPGPAction([]string{"generate"}, securityDir, db, secret, cfg); err != nil {
 		t.Fatal(err)
 	}
-	metadataBefore, found := loadPGPMetadata(db)
+	metadataBefore, found := mustLoadPGPMetadata(t, db)
 	if !found {
 		t.Fatal("generated metadata missing before deletion")
 	}
@@ -620,7 +681,7 @@ func TestPGPDeleteRemovesKeyMaterialAndRevokesMetadata(t *testing.T) {
 			t.Errorf("deleted key material %s remains: %v", name, err)
 		}
 	}
-	metadataAfter, found := loadPGPMetadata(db)
+	metadataAfter, found := mustLoadPGPMetadata(t, db)
 	if !found || !metadataAfter.Revoked || metadataAfter.Fingerprint != metadataBefore.Fingerprint {
 		t.Fatalf("deleted key metadata = %#v, found=%v", metadataAfter, found)
 	}

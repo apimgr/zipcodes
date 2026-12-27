@@ -29,5 +29,8 @@ func (db *DB) Probe(ctx context.Context) error {
 	if err != nil {
 		probeErrors = append(probeErrors, fmt.Errorf("read connection probe: %w", err))
 	}
+	if len(probeErrors) > 0 {
+		db.conn.markDegradedWithCause(errors.Join(probeErrors...))
+	}
 	return errors.Join(probeErrors...)
 }

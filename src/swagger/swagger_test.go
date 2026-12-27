@@ -50,3 +50,16 @@ func TestServedOpenAPISpecUsesEmbeddedSupersetAndRequestURL(t *testing.T) {
 		t.Fatalf("generated server URL is invalid: %v", err)
 	}
 }
+
+func TestServedOpenAPISpecOmitsServersWhenNoAbsoluteOriginResolves(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/server/swagger", nil)
+	specification, err := ServedOpenAPISpec(request, "/api/v1", func(_ *http.Request, path string) string {
+		return path
+	}, false, config.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := specification["servers"]; exists {
+		t.Fatalf("OpenAPI servers = %#v, want omitted without an absolute origin", specification["servers"])
+	}
+}

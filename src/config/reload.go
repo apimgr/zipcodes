@@ -23,6 +23,7 @@ const configReloadInterval = 5 * time.Second
 type ConfigReloadManager struct {
 	mu              sync.RWMutex
 	path            string
+	assetsDir       string
 	current         *ServerConfig
 	lastGood        map[string][]byte
 	snapshot        map[string]fileState
@@ -41,12 +42,17 @@ type fileState struct {
 }
 
 func NewConfigReloadManager(path string, initial *ServerConfig, onReload func(oldConfig, newConfig *ServerConfig, changed []string)) *ConfigReloadManager {
+	return NewConfigReloadManagerWithAssets(path, "", initial, onReload)
+}
+
+func NewConfigReloadManagerWithAssets(path, assetsDir string, initial *ServerConfig, onReload func(oldConfig, newConfig *ServerConfig, changed []string)) *ConfigReloadManager {
 	manager := &ConfigReloadManager{
-		path:     path,
-		current:  cloneConfig(initial),
-		lastGood: make(map[string][]byte),
-		snapshot: make(map[string]fileState),
-		onReload: onReload,
+		path:      path,
+		assetsDir: assetsDir,
+		current:   cloneConfig(initial),
+		lastGood:  make(map[string][]byte),
+		snapshot:  make(map[string]fileState),
+		onReload:  onReload,
 	}
 	manager.primeLastGood()
 	manager.snapshot = manager.fileSnapshot()
@@ -106,10 +112,6 @@ func (manager *ConfigReloadManager) configFiles() []string {
 		if err != nil {
 			continue
 		}
-		relative, err := filepath.Rel(directory, resolved)
-		if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-			continue
-		}
 		if info, err := os.Stat(resolved); err == nil && info.Mode().IsRegular() {
 			files = append(files, path)
 		}
@@ -120,14 +122,17 @@ func (manager *ConfigReloadManager) configFiles() []string {
 
 func (manager *ConfigReloadManager) watchedPaths() []string {
 	paths := append(manager.configFiles(), filepath.Join(filepath.Dir(manager.path), "secrets.yml"))
-	assets := filepath.Join(filepath.Dir(manager.path), "assets")
-	paths = append(paths, projectpaths.ResolveConfigDropInDir(filepath.Dir(manager.path), false), assets)
-	_ = filepath.WalkDir(assets, func(path string, entry os.DirEntry, err error) error {
-		if err == nil && entry != nil {
-			paths = append(paths, path)
-		}
-		return nil
-	})
+	assets := manager.assetsDir
+	paths = append(paths, projectpaths.ResolveConfigDropInDir(filepath.Dir(manager.path), false))
+	if assets != "" {
+		paths = append(paths, assets)
+		_ = filepath.WalkDir(assets, func(path string, entry os.DirEntry, err error) error {
+			if err == nil && entry != nil {
+				paths = append(paths, path)
+			}
+			return nil
+		})
+	}
 	return paths
 }
 
@@ -176,7 +181,7 @@ func (manager *ConfigReloadManager) Reload() (bool, error) {
 		return false, err
 	}
 	changed := configChanges(previous, next)
-	if watchedAssetsChanged(manager.snapshot, nextSnapshot, filepath.Join(filepath.Dir(manager.path), "assets")) {
+	if manager.assetsDir != "" && watchedAssetsChanged(manager.snapshot, nextSnapshot, manager.assetsDir) {
 		changed = append(changed, "assets")
 		sort.Strings(changed)
 	}
@@ -234,12 +239,18 @@ func (manager *ConfigReloadManager) loadMerged() (*ServerConfig, error) {
 	for _, path := range manager.configFiles() {
 		var data []byte
 		var err error
-		if secureErr := os.Chmod(path, 0o600); secureErr != nil && !os.IsNotExist(secureErr) {
-			log.Printf("Warning: cannot secure configuration file %s during reload: %v", filepath.Base(path), secureErr)
-			if old, ok := manager.lastGood[path]; ok {
-				data, err = old, nil
+		pathInfo, pathInfoErr := os.Lstat(path)
+		isSymlink := pathInfoErr == nil && pathInfo.Mode()&os.ModeSymlink != 0
+		if !isSymlink {
+			if secureErr := os.Chmod(path, 0o600); secureErr != nil && !os.IsNotExist(secureErr) {
+				log.Printf("Warning: cannot secure configuration file %s during reload: %v", filepath.Base(path), secureErr)
+				if old, ok := manager.lastGood[path]; ok {
+					data, err = old, nil
+				} else {
+					continue
+				}
 			} else {
-				continue
+				data, err = os.ReadFile(path)
 			}
 		} else {
 			data, err = os.ReadFile(path)
@@ -267,6 +278,9 @@ func (manager *ConfigReloadManager) loadMerged() (*ServerConfig, error) {
 			manager.lastGood[path] = append([]byte(nil), data...)
 		}
 		if parseErr == nil {
+			if err := migrateLegacyKeys(fileValues); err != nil {
+				return nil, fmt.Errorf("normalize configuration file %s: %w", filepath.Base(path), err)
+			}
 			mergeConfigMap(values, fileValues, defaultValues)
 		}
 	}
@@ -378,7 +392,7 @@ func categorizeConfigChanges(changes []string) (hot, restart []string) {
 	for _, setting := range changes {
 		requiresRestart := setting == "server.port" || setting == "server.address" || setting == "server.daemonize" ||
 			strings.HasPrefix(setting, "ssl.") || strings.HasPrefix(setting, "database.") || strings.HasPrefix(setting, "tor.") ||
-			strings.HasPrefix(setting, "server.ssl.") || strings.HasPrefix(setting, "server.database.") || strings.HasPrefix(setting, "server.tor.")
+			strings.HasPrefix(setting, "server.ssl.") || strings.HasPrefix(setting, "db.") || strings.HasPrefix(setting, "server.tor.")
 		if requiresRestart {
 			restart = append(restart, setting)
 		} else {

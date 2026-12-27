@@ -141,3 +141,41 @@ func TestRepairStartupPathsUsesUserModesRecursively(t *testing.T) {
 		}
 	}
 }
+
+func TestRepairStartupPathsSecuresResolvedPrivateAssetLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission modes are not available on Windows")
+	}
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "data")
+	assetsTarget := filepath.Join(root, "external", "images")
+	if err := os.MkdirAll(assetsTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	asset := filepath.Join(assetsTarget, "logo.svg")
+	if err := os.WriteFile(asset, []byte("<svg/>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dataDir, "assets")
+	if err := os.Symlink(assetsTarget, link); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	if err := repairStartupPaths([]startupRepairPath{{path: assetsTarget, private: true}}, os.Getuid(), os.Getgid(), true); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]os.FileMode{assetsTarget: 0o700, asset: 0o600} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Errorf("mode for %s = %04o, want %04o", path, got, want)
+		}
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("assets link info = %v, %v; want preserved symlink", info, err)
+	}
+}

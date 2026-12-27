@@ -3,15 +3,135 @@ package config
 import (
 	"bytes"
 	"encoding/hex"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/apimgr/zipcodes/src/ssl"
 	"gopkg.in/yaml.v3"
 )
+
+func TestMigrateLegacyPIDFileKeyInPlace(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		contents string
+		want     bool
+	}{
+		{
+			name:     "legacy key is renamed",
+			contents: "server:\n  pidfile: false\n",
+			want:     false,
+		},
+		{
+			name:     "canonical key wins",
+			contents: "server:\n  pid: true\n  pidfile: false\n",
+			want:     true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			serverPath := filepath.Join(root, "server.yml")
+			if err := os.WriteFile(serverPath, []byte(test.contents), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if changed, err := MigrateConfiguration(serverPath); err != nil || !changed {
+				t.Fatalf("MigrateConfiguration() = (%t, %v), want a changed configuration", changed, err)
+			}
+			data, err := os.ReadFile(serverPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var values map[string]any
+			if err := yaml.Unmarshal(data, &values); err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := nestedValue(values, "server", "pid"); !ok || got != test.want {
+				t.Fatalf("server.pid = %v, present=%t; want %t", got, ok, test.want)
+			}
+			if _, ok := nestedValue(values, "server", "pidfile"); ok {
+				t.Fatal("legacy server.pidfile remained after migration")
+			}
+			backup, err := os.ReadFile(serverPath + ".bak")
+			if err != nil || string(backup) != test.contents {
+				t.Fatalf("migration backup = %q, err=%v; want original file", backup, err)
+			}
+		})
+	}
+}
+
+func TestBackupRetentionMigratesToTopLevelConfigWithDropInPrecedence(t *testing.T) {
+	root := t.TempDir()
+	serverPath := filepath.Join(root, "server.yml")
+	dropinDir := filepath.Join(root, "server.d")
+	if err := os.Mkdir(dropinDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(serverPath, []byte("server:\n  backup:\n    retention:\n      max_backups: 4\n      keep_weekly: 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dropinDir, "20-retention.yml"), []byte("backup:\n  retention:\n    keep_weekly: 6\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if changed, err := MigrateConfiguration(serverPath); err != nil || !changed {
+		t.Fatalf("migrate backup retention = (%t, %v), want changed", changed, err)
+	}
+	config, err := LoadReadOnly(serverPath)
+	if err != nil {
+		t.Fatalf("load migrated backup retention: %v", err)
+	}
+	if config.Backup.Retention.MaxBackups != 4 || config.Backup.Retention.KeepWeekly != 6 {
+		t.Fatalf("effective backup retention = %+v, want max_backups=4 keep_weekly=6", config.Backup.Retention)
+	}
+	serverValues, err := readMigrationMap(serverPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := getPath(serverValues, []string{"server", "backup", "retention"}); exists {
+		t.Fatal("legacy server.backup.retention remains after migration")
+	}
+}
+
+func TestMigrateServerSymlinkWritesTargetAndAdjacentBackup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks requires elevated privileges on Windows")
+	}
+	configDir := t.TempDir()
+	targetDir := t.TempDir()
+	path := filepath.Join(configDir, "server.yml")
+	target := filepath.Join(targetDir, "server.yml")
+	original := []byte("server:\n  pidfile: false\n")
+	if err := os.WriteFile(target, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+
+	changed, err := MigrateConfiguration(path)
+	if err != nil || !changed {
+		t.Fatalf("MigrateConfiguration() = (%t, %v), want changed migration", changed, err)
+	}
+	linkInfo, err := os.Lstat(path)
+	if err != nil || linkInfo.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("server.yml path info = %v, error = %v; want original symlink", linkInfo, err)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || !strings.Contains(string(data), "pid: false") || strings.Contains(string(data), "pidfile") {
+		t.Fatalf("migrated target = %q, error = %v", data, err)
+	}
+	backup, err := os.ReadFile(target + ".bak")
+	if err != nil || !bytes.Equal(backup, original) {
+		t.Fatalf("target-adjacent backup = %q, error = %v; want original server.yml", backup, err)
+	}
+	if _, err := os.Lstat(path + ".bak"); !os.IsNotExist(err) {
+		t.Fatalf("migration wrote backup beside link instead of target: %v", err)
+	}
+}
 
 func TestMigrateConfigurationPreservesFilesAndSecretPrecedence(t *testing.T) {
 	root := t.TempDir()
@@ -23,6 +143,12 @@ func TestMigrateConfigurationPreservesFilesAndSecretPrecedence(t *testing.T) {
 	server := `server:
   port: 8080
   token: old-token
+  metrics:
+    auth:
+      tokens:
+        prometheus: prometheus-secret
+        grafana: grafana-secret
+        loki: loki-pull-secret
   database:
     driver: sqlite
     url: libsql://db.example.test?authToken=db-secret
@@ -128,15 +254,22 @@ project:
 	if got, ok := nestedValue(secrets, "server", "token"); !ok || got != "existing-token" {
 		t.Fatalf("existing secret = %v, want existing-token", got)
 	}
-	if got, ok := nestedValue(secrets, "server", "notifications", "email", "smtp", "password"); !ok || got != "smtp-secret" {
+	if got, ok := nestedValue(secrets, "notify", "email", "smtp_password"); !ok || got != "smtp-secret" {
 		t.Fatalf("SMTP password = %v, want migrated secret", got)
 	}
-	if got, ok := nestedValue(secrets, "server", "database", "url"); !ok || got != "libsql://db.example.test?authToken=db-secret" {
+	if got, ok := nestedValue(secrets, "db", "url"); !ok || got != "libsql://db.example.test?authToken=db-secret" {
 		t.Fatalf("database URL = %v, want migrated URL", got)
 	}
-	for key, expected := range map[string]string{"bearer_token": "loki-bearer-secret", "username": "loki-user-secret", "password": "loki-password-secret"} {
-		if got, ok := nestedValue(secrets, "server", "logs", "remote", "loki", "auth", key); !ok || got != expected {
-			t.Errorf("Loki %s = %v, want migrated secret", key, got)
+	for dotted, expected := range map[string]string{"token.push": "loki-bearer-secret", "username": "loki-user-secret", "password": "loki-password-secret"} {
+		path := append([]string{"metrics", "loki"}, strings.Split(dotted, ".")...)
+		if got, ok := getPath(secrets, path); !ok || got != expected {
+			t.Errorf("Loki %s = %v, want migrated secret", dotted, got)
+		}
+	}
+	for dotted, expected := range map[string]string{"prometheus.token": "prometheus-secret", "grafana.token": "grafana-secret", "loki.token.pull": "loki-pull-secret"} {
+		path := append([]string{"metrics"}, strings.Split(dotted, ".")...)
+		if got, ok := getPath(secrets, path); !ok || got != expected {
+			t.Errorf("metrics credential %s = %v, want migrated secret", dotted, got)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(dropinDir, "notifications.yml")); !os.IsNotExist(err) {
@@ -399,7 +532,7 @@ func TestMigrateLegacyConfigurationMappings(t *testing.T) {
 	if got, ok := nestedValue(values, "server", "ssl", "enabled"); !ok || got != false {
 		t.Fatalf("SSL enabled = %v, want unchanged false", got)
 	}
-	if got, ok := nestedValue(values, "server", "logs", "access", "format"); !ok || got != "common" {
+	if got, ok := nestedValue(values, "log", "access", "type"); !ok || got != "common" {
 		t.Fatalf("legacy access format = %v", got)
 	}
 	if got, ok := nestedValue(values, "server", "privacy", "consent", "message"); !ok || got != "Consent" {
@@ -414,16 +547,16 @@ func TestMigrateLegacyConfigurationMappings(t *testing.T) {
 	if _, ok := nestedValue(values, "server", "seo", "opengraph", "image"); ok {
 		t.Fatal("legacy OpenGraph image remained")
 	}
-	if _, ok := nestedValue(values, "server", "scheduler", "tasks", "backup_daily"); ok {
+	if _, ok := nestedValue(values, "scheduler", "backup_daily"); ok {
 		t.Fatal("default built-in task was not omitted")
 	}
-	if _, ok := nestedValue(values, "server", "scheduler", "tasks", "backup_daily", "retention"); ok {
+	if _, ok := nestedValue(values, "scheduler", "backup_daily", "retention"); ok {
 		t.Fatal("unsupported scheduler task key remained")
 	}
-	if _, ok := nestedValue(values, "server", "scheduler", "tasks", "update_check", "retention"); ok {
+	if _, ok := nestedValue(values, "scheduler", "update_check", "retention"); ok {
 		t.Fatal("unsupported task key remained")
 	}
-	if got, ok := nestedValue(values, "server", "scheduler", "tasks", "update_check", "timeout"); !ok || got != "30m" {
+	if got, ok := nestedValue(values, "scheduler", "update_check", "timeout"); !ok || got != "30m" {
 		t.Fatalf("supported scheduler timeout = %v, want 30m", got)
 	}
 }
@@ -438,8 +571,8 @@ func TestLegacyKeyTableMappingsPreserveValues(t *testing.T) {
 		removed   [][]string
 	}{
 		{name: "server web", input: "server:\n  web:\n    ui:\n      theme: dark\n", wantPath: []string{"web", "ui", "theme"}, wantValue: "dark"},
-		{name: "server logging level", input: "server:\n  logging:\n    level: debug\n", wantPath: []string{"server", "logs", "level"}, wantValue: "debug"},
-		{name: "server logging access format", input: "server:\n  logging:\n    access_format: common\n", wantPath: []string{"server", "logs", "access", "format"}, wantValue: "common"},
+		{name: "server logging level", input: "server:\n  logging:\n    level: debug\n", wantPath: []string{"log", "level"}, wantValue: "debug"},
+		{name: "server logging access format", input: "server:\n  logging:\n    access_format: common\n", wantPath: []string{"log", "access", "type"}, wantValue: "common"},
 		{name: "server cookie consent message", input: "server:\n  web:\n    cookie_consent:\n      message: Legacy consent\n", wantPath: []string{"server", "privacy", "consent", "message"}, wantValue: "Legacy consent"},
 		{name: "server cookie consent policy", input: "server:\n  web:\n    cookie_consent:\n      policy_url: /legacy-policy\n", wantPath: []string{"server", "privacy", "consent", "policy", "url"}, wantValue: "/legacy-policy"},
 		{name: "legacy security header HSTS", input: "server:\n  security_headers:\n    hsts: false\n", wantPath: []string{"web", "hsts", "enabled"}, wantValue: false},
@@ -447,11 +580,12 @@ func TestLegacyKeyTableMappingsPreserveValues(t *testing.T) {
 		{name: "HSTS", input: "server:\n  security:\n    hsts:\n      enabled: true\n", wantPath: []string{"web", "hsts", "enabled"}, wantValue: true},
 		{name: "NEL", input: "server:\n  security:\n    nel:\n      enabled: true\n", wantPath: []string{"web", "headers", "nel", "enabled"}, wantValue: true},
 		{name: "clear site data", input: "server:\n  security:\n    headers:\n      clear_site_data:\n        enabled: true\n", wantPath: []string{"web", "headers", "clear_site_data", "enabled"}, wantValue: true},
-		{name: "server CSRF", input: "server:\n  security:\n    csrf:\n      enabled: true\n", wantPath: []string{"server", "csrf", "enabled"}, wantValue: true},
-		{name: "web CSRF", input: "web:\n  csrf:\n    enabled: true\n", wantPath: []string{"server", "csrf", "enabled"}, wantValue: true},
-		{name: "database primary", input: "database:\n  type: legacy\n  primary:\n    driver: sqlite\n    url: local.db\n", wantPath: []string{"server", "database", "driver"}, wantValue: "sqlite", removed: [][]string{{"database"}}},
-		{name: "database type", input: "database:\n  type: sqlite\n", wantPath: []string{"server", "database", "driver"}, wantValue: "sqlite"},
-		{name: "canonical database driver wins", input: "database:\n  type: legacy\n  driver: postgres\n", wantPath: []string{"server", "database", "driver"}, wantValue: "postgres"},
+		{name: "server CSRF", input: "server:\n  security:\n    csrf:\n      enabled: true\n", wantPath: []string{"web", "csrf", "enabled"}, wantValue: true},
+		{name: "legacy server CSRF", input: "server:\n  csrf:\n    enabled: true\n", wantPath: []string{"web", "csrf", "enabled"}, wantValue: true},
+		{name: "canonical web CSRF remains", input: "web:\n  csrf:\n    enabled: true\n    secure: false\n", wantPath: []string{"web", "csrf", "enabled"}, wantValue: true},
+		{name: "database primary", input: "database:\n  type: legacy\n  primary:\n    driver: sqlite\n    url: local.db\n", wantPath: []string{"db", "driver"}, wantValue: "sqlite", removed: [][]string{{"database"}}},
+		{name: "database type", input: "database:\n  type: sqlite\n", wantPath: []string{"db", "driver"}, wantValue: "sqlite"},
+		{name: "canonical database driver wins", input: "database:\n  type: legacy\n  driver: postgres\n", wantPath: []string{"db", "driver"}, wantValue: "postgres"},
 		{name: "server title", input: "server:\n  title: Legacy\n", wantPath: []string{"server", "branding", "title"}, wantValue: "Legacy"},
 		{name: "canonical server title wins", input: "server:\n  title: Legacy\n  branding:\n    title: Canonical\n", wantPath: []string{"server", "branding", "title"}, wantValue: "Canonical", removed: [][]string{{"server", "title"}}},
 		{name: "server description", input: "server:\n  description: Legacy\n", wantPath: []string{"server", "branding", "description"}, wantValue: "Legacy"},
@@ -487,6 +621,7 @@ func TestLegacyKeyTableMappingsPreserveValues(t *testing.T) {
 		{name: "removed non-Clear-Site-Data security headers", input: "server:\n  security:\n    headers:\n      referrer_policy: legacy\n", removed: [][]string{{"server", "security", "headers", "referrer_policy"}}},
 		{name: "removed certificate state keeps configured domains", input: "server:\n  ssl:\n    letsencrypt:\n      validated_at: today\n      domain: legacy.example.test\n      domains: [api.example.test, www.example.test]\n", wantPath: []string{"server", "ssl", "letsencrypt", "domains"}, wantValue: []any{"api.example.test", "www.example.test"}, removed: [][]string{{"server", "ssl", "letsencrypt", "validated_at"}, {"server", "ssl", "letsencrypt", "domain"}}},
 		{name: "removed cookie consent enable flags", input: "server:\n  web:\n    cookie_consent:\n      enabled: false\nweb:\n  cookie_consent:\n    enabled: false\n", removed: [][]string{{"server", "web", "cookie_consent", "enabled"}, {"web", "cookie_consent", "enabled"}}},
+		{name: "removed remote database mirror switches", input: "server:\n  database:\n    cache:\n      enabled: false\n      offline_mode: true\n", removed: [][]string{{"server", "database", "cache", "enabled"}, {"server", "database", "cache", "offline_mode"}}},
 	}
 
 	for _, test := range tests {
@@ -519,6 +654,58 @@ func TestLegacyKeyTableMappingsPreserveValues(t *testing.T) {
 	}
 }
 
+func TestLegacyRemovedLoggingAndAuthenticationLimits(t *testing.T) {
+	values, err := decodeYAMLMap([]byte("server:\n  logging:\n    include_debug: true\n  rate_limit:\n    auth:\n      requests: 10\n  limits:\n    auth:\n      window: 5m\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateLegacyKeys(values); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range [][]string{
+		{"server", "logs", "include_debug"},
+		{"server", "rate_limit", "auth"},
+		{"server", "limits", "auth"},
+	} {
+		if _, exists := getPath(values, path); exists {
+			t.Errorf("removed legacy key remains at %v", path)
+		}
+	}
+}
+
+func TestMigrationBacksUpRemovedLoggingAndAuthenticationLimits(t *testing.T) {
+	root := t.TempDir()
+	serverPath := filepath.Join(root, "server.yml")
+	legacy := []byte("server:\n  logging:\n    include_debug: true\n  rate_limit:\n    auth:\n      requests: 10\n  limits:\n    auth:\n      window: 5m\n")
+	if err := os.WriteFile(serverPath, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := MigrateConfiguration(serverPath)
+	if err != nil || !changed {
+		t.Fatalf("migration = (%v, %v), want changed", changed, err)
+	}
+	backup, err := os.ReadFile(serverPath + ".bak")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(backup, legacy) {
+		t.Fatal("backup does not preserve the byte-for-byte legacy source")
+	}
+	active, err := readMigrationMap(serverPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range [][]string{
+		{"server", "logs", "include_debug"},
+		{"server", "rate_limit", "auth"},
+		{"server", "limits", "auth"},
+	} {
+		if _, exists := getPath(active, path); exists {
+			t.Errorf("removed legacy key remains in active config at %v", path)
+		}
+	}
+}
+
 func TestLegacyLoggingMovesPerKindFieldsWithoutChangingValues(t *testing.T) {
 	input := []byte("server:\n  logging:\n    level: debug\n    access_format: custom\n    defaults:\n      rotate: daily\n      keep: 8\n    api:\n      filename: api.log\n      format: json\n      rotate: weekly\n      keep: 4\n")
 	values, err := decodeYAMLMap(input)
@@ -529,14 +716,14 @@ func TestLegacyLoggingMovesPerKindFieldsWithoutChangingValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]any{
-		"server.logs.level":           "debug",
-		"server.logs.access.format":   "custom",
-		"server.logs.defaults.rotate": "daily",
-		"server.logs.defaults.keep":   8,
-		"server.logs.api.filename":    "api.log",
-		"server.logs.api.format":      "json",
-		"server.logs.api.rotate":      "weekly",
-		"server.logs.api.keep":        4,
+		"log.level":       "debug",
+		"log.access.type": "custom",
+		"log.rotate":      "daily",
+		"log.keep":        8,
+		"log.api.file":    "api.log",
+		"log.api.type":    "json",
+		"log.api.rotate":  "weekly",
+		"log.api.keep":    4,
 	}
 	for dottedPath, expected := range want {
 		path := strings.Split(dottedPath, ".")
@@ -547,6 +734,85 @@ func TestLegacyLoggingMovesPerKindFieldsWithoutChangingValues(t *testing.T) {
 	}
 	if _, ok := getPath(values, []string{"server", "logging"}); ok {
 		t.Fatal("legacy server.logging section remains")
+	}
+}
+
+func TestLegacyNestedSyslogTLSMigratesToFlatKeys(t *testing.T) {
+	input := []byte("log:\n  syslog:\n    tls:\n      verify_peer: true\n      ca_file: ssl/old-ca.pem\n      client_cert_file: ssl/old-cert.pem\n      client_key_file: ssl/old-key.pem\n    tls_verify_peer: false\n")
+	values, err := decodeYAMLMap(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateLegacyKeys(values); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]any{
+		"tls_verify_peer":      false,
+		"tls_ca_file":          "ssl/old-ca.pem",
+		"tls_client_cert_file": "ssl/old-cert.pem",
+		"tls_client_key_file":  "ssl/old-key.pem",
+	} {
+		got, exists := getPath(values, []string{"log", "syslog", key})
+		if !exists || !reflect.DeepEqual(got, want) {
+			t.Errorf("migrated log.syslog.%s = %#v, want %#v", key, got, want)
+		}
+	}
+	if _, exists := getPath(values, []string{"log", "syslog", "tls"}); exists {
+		t.Fatal("nested log.syslog.tls remains after migration")
+	}
+}
+
+func TestLegacyServerSchedulerMigratesToTopLevelTaskKeys(t *testing.T) {
+	input := []byte("server:\n  scheduler:\n    timezone: UTC\n    tasks:\n      geoip_update:\n        enabled: false\n        schedule: '0 4 * * 0'\n      backup_daily:\n        enabled: true\n        schedule: '@daily'\nscheduler:\n  timezone: Europe/Paris\n  geoip_update:\n    enabled: true\n")
+	values, err := decodeYAMLMap(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateLegacyKeys(values); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := getPath(values, []string{"server", "scheduler"}); exists {
+		t.Fatal("legacy server.scheduler remains after migration")
+	}
+	if timezone, _ := getPath(values, []string{"scheduler", "timezone"}); timezone != "Europe/Paris" {
+		t.Fatalf("canonical scheduler timezone = %#v, want Europe/Paris", timezone)
+	}
+	geoip, _ := getPath(values, []string{"scheduler", "geoip_update"})
+	geoipMap, _ := geoip.(map[string]any)
+	if geoipMap["enabled"] != true || geoipMap["schedule"] != "0 4 * * 0" {
+		t.Fatalf("migrated geoip task = %#v, want canonical enabled and legacy schedule", geoipMap)
+	}
+	backup, _ := getPath(values, []string{"scheduler", "backup_daily"})
+	if backup == nil {
+		t.Fatal("legacy built-in task was not migrated")
+	}
+}
+
+func TestLegacyNotificationsMigrateToFlattenedNotifyKeys(t *testing.T) {
+	input := []byte("server:\n  notifications:\n    webui:\n      position: bottom-left\n    email:\n      smtp:\n        host: old-mail.example.test\n        port: 2525\n        password: old-secret\n      from:\n        name: ZIPCODES\n        email: mail@example.test\n      events:\n        security_alert: false\nnotify:\n  email:\n    smtp_host: canonical-mail.example.test\n")
+	values, err := decodeYAMLMap(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateLegacyKeys(values); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := getPath(values, []string{"server", "notifications"}); exists {
+		t.Fatal("legacy server.notifications remains after migration")
+	}
+	for path, want := range map[string]any{
+		"notify.webui.position":              "bottom-left",
+		"notify.email.smtp_host":             "canonical-mail.example.test",
+		"notify.email.smtp_port":             2525,
+		"notify.email.smtp_password":         "old-secret",
+		"notify.email.from_name":             "ZIPCODES",
+		"notify.email.from_email":            "mail@example.test",
+		"notify.email.events_security_alert": false,
+	} {
+		got, exists := getPath(values, strings.Split(path, "."))
+		if !exists || !reflect.DeepEqual(got, want) {
+			t.Errorf("migrated %s = %#v, want %#v", path, got, want)
+		}
 	}
 }
 
@@ -561,13 +827,13 @@ func TestLegacyMigrationPreservesCanonicalDropInValues(t *testing.T) {
 			name:       "logging level",
 			legacyYAML: "server:\n  logging:\n    level: debug\n",
 			legacyPath: []string{"server", "logging", "level"},
-			canonical:  []string{"server", "logs", "level"},
+			canonical:  []string{"log", "level"},
 		},
 		{
 			name:       "legacy access log format",
 			legacyYAML: "server:\n  logging:\n    access_format: common\n",
 			legacyPath: []string{"server", "logging", "access_format"},
-			canonical:  []string{"server", "logs", "access", "format"},
+			canonical:  []string{"log", "access", "type"},
 		},
 		{
 			name:       "generic server web setting",
@@ -597,19 +863,19 @@ func TestLegacyMigrationPreservesCanonicalDropInValues(t *testing.T) {
 			name:       "database driver",
 			legacyYAML: "database:\n  type: sqlite\n",
 			legacyPath: []string{"database", "type"},
-			canonical:  []string{"server", "database", "driver"},
+			canonical:  []string{"db", "driver"},
 		},
 		{
 			name:       "CSRF setting",
-			legacyYAML: "web:\n  csrf:\n    enabled: true\n",
-			legacyPath: []string{"web", "csrf", "enabled"},
-			canonical:  []string{"server", "csrf", "enabled"},
+			legacyYAML: "server:\n  csrf:\n    enabled: true\n",
+			legacyPath: []string{"server", "csrf", "enabled"},
+			canonical:  []string{"web", "csrf", "enabled"},
 		},
 		{
 			name:       "security CSRF setting",
 			legacyYAML: "server:\n  security:\n    csrf:\n      enabled: true\n",
 			legacyPath: []string{"server", "security", "csrf", "enabled"},
-			canonical:  []string{"server", "csrf", "enabled"},
+			canonical:  []string{"web", "csrf", "enabled"},
 		},
 		{
 			name:       "branding accent",
@@ -693,7 +959,7 @@ func TestLegacyMigrationPreservesCanonicalDropInValues(t *testing.T) {
 			name:       "database primary settings",
 			legacyYAML: "database:\n  primary:\n    driver: sqlite\n    url: local.db\n",
 			legacyPath: []string{"database", "primary", "driver"},
-			canonical:  []string{"server", "database", "driver"},
+			canonical:  []string{"db", "driver"},
 		},
 		{
 			name:       "description",
@@ -712,12 +978,6 @@ func TestLegacyMigrationPreservesCanonicalDropInValues(t *testing.T) {
 			legacyYAML: "server:\n  seo:\n    opengraph:\n      image: /legacy.png\n",
 			legacyPath: []string{"server", "seo", "opengraph", "image"},
 			canonical:  []string{"server", "seo", "og_image"},
-		},
-		{
-			name:       "web CSRF",
-			legacyYAML: "web:\n  csrf:\n    enabled: true\n",
-			legacyPath: []string{"web", "csrf", "enabled"},
-			canonical:  []string{"server", "csrf", "enabled"},
 		},
 		{
 			name:       "Twitter site",
@@ -801,11 +1061,11 @@ func TestLegacyMigrationPreservesCanonicalDropInValues(t *testing.T) {
 			overrides := map[string]any{}
 			var expected any = "operator canonical value"
 			switch strings.Join(test.canonical, ".") {
-			case "server.logs.level":
+			case "log.level":
 				expected = "warn"
-			case "server.database.driver":
+			case "db.driver":
 				expected = "libsql"
-			case "server.csrf.enabled", "web.hsts.enabled", "web.headers.nel.enabled", "web.headers.clear_site_data.enabled":
+			case "web.csrf.enabled", "web.hsts.enabled", "web.headers.nel.enabled", "web.headers.clear_site_data.enabled":
 				expected = false
 			case "web.hsts.max_age_seconds":
 				expected = 86400
@@ -848,19 +1108,19 @@ func TestLegacyMigrationPreservesCanonicalDropInValues(t *testing.T) {
 }
 
 func TestLegacyWebAliasesAreRenamedInTheirSource(t *testing.T) {
-	values, err := decodeYAMLMap([]byte("web:\n  csrf:\n    enabled: true\n  favicon_url: /legacy.ico\n  ui:\n    logo: /legacy.svg\n    favicon: /legacy-favicon.ico\n  footer:\n    custom_html: '<p>legacy</p>'\n"))
+	values, err := decodeYAMLMap([]byte("web:\n  favicon_url: /legacy.ico\n  ui:\n    logo: /legacy.svg\n    favicon: /legacy-favicon.ico\n  footer:\n    custom_html: '<p>legacy</p>'\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := migrateLegacyKeys(values); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range [][]string{{"web", "csrf"}, {"web", "favicon_url"}, {"web", "ui", "logo"}, {"web", "ui", "favicon"}, {"web", "footer", "custom_html"}} {
+	for _, path := range [][]string{{"web", "favicon_url"}, {"web", "ui", "logo"}, {"web", "ui", "favicon"}, {"web", "footer", "custom_html"}} {
 		if _, exists := getPath(values, path); exists {
 			t.Errorf("legacy web path %v remains after migration", path)
 		}
 	}
-	for _, path := range [][]string{{"server", "csrf", "enabled"}, {"server", "branding", "favicon"}, {"server", "branding", "logo"}, {"server", "branding", "content", "footer", "format"}, {"server", "branding", "content", "footer", "body"}} {
+	for _, path := range [][]string{{"server", "branding", "favicon"}, {"server", "branding", "logo"}, {"server", "branding", "content", "footer", "format"}, {"server", "branding", "content", "footer", "body"}} {
 		if _, exists := getPath(values, path); !exists {
 			t.Errorf("canonical value %v was not migrated", path)
 		}
@@ -874,7 +1134,7 @@ func TestLegacyDropInDoesNotOverrideLaterCanonicalDropIn(t *testing.T) {
 	if err := os.Mkdir(dropinDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(serverPath, []byte("server:\n  logs:\n    level: warn\n"), 0o600); err != nil {
+	if err := os.WriteFile(serverPath, []byte("log:\n  level: warn\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	legacyPath := filepath.Join(dropinDir, "10-legacy.yml")
@@ -886,7 +1146,7 @@ func TestLegacyDropInDoesNotOverrideLaterCanonicalDropIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	canonicalPath := filepath.Join(dropinDir, "20-canonical.yml")
-	if err := os.WriteFile(canonicalPath, []byte("server:\n  logs:\n    level: error\n"), 0o600); err != nil {
+	if err := os.WriteFile(canonicalPath, []byte("log:\n  level: error\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -925,7 +1185,7 @@ func TestLegacyDropInDoesNotOverrideLaterCanonicalDropIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, exists := getPath(canonical, []string{"server", "logs", "level"}); !exists || got != "error" {
+	if got, exists := getPath(canonical, []string{"log", "level"}); !exists || got != "error" {
 		t.Fatalf("later canonical drop-in value = %#v, want error", got)
 	}
 }
@@ -956,6 +1216,39 @@ func TestLegacyDatabaseMigrationPreservesUnshadowedPrimaryFields(t *testing.T) {
 	}
 }
 
+func TestLegacyServerDatabaseMovesToTopLevelDB(t *testing.T) {
+	root := t.TempDir()
+	serverPath := filepath.Join(root, "server.yml")
+	legacy := []byte("server:\n  database:\n    driver: libsql\n    url: libsql://db.example.test\n")
+	if err := os.WriteFile(serverPath, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := MigrateConfiguration(serverPath); err != nil || !changed {
+		t.Fatalf("migration = (%t, %v), want changed", changed, err)
+	}
+	values, err := readMigrationMap(serverPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := getPath(values, []string{"server", "database"}); exists {
+		t.Fatal("legacy server.database section remains in server.yml")
+	}
+	if got, exists := getPath(values, []string{"db", "driver"}); !exists || got != "libsql" {
+		t.Fatalf("migrated db.driver = %#v, want libsql", got)
+	}
+	backup, err := os.ReadFile(serverPath + ".bak")
+	if err != nil || !reflect.DeepEqual(backup, legacy) {
+		t.Fatalf("migration backup = %q, error=%v; want original %q", backup, err, legacy)
+	}
+	cfg, err := LoadReadOnly(serverPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.Database.Driver != "libsql" || cfg.Server.Database.URL != "libsql://db.example.test" {
+		t.Fatalf("runtime database config = %+v, want migrated libsql settings", cfg.Server.Database)
+	}
+}
+
 func TestLegacyLoggingMigrationPreservesPartialCanonicalDropIn(t *testing.T) {
 	root := t.TempDir()
 	serverPath := filepath.Join(root, "server.yml")
@@ -968,7 +1261,7 @@ func TestLegacyLoggingMigrationPreservesPartialCanonicalDropIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	dropinPath := filepath.Join(dropinDir, "50-logging.yml")
-	if err := os.WriteFile(dropinPath, []byte("server:\n  logs:\n    api:\n      format: apache\n"), 0o600); err != nil {
+	if err := os.WriteFile(dropinPath, []byte("log:\n  api:\n    type: apache\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := MigrateConfiguration(serverPath); err != nil {
@@ -983,13 +1276,13 @@ func TestLegacyLoggingMigrationPreservesPartialCanonicalDropIn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read migrated server.yml: %v", err)
 	}
-	for field, want := range map[string]any{"filename": "api.log", "rotate": "weekly", "keep": 4} {
-		got, ok := getPath(migratedServer, []string{"server", "logs", "api", field})
+	for field, want := range map[string]any{"file": "api.log", "rotate": "weekly", "keep": 4} {
+		got, ok := getPath(migratedServer, []string{"log", "api", field})
 		if !ok || !reflect.DeepEqual(got, want) {
 			t.Errorf("in-place migrated server.yml sibling %s = %#v, want %#v", field, got, want)
 		}
 	}
-	if _, ok := getPath(migratedServer, []string{"server", "logs", "api", "format"}); ok {
+	if _, ok := getPath(migratedServer, []string{"log", "api", "type"}); ok {
 		t.Fatal("overridden legacy format was retained in lower-precedence server.yml")
 	}
 	if _, ok := getPath(server, []string{"server", "logging"}); ok {
@@ -999,7 +1292,7 @@ func TestLegacyLoggingMigrationPreservesPartialCanonicalDropIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := getPath(dropin, []string{"server", "logs", "api", "format"}); !ok || got != "apache" {
+	if got, ok := getPath(dropin, []string{"log", "api", "type"}); !ok || got != "apache" {
 		t.Fatalf("canonical drop-in format = %#v, want apache", got)
 	}
 }
@@ -1049,10 +1342,10 @@ func TestMigrateLegacyScalarSchedulesPreservesUnknownAndCanonicalValues(t *testi
 	if err := migrateLegacyKeys(values); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := nestedValue(values, "server", "scheduler", "tasks", "backup_daily", "schedule"); !ok || got != "  15 3 * * *  " {
+	if got, ok := nestedValue(values, "scheduler", "backup_daily", "schedule"); !ok || got != "  15 3 * * *  " {
 		t.Fatalf("legacy schedule = %v, want exact legacy value", got)
 	}
-	if got, ok := nestedValue(values, "server", "scheduler", "tasks", "update_check", "schedule"); !ok || got != "0 8 * * *" {
+	if got, ok := nestedValue(values, "scheduler", "update_check", "schedule"); !ok || got != "0 8 * * *" {
 		t.Fatalf("canonical schedule = %v, want canonical value", got)
 	}
 	if got, ok := nestedValue(values, "server", "schedule", "unknown_task"); !ok || got != "0 1 * * *" {
@@ -1060,6 +1353,163 @@ func TestMigrateLegacyScalarSchedulesPreservesUnknownAndCanonicalValues(t *testi
 	}
 	if got, ok := nestedValue(values, "server", "schedule", "database_check"); !ok || got != false {
 		t.Fatalf("malformed legacy schedule = %v, want retained value", got)
+	}
+}
+
+func TestMigrateLegacyLogRotationCompressionToGlobalSetting(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		input      string
+		wantGlobal any
+		wantAudit  any
+	}{
+		{
+			name:       "direct legacy scheduler layout",
+			input:      "server:\n  scheduler:\n    log_rotation:\n      compress: true\n",
+			wantGlobal: true,
+		},
+		{
+			name:       "legacy task map layout",
+			input:      "server:\n  scheduler:\n    tasks:\n      log_rotation:\n        compress: false\n",
+			wantGlobal: false,
+		},
+		{
+			name:       "canonical global setting wins",
+			input:      "server:\n  scheduler:\n    log_rotation:\n      compress: true\nlog:\n  compress: false\n",
+			wantGlobal: false,
+		},
+		{
+			name:      "canonical audit override prevents global migration",
+			input:     "server:\n  scheduler:\n    log_rotation:\n      compress: false\nlog:\n  audit:\n    compress: true\n",
+			wantAudit: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			values, err := decodeYAMLMap([]byte(test.input))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := migrateLegacyKeys(values); err != nil {
+				t.Fatal(err)
+			}
+			global, ok := getPath(values, []string{"log", "compress"})
+			if test.wantGlobal == nil && ok {
+				t.Fatalf("global compression = %v, want unset", global)
+			}
+			if test.wantGlobal != nil && (!ok || global != test.wantGlobal) {
+				t.Fatalf("global compression = (%v, %t), want %v", global, ok, test.wantGlobal)
+			}
+			if test.wantAudit != nil {
+				audit, exists := getPath(values, []string{"log", "audit", "compress"})
+				if !exists || audit != test.wantAudit {
+					t.Fatalf("audit compression = (%v, %t), want %v", audit, exists, test.wantAudit)
+				}
+			}
+			for _, legacyPath := range [][]string{
+				{"server", "scheduler", "log_rotation", "compress"},
+				{"server", "scheduler", "tasks", "log_rotation", "compress"},
+			} {
+				if _, exists := getPath(values, legacyPath); exists {
+					t.Errorf("legacy compression key remains at %v", legacyPath)
+				}
+			}
+		})
+	}
+}
+
+func TestMigrateLegacyLogRotationCompressionDefersToAuditOverrideAcrossSources(t *testing.T) {
+	order := []string{"server.yml", "server.d/logging.yml"}
+	originals := map[string]map[string]any{
+		"server.yml": {
+			"server": map[string]any{
+				"scheduler": map[string]any{
+					"log_rotation": map[string]any{"compress": false},
+				},
+			},
+		},
+		"server.d/logging.yml": {
+			"log": map[string]any{"audit": map[string]any{"compress": true}},
+		},
+	}
+	sources := map[string]map[string]any{
+		"server.yml":           {"log": map[string]any{"compress": false}},
+		"server.d/logging.yml": cloneYAMLMap(originals["server.d/logging.yml"]),
+	}
+	applyLegacyCanonicalPrecedence(sources, originals, order, nil)
+	if _, exists := getPath(sources["server.yml"], []string{"log", "compress"}); exists {
+		t.Fatal("legacy global compression remained despite canonical audit override in a drop-in")
+	}
+	if got, exists := getPath(sources["server.d/logging.yml"], []string{"log", "audit", "compress"}); !exists || got != true {
+		t.Fatalf("canonical audit compression = (%v, %t), want (true, true)", got, exists)
+	}
+}
+
+func TestMigrationScheduleWarningsIncludeSourceLocationAndHideValues(t *testing.T) {
+	root := t.TempDir()
+	serverPath := filepath.Join(root, "server.yml")
+	contents := "server:\n  schedule:\n    unknown_task: sensitive-schedule-value\n    backup_daily: false\n"
+	if err := os.WriteFile(serverPath, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	previousWriter := log.Writer()
+	previousFlags := log.Flags()
+	previousPrefix := log.Prefix()
+	log.SetOutput(&output)
+	log.SetFlags(0)
+	log.SetPrefix("")
+	t.Cleanup(func() {
+		log.SetOutput(previousWriter)
+		log.SetFlags(previousFlags)
+		log.SetPrefix(previousPrefix)
+	})
+
+	if _, err := MigrateConfiguration(serverPath); err != nil {
+		t.Fatal(err)
+	}
+	warning := output.String()
+	for _, want := range []string{
+		"server.yml:3: \"server.schedule.unknown_task\"",
+		"server.yml:4: \"server.schedule.backup_daily\"",
+	} {
+		if !strings.Contains(warning, want) {
+			t.Errorf("migration warning lacks %q: %s", want, warning)
+		}
+	}
+	if strings.Contains(warning, "sensitive-schedule-value") {
+		t.Fatalf("migration warning disclosed a configured value: %s", warning)
+	}
+}
+
+func TestMigrationWarnsForMalformedLegacyScheduleRoot(t *testing.T) {
+	root := t.TempDir()
+	serverPath := filepath.Join(root, "server.yml")
+	contents := "server:\n  schedule: sensitive-schedule-value\n"
+	if err := os.WriteFile(serverPath, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	previousWriter := log.Writer()
+	previousFlags := log.Flags()
+	previousPrefix := log.Prefix()
+	log.SetOutput(&output)
+	log.SetFlags(0)
+	log.SetPrefix("")
+	t.Cleanup(func() {
+		log.SetOutput(previousWriter)
+		log.SetFlags(previousFlags)
+		log.SetPrefix(previousPrefix)
+	})
+
+	if _, err := MigrateConfiguration(serverPath); err != nil {
+		t.Fatal(err)
+	}
+	warning := output.String()
+	if !strings.Contains(warning, "server.yml:2: \"server.schedule\"") {
+		t.Fatalf("migration warning lacks legacy schedule provenance: %s", warning)
+	}
+	if strings.Contains(warning, "sensitive-schedule-value") {
+		t.Fatalf("migration warning disclosed a configured value: %s", warning)
 	}
 }
 
@@ -1110,6 +1560,43 @@ func TestMigrationBacksUpRetainedUnknownLegacyScheduleWithoutOtherChanges(t *tes
 	}
 }
 
+func TestMigrationBacksUpRetainedUnknownScheduleInItsDropIn(t *testing.T) {
+	root := t.TempDir()
+	serverPath := filepath.Join(root, "server.yml")
+	dropinDir := filepath.Join(root, "server.d")
+	if err := os.Mkdir(dropinDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	serverContents := []byte("server:\n  port: 8080\n")
+	dropinContents := []byte("server:\n  schedule:\n    unknown_task: \"0 1 * * *\"\n")
+	if err := os.WriteFile(serverPath, serverContents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropinPath := filepath.Join(dropinDir, "20-legacy.yml")
+	if err := os.WriteFile(dropinPath, dropinContents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	changed, err := MigrateConfiguration(serverPath)
+	if err != nil || !changed {
+		t.Fatalf("migration = (%v, %v), want drop-in backup created", changed, err)
+	}
+	backup, err := os.ReadFile(dropinPath + ".bak")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(backup, dropinContents) {
+		t.Fatalf("drop-in backup = %q, want original %q", backup, dropinContents)
+	}
+	if _, err := os.Stat(serverPath + ".bak"); !os.IsNotExist(err) {
+		t.Fatalf("unrelated server.yml backup exists: %v", err)
+	}
+	changed, err = MigrateConfiguration(serverPath)
+	if err != nil || changed {
+		t.Fatalf("repeat migration = (%v, %v), want idempotent (false, nil)", changed, err)
+	}
+}
+
 func TestMigrationReplacesSymlinkAtLegacyScheduleBackupPath(t *testing.T) {
 	root := t.TempDir()
 	serverPath := filepath.Join(root, "server.yml")
@@ -1156,6 +1643,74 @@ func TestMigrationReplacesSymlinkAtLegacyScheduleBackupPath(t *testing.T) {
 	}
 }
 
+func TestMigrationLeavesSymlinkedDropInReadOnly(t *testing.T) {
+	root := t.TempDir()
+	serverPath := filepath.Join(root, "server.yml")
+	if err := os.WriteFile(serverPath, []byte("server:\n  port: 8123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropinDir := filepath.Join(root, "server.d")
+	if err := os.Mkdir(dropinDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dropinDir, "managed-config")
+	original := []byte("server:\n  pidfile: /run/legacy.pid\n")
+	if err := os.WriteFile(target, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropin := filepath.Join(dropinDir, "10-managed.yml")
+	if err := os.Symlink(target, dropin); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+
+	changed, err := MigrateConfiguration(serverPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed {
+		t.Fatal("migration changed configuration sourced from a symlinked drop-in")
+	}
+	info, err := os.Lstat(dropin)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("drop-in link info = %v, error = %v; want the original symlink", info, err)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || !bytes.Equal(data, original) {
+		t.Fatalf("symlink target = %q, error = %v; want unchanged %q", data, err, original)
+	}
+	if _, err := os.Lstat(dropin + ".bak"); !os.IsNotExist(err) {
+		t.Fatalf("migration created a backup for the read-only symlink: %v", err)
+	}
+}
+
+func TestMigrationSourceLookupIncludesExternalSymlinkButWriteInventoryDoesNot(t *testing.T) {
+	root := t.TempDir()
+	dropinDir := filepath.Join(root, "server.d")
+	if err := os.Mkdir(dropinDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "managed-config")
+	if err := os.WriteFile(target, []byte("server:\n  port: 8123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropin := filepath.Join(dropinDir, "10-managed.yml")
+	if err := os.Symlink(target, dropin); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	readable, err := migrationDropins(dropinDir)
+	if err != nil || len(readable) != 1 || readable[0] != dropin {
+		t.Fatalf("read-only source inventory = %v, error = %v; want %s", readable, err, dropin)
+	}
+	path, line, found := findConfigKeyLocation(readable, "server.port")
+	if !found || path != dropin || line != 2 {
+		t.Fatalf("symlink source location = %s:%d found=%t, want %s:2", path, line, found, dropin)
+	}
+	writable, err := writableMigrationDropins(dropinDir)
+	if err != nil || len(writable) != 0 {
+		t.Fatalf("writable source inventory = %v, error = %v; want no symlinked files", writable, err)
+	}
+}
+
 func TestMigrationLeavesUnspecifiedServerKeyInPlace(t *testing.T) {
 	root := t.TempDir()
 	serverPath := filepath.Join(root, "server.yml")
@@ -1176,6 +1731,44 @@ func TestMigrationLeavesUnspecifiedServerKeyInPlace(t *testing.T) {
 	}
 	if string(actual) != string(original) {
 		t.Fatalf("server.yml changed to %q, want original value", actual)
+	}
+}
+
+func TestLegacyServerRateLimitMovesToCanonicalLimitSection(t *testing.T) {
+	root := t.TempDir()
+	serverPath := filepath.Join(root, "server.yml")
+	legacy := []byte("server:\n  rate_limit:\n    read:\n      requests: 77\n      window: 120\n    global_burst: 900\n")
+	if err := os.WriteFile(serverPath, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	changed, err := MigrateConfiguration(serverPath)
+	if err != nil || !changed {
+		t.Fatalf("migration = (%t, %v), want changed", changed, err)
+	}
+	values, err := readMigrationMap(serverPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := getPath(values, []string{"server", "rate_limit"}); exists {
+		t.Fatal("legacy server.rate_limit section remains in server.yml")
+	}
+	if got, exists := getPath(values, []string{"limit", "read", "requests"}); !exists || got != 77 {
+		t.Fatalf("migrated limit.read.requests = %#v, want 77", got)
+	}
+	if got, exists := getPath(values, []string{"limit", "global_burst"}); !exists || got != 900 {
+		t.Fatalf("migrated limit.global_burst = %#v, want 900", got)
+	}
+	backup, err := os.ReadFile(serverPath + ".bak")
+	if err != nil || !reflect.DeepEqual(backup, legacy) {
+		t.Fatalf("migration backup = %q, error=%v; want original %q", backup, err, legacy)
+	}
+	cfg, err := LoadReadOnly(serverPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.RateLimit.Read.Requests != 77 || cfg.Server.RateLimit.GlobalBurst != 900 {
+		t.Fatalf("runtime rate limits = %+v, want migrated values", cfg.Server.RateLimit)
 	}
 }
 
@@ -1613,7 +2206,7 @@ func TestDecodeLegacyDNSCredentialFieldsRejectsAmbiguousJSON(t *testing.T) {
 }
 
 func TestFindUnknownConfigKeysReportsOnlyUndefinedPaths(t *testing.T) {
-	data := []byte("server:\n  port: 8080\n  unknown_setting: true\n  ssl:\n    letsencrypt:\n      dns_credentials:\n        CUSTOM_DNS_TOKEN: secret\n  scheduler:\n    tasks:\n      custom_task:\n        schedule: '@daily'\n        enabled: true\nweb:\n  ui:\n    theme: dark\n")
+	data := []byte("server:\n  port: 8080\n  unknown_setting: true\n  ssl:\n    letsencrypt:\n      dns_credentials:\n        CUSTOM_DNS_TOKEN: secret\nscheduler:\n  geoip_update:\n    schedule: '@daily'\n    enabled: true\nweb:\n  ui:\n    theme: dark\n")
 	var document yaml.Node
 	if err := yaml.Unmarshal(data, &document); err != nil {
 		t.Fatal(err)
@@ -1729,6 +2322,45 @@ func TestMigrateLegacyAppSecretsImportsBeforeRemoving(t *testing.T) {
 		t.Fatalf("drop-in backup missing: %v", err)
 	} else if !bytes.Contains(backup, []byte("installation_secret: legacy-secret")) {
 		t.Fatalf("drop-in backup does not preserve the original secret: %s", backup)
+	}
+}
+
+func TestMigrateLegacyAppSecretsLeavesSymlinkedDropInReadOnly(t *testing.T) {
+	root := t.TempDir()
+	serverPath := filepath.Join(root, "server.yml")
+	if err := os.WriteFile(serverPath, []byte("server:\n  port: 8123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropinDir := filepath.Join(root, "server.d")
+	if err := os.Mkdir(dropinDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dropinDir, "managed-config")
+	original := []byte("server:\n  security:\n    installation_secret: operator-secret\n")
+	if err := os.WriteFile(target, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropin := filepath.Join(dropinDir, "10-managed.yml")
+	if err := os.Symlink(target, dropin); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	store := testAppSecretStore{}
+	if err := MigrateLegacyAppSecrets(serverPath, store); err != nil {
+		t.Fatal(err)
+	}
+	if store["installation_secret"] != "operator-secret" {
+		t.Fatalf("app secret = %q, want value loaded from read-only symlink", store["installation_secret"])
+	}
+	info, err := os.Lstat(dropin)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("drop-in link info = %v, error = %v; want the original symlink", info, err)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || !bytes.Equal(data, original) {
+		t.Fatalf("symlink target = %q, error = %v; want unchanged %q", data, err, original)
+	}
+	if _, err := os.Lstat(dropin + ".bak"); !os.IsNotExist(err) {
+		t.Fatalf("migration created a backup for the read-only symlink: %v", err)
 	}
 }
 

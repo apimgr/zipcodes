@@ -312,19 +312,67 @@ func findUnknownConfigKeys(node *yaml.Node, schema reflect.Type, prefix string) 
 	if schema.Kind() != reflect.Struct || node.Kind != yaml.MappingNode {
 		return nil
 	}
+	if schema == reflect.TypeOf(SchedulerConfig{}) {
+		return findUnknownSchedulerKeys(node, prefix)
+	}
 	var result []unknownConfigKey
 	for index := 0; index+1 < len(node.Content); index += 2 {
 		keyNode, valueNode := node.Content[index], node.Content[index+1]
-		field, ok := configYAMLField(schema, keyNode.Value)
 		path := keyNode.Value
 		if prefix != "" {
 			path = prefix + "." + path
+		}
+		field, ok := configYAMLField(schema, keyNode.Value)
+		if !ok && schema == reflect.TypeOf(ServerSettingsConfig{}) && keyNode.Value == "scheduler" {
+			result = append(result, findUnknownSchedulerKeys(valueNode, path)...)
+			continue
+		}
+		if !ok && schema == reflect.TypeOf(ServerSettingsConfig{}) && keyNode.Value == "notifications" {
+			result = append(result, findUnknownConfigKeys(valueNode, reflect.TypeOf(ServerNotificationsConfig{}), path)...)
+			continue
+		}
+		if !ok && schema == reflect.TypeOf(SecretServerConfig{}) && keyNode.Value == "notifications" {
+			result = append(result, findUnknownConfigKeys(valueNode, reflect.TypeOf(SecretNotificationsConfig{}), path)...)
+			continue
 		}
 		if !ok {
 			result = append(result, unknownConfigKey{line: keyNode.Line, path: path})
 			continue
 		}
 		result = append(result, findUnknownConfigKeys(valueNode, field.Type, path)...)
+	}
+	return result
+}
+
+func findUnknownSchedulerKeys(node *yaml.Node, prefix string) []unknownConfigKey {
+	knownTasks := DefaultConfig().Server.Scheduler.Tasks
+	var result []unknownConfigKey
+	for index := 0; index+1 < len(node.Content); index += 2 {
+		keyNode, valueNode := node.Content[index], node.Content[index+1]
+		path := keyNode.Value
+		if prefix != "" {
+			path = prefix + "." + path
+		}
+		if keyNode.Value == "timezone" || keyNode.Value == "catch_up_window" {
+			continue
+		}
+		if keyNode.Value == "tasks" {
+			for taskIndex := 0; taskIndex+1 < len(valueNode.Content); taskIndex += 2 {
+				taskKey, taskValue := valueNode.Content[taskIndex], valueNode.Content[taskIndex+1]
+				taskPath := path + "." + taskKey.Value
+				if _, known := knownTasks[taskKey.Value]; !known {
+					result = append(result, unknownConfigKey{line: taskKey.Line, path: taskPath})
+					continue
+				}
+				result = append(result, findUnknownConfigKeys(taskValue, reflect.TypeOf(ScheduledTaskConfig{}), taskPath)...)
+			}
+			continue
+		}
+		if _, exists := knownTasks[keyNode.Value]; !exists {
+			result = append(result, unknownConfigKey{line: keyNode.Line, path: path})
+			continue
+		}
+		result = append(result, findUnknownConfigKeys(valueNode, reflect.TypeOf(ScheduledTaskConfig{}), path)...)
 	}
 	return result
 }

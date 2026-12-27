@@ -3,8 +3,33 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
+
+func TestConfigReloadManagerWatchesResolvedAssetsDirectory(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	dataDir := filepath.Join(root, "data")
+	assetsDir := filepath.Join(dataDir, "assets")
+	for _, directory := range []string{configDir, assetsDir} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configPath := filepath.Join(configDir, "server.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  api_version: v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assetPath := filepath.Join(assetsDir, "logo.svg")
+	if err := os.WriteFile(assetPath, []byte("<svg/>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewConfigReloadManagerWithAssets(configPath, assetsDir, DefaultConfig(), nil)
+	if !slices.Contains(manager.watchedPaths(), assetPath) || slices.Contains(manager.watchedPaths(), filepath.Join(configDir, "assets")) {
+		t.Fatalf("watched paths do not use the runtime data assets directory: %v", manager.watchedPaths())
+	}
+}
 
 func TestConfigReloadManagerKeepsLastGoodDropIn(t *testing.T) {
 	directory := t.TempDir()
@@ -29,6 +54,53 @@ func TestConfigReloadManagerKeepsLastGoodDropIn(t *testing.T) {
 	}
 	if got := manager.Current().Server.Branding.Title; got != "Original" {
 		t.Fatalf("branding title after invalid reload = %q, want last known-good value", got)
+	}
+}
+
+func TestConfigReloadManagerReadsAndWatchesExternalDropInSymlink(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	dropIns := filepath.Join(configDir, "server.d")
+	externalDir := filepath.Join(root, "external")
+	for _, directory := range []string{dropIns, externalDir} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configPath := filepath.Join(configDir, "server.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  api_version: v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkedDropIn := filepath.Join(externalDir, "branding.yml")
+	if err := os.WriteFile(linkedDropIn, []byte("server:\n  branding:\n    title: External first\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(linkedDropIn, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dropIns, "50-external.yml")
+	if err := os.Symlink(linkedDropIn, link); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	initial, err := LoadReadOnly(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := NewConfigReloadManager(configPath, initial, nil)
+	if got := manager.Current().Server.Branding.Title; got != "External first" {
+		t.Fatalf("initial linked drop-in title = %q", got)
+	}
+	if err := os.WriteFile(linkedDropIn, []byte("server:\n  branding:\n    title: External second\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := manager.Reload(); err != nil || !changed {
+		t.Fatalf("Reload() = (%t, %v), want external drop-in change", changed, err)
+	}
+	if got := manager.Current().Server.Branding.Title; got != "External second" {
+		t.Fatalf("reloaded linked drop-in title = %q", got)
+	}
+	if info, err := os.Stat(linkedDropIn); err != nil || info.Mode().Perm() != 0o644 {
+		t.Fatalf("external drop-in target mode = %v, %v; want unchanged 0644", info, err)
 	}
 }
 

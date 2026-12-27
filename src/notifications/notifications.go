@@ -122,7 +122,7 @@ func (m *Manager) warnOnce(key, message, configKey string) {
 func NormalizeSMTP(c SMTPConfig, logger Logger) SMTPConfig {
 	if c.Port < 1 || c.Port > 65535 {
 		if logger != nil {
-			logger.Warn("invalid SMTP port; using default", "key", "server.notifications.email.smtp.port")
+			logger.Warn("invalid SMTP port; using default", "key", "notify.email.smtp_port")
 		}
 		c.Port = 587
 	}
@@ -131,7 +131,7 @@ func NormalizeSMTP(c SMTPConfig, logger Logger) SMTPConfig {
 	}
 	if c.TLS != TLSAuto && c.TLS != TLSImplicit && c.TLS != TLSStartTLS && c.TLS != TLSNone {
 		if logger != nil {
-			logger.Warn("invalid SMTP TLS mode; using default", "key", "server.notifications.email.smtp.tls")
+			logger.Warn("invalid SMTP TLS mode; using default", "key", "notify.email.smtp_tls")
 		}
 		c.TLS = TLSAuto
 	}
@@ -152,10 +152,10 @@ func (m *Manager) Reload(ctx context.Context, cfg Config) Status {
 	originalSMTP := cfg.SMTP
 	cfg.SMTP = NormalizeSMTP(cfg.SMTP, nil)
 	if originalSMTP.Port != cfg.SMTP.Port {
-		m.warnOnce("smtp-port", "invalid SMTP port; using default", "server.notifications.email.smtp.port")
+		m.warnOnce("smtp-port", "invalid SMTP port; using default", "notify.email.smtp_port")
 	}
 	if originalSMTP.TLS != cfg.SMTP.TLS && originalSMTP.TLS != "" {
-		m.warnOnce("smtp-tls", "invalid SMTP TLS mode; using default", "server.notifications.email.smtp.tls")
+		m.warnOnce("smtp-tls", "invalid SMTP TLS mode; using default", "notify.email.smtp_tls")
 	}
 	if cfg.SMTP.Host == "" {
 		candidates := cfg.Candidates

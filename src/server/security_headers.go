@@ -174,7 +174,11 @@ func applyReportingHeaders(w http.ResponseWriter, r *http.Request, cfg *config.S
 	if host == "" {
 		return
 	}
-	base := "https://" + host + "/api/" + apiVersion + "/server/reports/"
+	scheme := "https"
+	if isOverlayHost(r) {
+		scheme = "http"
+	}
+	base := scheme + "://" + host + "/api/" + apiVersion + "/server/reports/"
 	defaultURL, nelURL := base+"default", base+"nel"
 	w.Header().Set("Reporting-Endpoints", fmt.Sprintf(`default="%s", nel="%s"`, defaultURL, nelURL))
 	defaultGroup, defaultErr := json.Marshal(reportingGroup{Group: "default", MaxAge: 10886400, Endpoints: []reportingEndpoint{{URL: defaultURL}}})
@@ -183,9 +187,10 @@ func applyReportingHeaders(w http.ResponseWriter, r *http.Request, cfg *config.S
 		w.Header().Set("Report-To", string(defaultGroup)+", "+string(nelGroup))
 	}
 	if cfg.Web.Headers.NEL.Enabled {
-		payload := map[string]any{"report_to": "nel", "max_age": cfg.Web.Headers.NEL.MaxAgeSeconds, "failure_fraction": cfg.Web.Headers.NEL.SampleRate}
-		if cfg.Web.Headers.NEL.IncludeSubdomains {
-			payload["include_subdomains"] = true
+		payload := map[string]any{
+			"report_to": "nel", "max_age": cfg.Web.Headers.NEL.MaxAgeSeconds,
+			"include_subdomains": cfg.Web.Headers.NEL.IncludeSubdomains,
+			"failure_fraction":   cfg.Web.Headers.NEL.SampleRate,
 		}
 		encoded, marshalErr := json.Marshal(payload)
 		if marshalErr == nil {
@@ -300,7 +305,7 @@ func applyContentSecurityPolicy(w http.ResponseWriter, r *http.Request, cfg *con
 	if r != nil && requestIsHTTPS(r) && !isOverlayHost(r) {
 		parts = append(parts, "upgrade-insecure-requests")
 	}
-	if policy.ReportsEnabled && cspReportSampled(policy.ReportsSampleRate) {
+	if policy.ReportsEnabled {
 		parts = append(parts, "report-to default", "report-uri /api/"+apiVersion+"/server/reports/csp")
 	}
 	name := "Content-Security-Policy"
@@ -360,15 +365,7 @@ func orDefault(value, fallback string) string {
 }
 
 func isOverlayHost(r *http.Request) bool {
-	if r == nil {
-		return false
-	}
-	host, _, err := net.SplitHostPort(r.Host)
-	if err != nil {
-		host = r.Host
-	}
-	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	return strings.HasSuffix(host, ".onion") || strings.HasSuffix(host, ".i2p") || isTorRequest(r)
+	return isTorRequest(r) || isI2PRequest(r)
 }
 
 func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {

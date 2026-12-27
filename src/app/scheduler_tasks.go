@@ -10,9 +10,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/apimgr/zipcodes/src/backup"
 	"github.com/apimgr/zipcodes/src/config"
 	"github.com/apimgr/zipcodes/src/database"
 	"github.com/apimgr/zipcodes/src/notifications"
+	"github.com/apimgr/zipcodes/src/paths"
 	"github.com/apimgr/zipcodes/src/scheduler"
 	"github.com/shirou/gopsutil/v4/disk"
 )
@@ -43,6 +45,39 @@ type schedulerNotificationState struct {
 	databaseLastError    string
 	diskActive           map[string]bool
 	diskLastNotified     map[string]time.Time
+	taskFailures         map[string]taskFailureNotificationState
+}
+
+type taskFailureNotificationState struct {
+	consecutive int
+	lastSent    time.Time
+}
+
+func (state *schedulerNotificationState) taskFailureNotificationDue(task string, now time.Time) bool {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.taskFailures == nil {
+		state.taskFailures = make(map[string]taskFailureNotificationState)
+	}
+	failure := state.taskFailures[task]
+	failure.consecutive++
+	minimumFailures := 1
+	if task == "geoip_update" || task == "blocklist_update" || task == "cve_update" {
+		minimumFailures = 3
+	}
+	if failure.consecutive < minimumFailures || (!failure.lastSent.IsZero() && now.Before(failure.lastSent.Add(24*time.Hour))) {
+		state.taskFailures[task] = failure
+		return false
+	}
+	failure.lastSent = now
+	state.taskFailures[task] = failure
+	return true
+}
+
+func (state *schedulerNotificationState) taskRecovered(task string) {
+	state.mu.Lock()
+	delete(state.taskFailures, task)
+	state.mu.Unlock()
 }
 
 func (state *schedulerNotificationState) databaseFailure(started time.Time, threshold int, repeat time.Duration, message string, enabled bool) (time.Time, string, bool) {
@@ -173,10 +208,10 @@ func registerGeoIPUpdateTask(s *scheduler.Scheduler, db *database.DB, cfg *confi
 			currentInterval = 7 * 24 * time.Hour
 		}
 		currentLocation := schedulerLocation(current.Server.Scheduler.Timezone)
-		if err := db.SaveScheduledTaskWithSchedule(name, currentSchedule, schedulerNext(currentSchedule, finished, currentLocation, currentInterval), true); err != nil && runErr == nil {
+		if err := db.SaveScheduledTaskWithScheduleContext(ctx, name, currentSchedule, schedulerNext(currentSchedule, finished, currentLocation, currentInterval), true); err != nil && runErr == nil {
 			runErr = fmt.Errorf("persist %s schedule: %w", name, err)
 		}
-		if err := db.RecordScheduledTaskRun(name, started, finished, runErr); err != nil && runErr == nil {
+		if err := db.RecordScheduledTaskRunContext(ctx, name, started, finished, runErr); err != nil && runErr == nil {
 			runErr = err
 		}
 		return runErr
@@ -233,10 +268,10 @@ func RegisterPublicIPRefreshTask(s *scheduler.Scheduler, db *database.DB, cfg *c
 		started := time.Now()
 		runErr := refresh(ctx)
 		finished := time.Now()
-		if err := db.SaveScheduledTaskWithSchedule(name, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); err != nil && runErr == nil {
+		if err := db.SaveScheduledTaskWithScheduleContext(ctx, name, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); err != nil && runErr == nil {
 			runErr = fmt.Errorf("persist %s schedule: %w", name, err)
 		}
-		if err := db.RecordScheduledTaskRun(name, started, finished, runErr); err != nil && runErr == nil {
+		if err := db.RecordScheduledTaskRunContext(ctx, name, started, finished, runErr); err != nil && runErr == nil {
 			runErr = err
 		}
 		return runErr
@@ -292,10 +327,10 @@ func RegisterDatabaseCheckTask(s *scheduler.Scheduler, db *database.DB, cfg *con
 			logSchedulerf("DEBUG database connection recovered")
 		}
 		finished := time.Now()
-		if err := db.SaveScheduledTaskWithSchedule(name, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); err != nil && probeErr == nil {
+		if err := db.SaveScheduledTaskWithScheduleContext(ctx, name, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); err != nil && probeErr == nil {
 			probeErr = fmt.Errorf("persist %s schedule: %w", name, err)
 		}
-		if err := db.RecordScheduledTaskRun(name, started, finished, probeErr); err != nil && probeErr == nil {
+		if err := db.RecordScheduledTaskRunContext(ctx, name, started, finished, probeErr); err != nil && probeErr == nil {
 			probeErr = err
 		}
 		return probeErr
@@ -333,10 +368,10 @@ func RegisterHealthcheckSelfTask(s *scheduler.Scheduler, db *database.DB, cfg *c
 		started := time.Now()
 		runErr := check(ctx)
 		finished := time.Now()
-		if err := db.SaveScheduledTaskWithSchedule(name, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); err != nil && runErr == nil {
+		if err := db.SaveScheduledTaskWithScheduleContext(ctx, name, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); err != nil && runErr == nil {
 			runErr = fmt.Errorf("persist %s schedule: %w", name, err)
 		}
-		if err := db.RecordScheduledTaskRun(name, started, finished, runErr); err != nil && runErr == nil {
+		if err := db.RecordScheduledTaskRunContext(ctx, name, started, finished, runErr); err != nil && runErr == nil {
 			runErr = err
 		}
 		return runErr
@@ -376,10 +411,10 @@ func RegisterHealthProbeTask(s *scheduler.Scheduler, db *database.DB, cfg *confi
 		started := time.Now()
 		runErr := refresh(ctx)
 		finished := time.Now()
-		if err := db.SaveScheduledTaskWithSchedule(name, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); err != nil && runErr == nil {
+		if err := db.SaveScheduledTaskWithScheduleContext(ctx, name, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); err != nil && runErr == nil {
 			runErr = fmt.Errorf("persist %s schedule: %w", name, err)
 		}
-		if err := db.RecordScheduledTaskRun(name, started, finished, runErr); err != nil && runErr == nil {
+		if err := db.RecordScheduledTaskRunContext(ctx, name, started, finished, runErr); err != nil && runErr == nil {
 			runErr = err
 		}
 		return runErr
@@ -418,10 +453,10 @@ func RegisterOverlayHealthTask(s *scheduler.Scheduler, db *database.DB, cfg *con
 		runErr := check(ctx)
 		cancel()
 		finished := time.Now()
-		if err := db.SaveScheduledTaskWithSchedule(name, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); err != nil && runErr == nil {
+		if err := db.SaveScheduledTaskWithScheduleContext(parent, name, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); err != nil && runErr == nil {
 			runErr = fmt.Errorf("persist %s schedule: %w", name, err)
 		}
-		if err := db.RecordScheduledTaskRun(name, started, finished, runErr); err != nil && runErr == nil {
+		if err := db.RecordScheduledTaskRunContext(parent, name, started, finished, runErr); err != nil && runErr == nil {
 			runErr = err
 		}
 		return runErr
@@ -454,20 +489,40 @@ func RegisterDiskCheckTask(s *scheduler.Scheduler, db *database.DB, cfg *config.
 	if err := db.SaveScheduledTaskWithSchedule(name, task.Schedule, next, task.Enabled); err != nil {
 		log.Printf("WARN could not persist %s schedule: %v", name, err)
 	}
-	if !task.Enabled || !cfg.Server.Notifications.DiskLow.Enabled {
+	if !task.Enabled {
 		return
 	}
+	notifyDisk := cfg.Server.Notifications.DiskLow.Enabled
 	state := &schedulerNotificationState{}
 	if len(states) > 0 && states[0] != nil {
 		state = states[0]
 	}
 	repeat := parseConfigDuration(cfg.Server.Notifications.DiskLow.Repeat, 24*time.Hour)
-	paths := []string{dataDir, logsDir, backupDir}
+	diskPaths := []string{dataDir, logsDir, backupDir}
 	s.AddTaskScheduleContext(name, interval, next, func(after time.Time) time.Time { return schedulerNext(task.Schedule, after, location, interval) }, schedulerTaskTimeout(cfg, name), func(ctx context.Context) error {
 		started := time.Now()
 		seen := make(map[string]bool)
 		var runErr error
-		for _, path := range paths {
+		fallback := filepath.Join(dataDir, "backup")
+		fallbackHasBackups, fallbackErr := backup.DirectoryHasBackups(fallback, paths.ProjectName)
+		if fallbackErr != nil {
+			runErr = fmt.Errorf("inspect fallback backups: %w", fallbackErr)
+		} else {
+			target, usedFallback, selectErr := backup.SelectBackupDirectory(ctx, dataDir, backupDir, paths.ProjectName)
+			if selectErr != nil {
+				runErr = fmt.Errorf("check backup directory availability: %w", selectErr)
+			} else if usedFallback {
+				logSchedulerf("WARN backup directory %s is unavailable; backups remain in fallback %s", backupDir, target)
+			} else if _, syncErr := syncFallbackBackups(ctx, dataDir, target); syncErr != nil {
+				logSchedulerf("WARN could not sync fallback backups from %s to %s; local copies were retained: %v", fallback, target, syncErr)
+			} else if fallbackHasBackups {
+				policy := retentionPolicy(config.Get(), target, cfg.Secrets.Backup.Encryption.Password, backupAuditContext(ctx, db, "scheduler"), time.Now())
+				if _, err := backup.ApplyRetention(ctx, policy); err != nil {
+					runErr = fmt.Errorf("apply retention after fallback sync: %w", err)
+				}
+			}
+		}
+		for _, path := range diskPaths {
 			if err := ctx.Err(); err != nil {
 				runErr = err
 				break
@@ -486,20 +541,20 @@ func RegisterDiskCheckTask(s *scheduler.Scheduler, db *database.DB, cfg *config.
 			}
 			seen[volume] = true
 			threshold := float64(config.Get().Server.Notifications.DiskLow.ThresholdPercent)
-			if usage.UsedPercent >= threshold {
+			if notifyDisk && usage.UsedPercent >= threshold {
 				if state.diskNotificationDue(volume, started, repeat) {
 					logSchedulerf("WARN disk space low path=%s used_percent=%.1f free_bytes=%d", path, usage.UsedPercent, usage.Free)
 					SendOperatorNotificationContext(ctx, manager, config.Get(), "disk_low", map[string]string{"path": path, "used_percent": fmt.Sprintf("%.1f", usage.UsedPercent), "free": formatDiskBytes(usage.Free)}, 5*time.Second)
 				}
-			} else if usage.UsedPercent <= threshold-5 && state.diskRecovered(volume) {
+			} else if notifyDisk && usage.UsedPercent <= threshold-5 && state.diskRecovered(volume) {
 				logSchedulerf("DEBUG disk space recovered path=%s used_percent=%.1f", path, usage.UsedPercent)
 			}
 		}
 		finished := time.Now()
-		if err := db.SaveScheduledTaskWithSchedule(name, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); err != nil && runErr == nil {
+		if err := db.SaveScheduledTaskWithScheduleContext(ctx, name, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); err != nil && runErr == nil {
 			runErr = fmt.Errorf("persist %s schedule: %w", name, err)
 		}
-		if err := db.RecordScheduledTaskRun(name, started, finished, runErr); err != nil && runErr == nil {
+		if err := db.RecordScheduledTaskRunContext(ctx, name, started, finished, runErr); err != nil && runErr == nil {
 			runErr = err
 		}
 		return runErr
@@ -523,7 +578,7 @@ func RegisterIPBlockCleanupTask(s *scheduler.Scheduler, db *database.DB, cfg *co
 		task.Schedule = "@every 1m"
 	}
 	if !task.Enabled {
-		log.Printf("WARN server.scheduler.tasks.ip_block_cleanup cannot be disabled; keeping it enabled")
+		log.Printf("WARN scheduler.ip_block_cleanup.enabled cannot be disabled; keeping it enabled")
 		task.Enabled = true
 	}
 	interval := scheduledInterval(task.Schedule)
@@ -566,8 +621,8 @@ func RegisterIPBlockCleanupTask(s *scheduler.Scheduler, db *database.DB, cfg *co
 		}
 		return errors.Join(auditErrors...)
 	})
-	s.SetNextRunHandler(name, func(nextRun time.Time) {
-		if err := db.SaveScheduledTaskWithSchedule(name, task.Schedule, nextRun, true); err != nil {
+	s.SetNextRunHandlerContext(name, func(ctx context.Context, nextRun time.Time) {
+		if err := db.SaveScheduledTaskWithScheduleContext(ctx, name, task.Schedule, nextRun, true); err != nil {
 			logSchedulerf("WARN could not persist %s next run: %v", name, err)
 		}
 	})

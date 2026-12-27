@@ -682,6 +682,51 @@
         ],
         "type": "object"
       },
+      "HomepageBadge": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "info",
+              "warning",
+              "neutral"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "status"
+        ],
+        "type": "object"
+      },
+      "HomepageCommand": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+            "type": "string"
+          },
+          "lang": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "lang",
+          "command"
+        ],
+        "type": "object"
+      },
       "HomepageItem": {
         "additionalProperties": false,
         "properties": {
@@ -697,6 +742,7 @@
           },
           "url": {
             "format": "uri-reference",
+            "nullable": true,
             "type": "string"
           }
         },
@@ -721,12 +767,30 @@
                 "maxItems": 2,
                 "type": "array"
               },
+              "badge": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/HomepageBadge"
+                  }
+                ],
+                "nullable": true
+              },
               "description": {
+                "type": "string"
+              },
+              "lead_component": {
+                "nullable": true,
                 "type": "string"
               },
               "sections": {
                 "items": {
                   "$ref": "#/components/schemas/HomepageSection"
+                },
+                "type": "array"
+              },
+              "stats": {
+                "items": {
+                  "$ref": "#/components/schemas/HomepageStat"
                 },
                 "type": "array"
               },
@@ -737,7 +801,10 @@
             "required": [
               "title",
               "description",
+              "badge",
+              "lead_component",
               "actions",
+              "stats",
               "sections"
             ],
             "type": "object"
@@ -757,7 +824,33 @@
       },
       "HomepageSection": {
         "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "items"
+            ]
+          },
+          {
+            "required": [
+              "commands"
+            ]
+          },
+          {
+            "required": [
+              "component"
+            ]
+          }
+        ],
         "properties": {
+          "commands": {
+            "items": {
+              "$ref": "#/components/schemas/HomepageCommand"
+            },
+            "type": "array"
+          },
+          "component": {
+            "type": "string"
+          },
           "description": {
             "type": "string"
           },
@@ -778,8 +871,28 @@
         "required": [
           "id",
           "title",
-          "description",
-          "items"
+          "description"
+        ],
+        "type": "object"
+      },
+      "HomepageStat": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "value"
         ],
         "type": "object"
       },

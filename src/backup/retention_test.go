@@ -87,7 +87,7 @@ func TestApplyRetentionUsesExclusiveCalendarCategories(t *testing.T) {
 func TestApplyRetentionDoesNotCountDisabledCategoriesAsDaily(t *testing.T) {
 	directory := backupTestDir(t)
 	names := []string{
-		"zipcodes_backup_2023-12-30.tar.gz",
+		"zipcodes_backup_2023-12-31.tar.gz",
 		"zipcodes_backup_2024-01-01.tar.gz",
 	}
 	for _, name := range names {

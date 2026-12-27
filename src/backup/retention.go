@@ -130,7 +130,8 @@ func ApplyRetention(ctx context.Context, policy RetentionPolicy) (RetentionResul
 	})
 	dailyKept := 0
 	for _, file := range files {
-		if file.incremental || keep[file.name] || isCalendarCategory(file.date) {
+		calendarCategory := file.date.Day() == 1 || (file.date.Weekday() == time.Sunday && policy.KeepWeekly > 0)
+		if file.incremental || keep[file.name] || calendarCategory {
 			continue
 		}
 		if dailyKept < policy.MaxBackups {
@@ -209,10 +210,6 @@ func ApplyRetention(ctx context.Context, policy RetentionPolicy) (RetentionResul
 		policy.Audit(AuditEvent{Action: "backup.retention_cleanup", Deleted: append([]string(nil), result.Deleted...), Reason: "retention policy", SizeBytes: result.TotalBytes, RemainingCount: result.RemainingCount})
 	}
 	return result, nil
-}
-
-func isCalendarCategory(date time.Time) bool {
-	return date.Day() == 1 || date.Weekday() == time.Sunday
 }
 
 func retainedIncrementalBase(ctx context.Context, filename, password string) (string, error) {

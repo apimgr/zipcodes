@@ -274,6 +274,38 @@ func LatestFullFilename(directory, projectName string) (string, error) {
 	return newestFullFilename(directory, projectName)
 }
 
+func LatestFullPath(directories []string, projectName string) (string, error) {
+	var latestPath, latestName string
+	var latestInfo os.FileInfo
+	for _, directory := range directories {
+		name, err := LatestFullFilename(directory, projectName)
+		if err != nil {
+			return "", err
+		}
+		if name == "" {
+			continue
+		}
+		info, err := os.Stat(filepath.Join(directory, name))
+		if err != nil {
+			return "", err
+		}
+		if latestName == "" || fullBackupPathIsNewer(name, info, latestName, latestInfo, projectName) {
+			latestPath, latestName, latestInfo = filepath.Join(directory, name), name, info
+		}
+	}
+	return latestPath, nil
+}
+
+func fullBackupPathIsNewer(name string, info os.FileInfo, currentName string, currentInfo os.FileInfo, projectName string) bool {
+	pattern := regexp.MustCompile(`^` + regexp.QuoteMeta(projectName) + `_backup_(\d{4}-\d{2}-\d{2})`)
+	date := pattern.FindStringSubmatch(name)
+	currentDate := pattern.FindStringSubmatch(currentName)
+	if len(date) == 2 && len(currentDate) == 2 && date[1] != currentDate[1] {
+		return date[1] > currentDate[1]
+	}
+	return info.ModTime().After(currentInfo.ModTime())
+}
+
 // CreateHourly writes one cumulative hourly incremental against the selected full base.
 func CreateHourly(ctx context.Context, options Options, baseFilename string) (string, Manifest, error) {
 	options.Limits = normalizedLimits(options.Limits)

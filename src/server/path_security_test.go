@@ -28,10 +28,10 @@ func TestRequestPathSecurityRejectsDecodedAndEncodedTraversal(t *testing.T) {
 			if response.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want %d; body=%s", response.Code, http.StatusBadRequest, response.Body.String())
 			}
-			if !strings.Contains(response.Body.String(), `"error": "BAD_REQUEST"`) || !strings.Contains(response.Body.String(), `"request_id"`) {
+			if !strings.Contains(response.Body.String(), `"error": "BAD_REQUEST"`) || strings.Contains(response.Body.String(), `"request_id"`) {
 				t.Fatalf("response is not a canonical localized error: %s", response.Body.String())
 			}
-			if response.Header().Get("X-Request-ID") == "" || response.Header().Get("Cache-Control") != "no-store" {
+			if !validRequestUUID(response.Header().Get("X-Request-ID")) || response.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("missing request or cache error headers: %#v", response.Header())
 			}
 		})

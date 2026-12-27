@@ -1,8 +1,6 @@
 package server
 
 import (
-	"encoding/base64"
-	"encoding/json"
 	"html/template"
 	"net/http"
 	"os"
@@ -58,7 +56,7 @@ func (s *Server) handleSecurityOverview(w http.ResponseWriter, r *http.Request) 
 	pgp := s.projectPGPPublication(r)
 	reportURLValue := strings.TrimSpace(s.configSnapshot().Web.Security.ReportURL)
 	var reportURL any
-	if isTorRequest(r) {
+	if isOverlayHost(r) {
 		reportURLValue = ""
 	} else if reportURLValue == "" {
 		reportURLValue = "https://github.com/apimgr/zipcodes/security/advisories/new"
@@ -108,19 +106,8 @@ func (s *Server) projectPGPPublication(r *http.Request) map[string]any {
 	if _, err := os.Stat(filepath.Join(s.configDir, "security", "pgp.pub.asc")); err != nil {
 		return result
 	}
-	value, found, err := s.db.GetAppSecret("pgp.metadata")
-	if err != nil || !found {
-		return result
-	}
-	data, err := base64.StdEncoding.DecodeString(value)
-	if err != nil {
-		return result
-	}
-	var metadata struct {
-		Fingerprint string `json:"fingerprint"`
-		Revoked     bool   `json:"revoked"`
-	}
-	if json.Unmarshal(data, &metadata) != nil || metadata.Fingerprint == "" || metadata.Revoked {
+	metadata, found, err := s.db.GetPGPKeyMetadata(r.Context())
+	if err != nil || !found || metadata.Fingerprint == "" || metadata.Revoked {
 		return result
 	}
 	result["available"] = true
@@ -131,7 +118,7 @@ func (s *Server) projectPGPPublication(r *http.Request) map[string]any {
 
 func (s *Server) securityContacts(r *http.Request) []map[string]string {
 	reportURL := strings.TrimSpace(s.configSnapshot().Web.Security.ReportURL)
-	if isTorRequest(r) {
+	if isOverlayHost(r) {
 		reportURL = ""
 	} else if reportURL == "" {
 		reportURL = "https://github.com/apimgr/zipcodes/security/advisories/new"
@@ -253,8 +240,11 @@ func (s *Server) handleDPO(w http.ResponseWriter, r *http.Request) {
 	if email == "" {
 		email = strings.TrimSpace(contact.General.Email)
 	}
-	if isTorRequest(r) {
-		email = strings.TrimSpace(s.configSnapshot().Server.Tor.ContactEmail)
+	if isOverlayHost(r) {
+		email = ""
+		if isTorRequest(r) {
+			email = strings.TrimSpace(s.configSnapshot().Server.Tor.ContactEmail)
+		}
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		respondJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]string{"name": name, "email": email, "privacy_url": BuildURL(r, "/server/privacy")}})
@@ -269,8 +259,11 @@ func (s *Server) handleDPO(w http.ResponseWriter, r *http.Request) {
 }
 
 func securityContactEmail(r *http.Request, cfg *config.ServerConfig) string {
-	if isTorRequest(r) {
-		return strings.TrimSpace(cfg.Server.Tor.ContactEmail)
+	if isOverlayHost(r) {
+		if isTorRequest(r) {
+			return strings.TrimSpace(cfg.Server.Tor.ContactEmail)
+		}
+		return ""
 	}
 	email := strings.TrimSpace(cfg.Server.Contact.Security.Email)
 	if email == "" {

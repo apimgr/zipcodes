@@ -1,7 +1,10 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
+	"encoding/base64"
 	"errors"
 	"flag"
 	"io"
@@ -88,6 +91,30 @@ func TestApplyBaseURLOverride(t *testing.T) {
 func TestRunRequiresApplicationConfiguration(t *testing.T) {
 	if err := run(context.Background(), RunConfig{}); err == nil {
 		t.Fatal("Run accepted a missing application configuration")
+	}
+}
+
+func TestRunClassifiesUnavailableConfigDirectoryAsExit78(t *testing.T) {
+	root := t.TempDir()
+	configPath := filepath.Join(root, "config")
+	if err := os.WriteFile(configPath, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := run(context.Background(), RunConfig{
+		ApplicationConfig: config.DefaultConfig(),
+		ConfigDir:         configPath,
+		ConfigPath:        filepath.Join(configPath, "server.yml"),
+		DataDir:           filepath.Join(root, "data"),
+	})
+	var startupErr StartupError
+	if !errors.As(err, &startupErr) {
+		t.Fatalf("run error = %v, want StartupError", err)
+	}
+	if startupErr.Code != 78 {
+		t.Fatalf("startup exit code = %d for %v, want 78", startupErr.Code, err)
+	}
+	if !strings.Contains(startupErr.Error(), configPath) || !strings.Contains(startupErr.Error(), "not a directory") {
+		t.Fatalf("startup error = %q, want the unavailable config path and type", startupErr.Error())
 	}
 }
 
@@ -180,8 +207,19 @@ func TestRunImmediateCommandHelpIgnoresUnsafeConfigPath(t *testing.T) {
 	}
 }
 
-func TestRunRuntimeInitializesAndShutsDownWithCanceledContext(t *testing.T) {
+func TestRunRuntimeDegradesAfterPGPLockFailureAndShutsDownWithCanceledContext(t *testing.T) {
 	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pgpPath := filepath.Join(configDir, "security")
+	if err := os.Mkdir(pgpPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(pgpPath, ".pgp.lock"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	testPort, err := selectAvailableServerPort("127.0.0.1", net.Listen)
 	if err != nil {
 		t.Fatal(err)
@@ -216,25 +254,83 @@ func TestRunRuntimeInitializesAndShutsDownWithCanceledContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	err = run(ctx, RunConfig{
-		ApplicationConfig: cfg,
-		ConfigPath:        filepath.Join(root, "config", "server.yml"),
-		ConfigDir:         filepath.Join(root, "config"),
-		DataDir:           filepath.Join(root, "data"),
-		LogsDir:           logsPath,
-		CacheDir:          cachePath,
-		BackupDir:         backupPath,
-		PIDFile:           filepath.Join(root, "custom.pid"),
-		AddressOverride:   "127.0.0.1",
-		PortOverride:      testPort,
-		Version:           "test",
-		CommitID:          "test",
-		BuildDate:         "2026-01-01T00:00:00Z",
-		ZipcodeData:       zipcodeData,
-	})
+	ready := make(chan net.Addr, 1)
+	runResult := make(chan error, 1)
+	go func() {
+		runResult <- run(ctx, RunConfig{
+			ApplicationConfig: cfg,
+			ConfigPath:        filepath.Join(configDir, "server.yml"),
+			ConfigDir:         configDir,
+			DataDir:           filepath.Join(root, "data"),
+			LogsDir:           logsPath,
+			CacheDir:          cachePath,
+			BackupDir:         backupPath,
+			PIDFile:           filepath.Join(root, "custom.pid"),
+			AddressOverride:   "127.0.0.1",
+			PortOverride:      testPort,
+			Version:           "test",
+			CommitID:          "test",
+			BuildDate:         "2026-01-01T00:00:00Z",
+			ZipcodeData:       zipcodeData,
+			Listen: func(network, address string) (net.Listener, error) {
+				listener, listenErr := net.Listen(network, address)
+				if listenErr == nil {
+					ready <- listener.Addr()
+				}
+				return listener, listenErr
+			},
+		})
+	}()
+	var address net.Addr
+	select {
+	case address = <-ready:
+	case err := <-runResult:
+		cancel()
+		t.Fatalf("runtime returned before the listener became ready: %v", err)
+	case <-time.After(30 * time.Second):
+		cancel()
+		t.Fatal("runtime did not bind its listener")
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	var response *http.Response
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		response, err = client.Get("http://" + address.String() + "/api/v1/server/healthz.txt")
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatalf("request health after PGP startup failure: %v", err)
+		}
+		select {
+		case runErr := <-runResult:
+			cancel()
+			t.Fatalf("runtime returned before health was available: %v", runErr)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	healthBody, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
 	if err != nil {
-		t.Fatalf("Run() with a canceled runtime context returned %v", err)
+		cancel()
+		t.Fatalf("read health response after PGP startup failure: %v", err)
+	}
+	if response.StatusCode != http.StatusOK || !strings.Contains(string(healthBody), "status: degraded") {
+		cancel()
+		t.Fatalf("health response after PGP startup failure = %d %q, want HTTP 200 degraded", response.StatusCode, healthBody)
+	}
+	if !strings.Contains(string(healthBody), "checks.security_secrets: degraded") {
+		cancel()
+		t.Fatalf("health response did not expose the PGP startup failure: %q", healthBody)
+	}
+	cancel()
+	select {
+	case err := <-runResult:
+		if err != nil {
+			t.Fatalf("runtime shutdown after PGP startup failure: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("runtime did not shut down after cancellation")
 	}
 	if _, err := os.Stat(filepath.Join(root, "custom.pid")); !os.IsNotExist(err) {
 		t.Fatalf("disabled PID file exists or could not be inspected: %v", err)
@@ -247,6 +343,256 @@ func TestRunRuntimeInitializesAndShutsDownWithCanceledContext(t *testing.T) {
 	}
 	if info, err := os.Stat(cachePath); err != nil || !info.Mode().IsRegular() {
 		t.Fatalf("unwritable cache path prevented startup or was modified: info=%v err=%v", info, err)
+	}
+}
+
+func TestRunRuntimeDegradesAfterHMACRotationFailure(t *testing.T) {
+	root := t.TempDir()
+	databaseDir := filepath.Join(root, "database")
+	if err := os.MkdirAll(databaseDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	databasePath := filepath.Join(databaseDir, "server.db")
+	db, err := database.Initialize(databasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secrets, err := db.InitializeProjectSecrets()
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	triggerDB, err := sql.Open("sqlite", databasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldUpdatedAt := time.Now().UTC().Add(-181 * 24 * time.Hour).Format(time.RFC3339Nano)
+	if _, err := triggerDB.Exec(`UPDATE app_secrets SET updated_at=? WHERE name='csrf_token_secret'`, oldUpdatedAt); err != nil {
+		_ = triggerDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := triggerDB.Exec(`CREATE TRIGGER fail_startup_csrf_rotation BEFORE UPDATE ON app_secrets WHEN OLD.name='csrf_token_secret' BEGIN SELECT RAISE(ABORT, 'injected startup rotation failure'); END`); err != nil {
+		_ = triggerDB.Close()
+		t.Fatal(err)
+	}
+	if err := triggerDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	testPort, err := selectAvailableServerPort("127.0.0.1", net.Listen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SMTP_HOST", "")
+	t.Setenv("DATABASE_DIR", databaseDir)
+	cfg := config.DefaultConfig()
+	cfg.Server.Tor.Binary = filepath.Join(root, "missing-tor")
+	cfg.Server.I2P.Enabled = false
+	cfg.Server.PIDFile = false
+	cfg.Server.Port = testPort
+	cfg.Server.Notifications.Email.SMTP.Host = ""
+	cfg.Secrets.Server.Security.EncryptionKey = strings.Repeat("0", 64)
+	for name, task := range cfg.Server.Scheduler.Tasks {
+		task.Enabled = false
+		cfg.Server.Scheduler.Tasks[name] = task
+	}
+	zipcodeData, err := data.ReadFile("zipcodes.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan net.Addr, 1)
+	runResult := make(chan error, 1)
+	go func() {
+		runResult <- run(ctx, RunConfig{
+			ApplicationConfig: cfg,
+			ConfigPath:        filepath.Join(root, "config", "server.yml"),
+			ConfigDir:         filepath.Join(root, "config"),
+			DataDir:           filepath.Join(root, "data"),
+			LogsDir:           filepath.Join(root, "logs"),
+			CacheDir:          filepath.Join(root, "cache"),
+			BackupDir:         filepath.Join(root, "backup"),
+			AddressOverride:   "127.0.0.1",
+			PortOverride:      testPort,
+			Version:           "test",
+			CommitID:          "test",
+			BuildDate:         "2026-01-01T00:00:00Z",
+			ZipcodeData:       zipcodeData,
+			Listen: func(network, address string) (net.Listener, error) {
+				listener, listenErr := net.Listen(network, address)
+				if listenErr == nil {
+					ready <- listener.Addr()
+				}
+				return listener, listenErr
+			},
+		})
+	}()
+	var address net.Addr
+	select {
+	case address = <-ready:
+	case runErr := <-runResult:
+		t.Fatalf("runtime returned before listener became ready after HMAC rotation failure: %v", runErr)
+	case <-time.After(30 * time.Second):
+		t.Fatal("runtime did not bind its listener after HMAC rotation failure")
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	response, err := client.Get("http://" + address.String() + "/api/v1/server/healthz.txt")
+	if err != nil {
+		t.Fatalf("request health after HMAC rotation failure: %v", err)
+	}
+	healthBody, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil {
+		t.Fatalf("read health after HMAC rotation failure: %v", err)
+	}
+	if response.StatusCode != http.StatusOK || !strings.Contains(string(healthBody), "status: degraded") || !strings.Contains(string(healthBody), "checks.security_secrets: degraded") {
+		t.Fatalf("health after HMAC rotation failure = %d %q, want HTTP 200 with degraded security_secrets", response.StatusCode, healthBody)
+	}
+	cancel()
+	select {
+	case runErr := <-runResult:
+		if runErr != nil {
+			t.Fatalf("runtime shutdown after HMAC rotation failure: %v", runErr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("runtime did not shut down after HMAC rotation failure")
+	}
+	db, err = database.Initialize(databasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	current, found, err := db.GetAppSecret("csrf_token_secret")
+	if err != nil || !found || current != base64.StdEncoding.EncodeToString(secrets["csrf_token_secret"]) {
+		t.Fatalf("failed startup rotation changed current CSRF secret: found=%t err=%v", found, err)
+	}
+	if _, found, err := db.GetAppSecret("csrf_token_secret_previous"); err != nil || found {
+		t.Fatalf("failed startup rotation left a previous CSRF secret: found=%t err=%v", found, err)
+	}
+}
+
+func TestRunRuntimeKeepsUnparseableSecretsUnavailable(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(configDir, "server.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  database:\n    driver: sqlite\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secretsPath := filepath.Join(configDir, "secrets.yml")
+	secretsContents := []byte("server:\n  token: [unparseable-secret-value\n")
+	if err := os.WriteFile(secretsPath, secretsContents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Secrets.Unavailable {
+		t.Fatal("malformed secrets file did not load as unavailable")
+	}
+	rootPort, err := selectAvailableServerPort("127.0.0.1", net.Listen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Server.Tor.Binary = filepath.Join(root, "missing-tor")
+	cfg.Server.I2P.Enabled = false
+	cfg.Server.PIDFile = false
+	cfg.Server.Port = rootPort
+	cfg.Server.Notifications.Email.SMTP.Host = ""
+	for name, task := range cfg.Server.Scheduler.Tasks {
+		task.Enabled = false
+		cfg.Server.Scheduler.Tasks[name] = task
+	}
+	zipcodeData, err := data.ReadFile("zipcodes.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SMTP_HOST", "")
+	t.Setenv("DATABASE_DIR", filepath.Join(root, "database"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan net.Addr, 1)
+	runResult := make(chan error, 1)
+	go func() {
+		runResult <- run(ctx, RunConfig{
+			ApplicationConfig: cfg,
+			ConfigPath:        configPath,
+			ConfigDir:         configDir,
+			DataDir:           filepath.Join(root, "data"),
+			LogsDir:           filepath.Join(root, "logs"),
+			CacheDir:          filepath.Join(root, "cache"),
+			BackupDir:         filepath.Join(root, "backup"),
+			AddressOverride:   "127.0.0.1",
+			PortOverride:      rootPort,
+			Version:           "test",
+			CommitID:          "test",
+			BuildDate:         "2026-01-01T00:00:00Z",
+			ZipcodeData:       zipcodeData,
+			Listen: func(network, address string) (net.Listener, error) {
+				listener, listenErr := net.Listen(network, address)
+				if listenErr == nil {
+					ready <- listener.Addr()
+				}
+				return listener, listenErr
+			},
+		})
+	}()
+	var address net.Addr
+	select {
+	case address = <-ready:
+	case runErr := <-runResult:
+		t.Fatalf("runtime returned before listener became ready with unparseable secrets: %v", runErr)
+	case <-time.After(30 * time.Second):
+		t.Fatal("runtime did not bind its listener with unparseable secrets")
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	response, err := client.Get("http://" + address.String() + "/api/v1/server/healthz.txt")
+	if err != nil {
+		t.Fatalf("request health with unparseable secrets: %v", err)
+	}
+	healthBody, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil {
+		t.Fatalf("read health with unparseable secrets: %v", err)
+	}
+	if response.StatusCode != http.StatusOK || !strings.Contains(string(healthBody), "status: degraded") || !strings.Contains(string(healthBody), "secrets_unreadable") {
+		t.Fatalf("health with unparseable secrets = %d %q, want HTTP 200 degraded with secrets_unreadable", response.StatusCode, healthBody)
+	}
+	request, err := http.NewRequest(http.MethodGet, "http://"+address.String()+"/api/v1/server/auth/check", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer adm_0123456789abcdefghijklmnopqrstuv")
+	response, err = client.Do(request)
+	if err != nil {
+		t.Fatalf("request operator auth with unparseable secrets: %v", err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("operator auth with unparseable secrets returned %d, want %d", response.StatusCode, http.StatusUnauthorized)
+	}
+	actualSecrets, err := os.ReadFile(secretsPath)
+	if err != nil || !bytes.Equal(actualSecrets, secretsContents) {
+		t.Fatalf("unparseable secrets file changed during startup: err=%v", err)
+	}
+	cancel()
+	select {
+	case runErr := <-runResult:
+		if runErr != nil {
+			t.Fatalf("runtime shutdown with unparseable secrets: %v", runErr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("runtime did not shut down after cancellation")
+	}
+	actualSecrets, err = os.ReadFile(secretsPath)
+	if err != nil || !bytes.Equal(actualSecrets, secretsContents) {
+		t.Fatalf("unparseable secrets file changed after shutdown: err=%v", err)
 	}
 }
 

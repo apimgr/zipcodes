@@ -230,6 +230,9 @@ func TestSecurityAlertEmailUsesPerEventPreferences(t *testing.T) {
 	if !emailEventEnabled(cfg, "security_alert", map[string]string{"event": "Request flood detected"}) {
 		t.Fatal("security alert email remained disabled after its preference was enabled")
 	}
+	if !emailEventEnabled(cfg, "security_alert", map[string]string{"event": "Request flood detected (IP blocked)"}) {
+		t.Fatal("abuse-detection block email was suppressed by the ordinary IP-block preference")
+	}
 }
 
 func TestEmailTestOptionsAndRecipientPrecedence(t *testing.T) {

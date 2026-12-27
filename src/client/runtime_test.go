@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -252,13 +253,94 @@ func TestClientConfigLoadsEmojiOverride(t *testing.T) {
 	}
 }
 
-func TestPagerExecutionFailureUsesSelectedLanguageAndRetainsCause(t *testing.T) {
+func TestPagerExitDoesNotChangeCommandResult(t *testing.T) {
 	command := exec.Command(os.Args[0], "-test.run=^TestPagerCommandFailureHelper$")
 	command.Env = append(os.Environ(), "ZIPCODES_PAGER_HELPER=1")
-	err := runPagerCommand(command, []byte("result\n"), io.Discard, io.Discard, "es")
-	var exitError *exec.ExitError
-	if err == nil || err.Error() != "El buscapersonas no pudo mostrar los resultados." || !errors.As(err, &exitError) || exitError.ExitCode() != 7 {
-		t.Fatalf("Spanish pager failure = %v", err)
+	if err := runPagerCommand(command, []byte("result\n"), io.Discard, io.Discard, "es"); err != nil {
+		t.Fatalf("pager exit changed the command result: %v", err)
+	}
+}
+
+func TestPagerStartFailurePrintsOutputDirectly(t *testing.T) {
+	var output bytes.Buffer
+	command := exec.Command(filepath.Join(t.TempDir(), "missing-pager"))
+	if err := runPagerCommand(command, []byte("result\n"), &output, io.Discard, "es"); err != nil {
+		t.Fatalf("pager start failure = %v", err)
+	}
+	if got := output.String(); got != "result\n" {
+		t.Fatalf("direct fallback output = %q, want result", got)
+	}
+}
+
+func TestAutoPagerRequiresEligibleTerminalOutput(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		mode          string
+		format        string
+		inputTerminal bool
+		outputTTY     bool
+		terminal      string
+		lines         int
+		rows          int
+		want          bool
+	}{
+		{name: "long table", mode: "auto", format: "table", inputTerminal: true, outputTTY: true, terminal: "xterm", lines: 25, rows: 24, want: true},
+		{name: "long plain", mode: "auto", format: "plain", inputTerminal: true, outputTTY: true, terminal: "xterm", lines: 25, rows: 24, want: true},
+		{name: "fits", mode: "auto", format: "table", inputTerminal: true, outputTTY: true, terminal: "xterm", lines: 24, rows: 24},
+		{name: "json", mode: "auto", format: "json", inputTerminal: true, outputTTY: true, terminal: "xterm", lines: 80, rows: 24},
+		{name: "stdin redirected", mode: "auto", format: "table", outputTTY: true, terminal: "xterm", lines: 80, rows: 24},
+		{name: "stdout redirected", mode: "always", format: "table", inputTerminal: true, terminal: "xterm", lines: 80, rows: 24},
+		{name: "dumb terminal", mode: "auto", format: "table", inputTerminal: true, outputTTY: true, terminal: "dumb", lines: 80, rows: 24},
+		{name: "always accepts json", mode: "always", format: "json", outputTTY: true, terminal: "dumb", want: true},
+		{name: "never", mode: "never", format: "table", inputTerminal: true, outputTTY: true, terminal: "xterm", lines: 80, rows: 24},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := shouldPageCLIOutput(test.mode, test.format, test.inputTerminal, test.outputTTY, test.terminal, test.lines, test.rows); got != test.want {
+				t.Fatalf("shouldPageCLIOutput() = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
+func TestResolvePagerCommandPrecedenceAndLessEnvironment(t *testing.T) {
+	environ := []string{"PATH=/bin", "PAGER=custom-pager --flag value"}
+	command, ok := resolvePagerCommand(environ, func(name string) (string, error) {
+		if name == "custom-pager" {
+			return "/bin/custom-pager", nil
+		}
+		return "", exec.ErrNotFound
+	})
+	if !ok || command.Path != "/bin/custom-pager" || len(command.Args) != 3 || command.Args[1] != "--flag" || command.Args[2] != "value" {
+		t.Fatalf("configured PAGER command = %#v, ok=%t", command, ok)
+	}
+
+	command, ok = resolvePagerCommand([]string{"PATH=/bin"}, func(name string) (string, error) {
+		if name == "less" {
+			return "/bin/less", nil
+		}
+		return "", exec.ErrNotFound
+	})
+	less, lessSet := environmentValue(command.Env, "LESS")
+	if !ok || !lessSet || less != "FRX" {
+		t.Fatalf("default less command/environment = %#v, ok=%t", command, ok)
+	}
+
+	command, ok = resolvePagerCommand([]string{"PATH=/bin", "LESS=F"}, func(name string) (string, error) {
+		if name == "less" {
+			return "/bin/less", nil
+		}
+		return "", exec.ErrNotFound
+	})
+	less, lessSet = environmentValue(command.Env, "LESS")
+	if !ok || !lessSet || less != "F" {
+		t.Fatalf("user LESS setting was changed: %#v, ok=%t", command, ok)
+	}
+
+	_, ok = resolvePagerCommand([]string{"PAGER=missing"}, func(string) (string, error) {
+		return "", exec.ErrNotFound
+	})
+	if ok {
+		t.Fatal("missing configured PAGER unexpectedly selected a fallback")
 	}
 }
 

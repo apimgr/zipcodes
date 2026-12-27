@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -13,7 +14,7 @@ import (
 	updatepkg "github.com/apimgr/zipcodes/src/update"
 )
 
-func recordSuccessfulUpdateCheck(db *database.DB, channel, currentVersion string, release *updatepkg.Release, checkedAt time.Time) error {
+func recordSuccessfulUpdateCheckContext(ctx context.Context, db *database.DB, channel, currentVersion string, release *updatepkg.Release, checkedAt time.Time) error {
 	if db == nil {
 		return errors.New("database is unavailable for update check state")
 	}
@@ -23,7 +24,7 @@ func recordSuccessfulUpdateCheck(db *database.DB, channel, currentVersion string
 		latestVersion = release.Tag
 		available = true
 	}
-	return db.SaveUpdateCheckState(database.UpdateCheckState{
+	return db.SaveUpdateCheckStateContext(ctx, database.UpdateCheckState{
 		Channel:        updatepkg.NormalizeBranch(channel),
 		CurrentVersion: currentVersion,
 		LatestVersion:  latestVersion,
@@ -33,10 +34,14 @@ func recordSuccessfulUpdateCheck(db *database.DB, channel, currentVersion string
 }
 
 func recordUpdateCheckAttempt(db *database.DB, channel, currentVersion string, release *updatepkg.Release, checkErr error, checkedAt time.Time) error {
+	return recordUpdateCheckAttemptContext(context.Background(), db, channel, currentVersion, release, checkErr, checkedAt)
+}
+
+func recordUpdateCheckAttemptContext(ctx context.Context, db *database.DB, channel, currentVersion string, release *updatepkg.Release, checkErr error, checkedAt time.Time) error {
 	if checkErr != nil {
 		return checkErr
 	}
-	return recordSuccessfulUpdateCheck(db, channel, currentVersion, release, checkedAt)
+	return recordSuccessfulUpdateCheckContext(ctx, db, channel, currentVersion, release, checkedAt)
 }
 
 func persistManualUpdateCheck(cfg *config.ServerConfig, dataDir string, release *updatepkg.Release, checkErr error) error {

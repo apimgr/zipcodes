@@ -122,7 +122,11 @@ func prepareRootMaintenanceCommand(options config.RuntimeOptions) error {
 		databaseDir = paths.GetDatabaseDir(dataDir)
 	}
 	cachePath := ""
-	if settings.Server.Database.Cache.Enabled {
+	driver := config.NormalizeDatabaseDriver(settings.Server.Database.Driver)
+	if config.DatabaseDriverFromURL(databaseURL) != "" {
+		driver = config.DatabaseDriverFromURL(databaseURL)
+	}
+	if driver == "libsql" {
 		cachePath = strings.TrimSpace(settings.Server.Database.Cache.Path)
 		cachePath = strings.ReplaceAll(cachePath, "${DATA_DIR}", dataDir)
 		cachePath = strings.ReplaceAll(cachePath, "${data_dir}", dataDir)
@@ -161,7 +165,7 @@ func prepareRootMaintenanceCommand(options config.RuntimeOptions) error {
 		}
 	}
 	createPrivateStartupDirectories([]string{
-		filepath.Join(configDir, "assets"), filepath.Join(configDir, "ssl"), filepath.Join(configDir, "tor"), filepath.Join(configDir, "i2p"),
+		filepath.Join(dataDir, "assets"), filepath.Join(configDir, "ssl"), filepath.Join(configDir, "tor"), filepath.Join(configDir, "i2p"),
 		filepath.Join(dataDir, "security"), filepath.Join(dataDir, "tor", "site"), filepath.Join(dataDir, "i2p", "site"),
 	}, os.MkdirAll, func(format string, arguments ...any) { fmt.Fprintf(os.Stderr, format+"\n", arguments...) })
 
@@ -178,6 +182,11 @@ func prepareRootMaintenanceCommand(options config.RuntimeOptions) error {
 		return fmt.Errorf("parse service GID: %w", err)
 	}
 	managed := []startupRepairPath{{path: configDir}, {path: dataDir}, {path: databaseDir}}
+	if assetsDir, resolveErr := paths.ResolveAppFileTarget(filepath.Join(dataDir, "assets")); resolveErr == nil {
+		managed = append(managed, startupRepairPath{path: assetsDir, private: true})
+	} else {
+		fmt.Fprintf(os.Stderr, "WARN could not resolve branding assets directory %s: %v\n", filepath.Join(dataDir, "assets"), resolveErr)
+	}
 	if optionalDirectories[0].created {
 		managed = append(managed, startupRepairPath{path: cacheDir})
 	}

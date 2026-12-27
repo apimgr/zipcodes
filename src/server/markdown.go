@@ -61,13 +61,13 @@ func newOperatorMarkdownPolicy(document bool) *bluemonday.Policy {
 		policy.AllowElements(allowedDocumentTags...)
 	}
 	policy.AllowAttrs("class", "id", "title").Globally()
-	policy.AllowAttrs("href").Matching(regexp.MustCompile(`(?i)^(?:https://[^\\\r\n\t]+|mailto:[^\\\r\n\t]+|/(?:[^/][^\\\r\n\t]*)?|\./[^\\\r\n\t]*|\.\./[^\\\r\n\t]*|[^:/?#][^:\\\r\n\t]*|[?#][^\\\r\n\t]*)$`)).OnElements("a")
+	policy.AllowAttrs("href").Matching(regexp.MustCompile(`(?i)^(?:https://[^\\\r\n\t]+|http://(?:[a-z0-9-]+\.)+(?:onion|i2p)(?::[0-9]{1,5})?(?:[/#?][^\\\r\n\t]*)?|mailto:[^\\\r\n\t]+|/(?:[^/][^\\\r\n\t]*)?|\./[^\\\r\n\t]*|\.\./[^\\\r\n\t]*|[^:/?#][^:\\\r\n\t]*|[?#][^\\\r\n\t]*)$`)).OnElements("a")
 	policy.AllowAttrs("target").Matching(regexp.MustCompile(`^_blank$`)).OnElements("a")
 	policy.AllowAttrs("src").Matching(regexp.MustCompile(`(?i)^(?:https://[^\\\r\n\t]+|/(?:[^/][^\\\r\n\t]*)?|\./[^\\\r\n\t]*|\.\./[^\\\r\n\t]*|[^:/?#][^:\\\r\n\t]*)$`)).OnElements("img")
 	policy.AllowAttrs("alt").OnElements("img")
 	policy.AllowAttrs("width", "height").Matching(regexp.MustCompile(`^[0-9]{1,4}$`)).OnElements("img")
 	policy.AllowAttrs("scope").Matching(regexp.MustCompile(`^(col|row)$`)).OnElements("th")
-	policy.AllowURLSchemes("https", "mailto")
+	policy.AllowURLSchemes("http", "https", "mailto")
 	policy.AllowRelativeURLs(true)
 	return policy
 }

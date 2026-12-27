@@ -25,6 +25,7 @@ type startupRepairPath struct {
 	path         string
 	backupOnly   bool
 	rootModeOnly bool
+	private      bool
 }
 
 func repairStartupPaths(paths []startupRepairPath, uid, gid int, systemMode bool) error {
@@ -68,7 +69,7 @@ func repairStartupPaths(paths []startupRepairPath, uid, gid int, systemMode bool
 			if !info.IsDir() {
 				return fmt.Errorf("backup path %s is not a directory", managed.path)
 			}
-			if err := repairStartupEntry(resolved, info, uid, gid, systemMode, true); err != nil {
+			if err := repairStartupEntry(resolved, info, uid, gid, systemMode, true, managed.private); err != nil {
 				var ownershipErr startupOwnershipError
 				if errors.As(err, &ownershipErr) {
 					log.Printf("WARN could not repair backup directory ownership %s: %v", managed.path, ownershipErr.cause)
@@ -100,7 +101,7 @@ func repairStartupPaths(paths []startupRepairPath, uid, gid int, systemMode bool
 			if err != nil {
 				return err
 			}
-			return repairStartupEntry(path, info, uid, gid, systemMode, !managed.rootModeOnly || path == resolved)
+			return repairStartupEntry(path, info, uid, gid, systemMode, !managed.rootModeOnly || path == resolved, managed.private)
 		}); err != nil {
 			return fmt.Errorf("repair managed path %s: %w", managed.path, err)
 		}
@@ -108,7 +109,7 @@ func repairStartupPaths(paths []startupRepairPath, uid, gid int, systemMode bool
 	return nil
 }
 
-func repairStartupEntry(path string, info os.FileInfo, uid, gid int, systemMode, repairMode bool) error {
+func repairStartupEntry(path string, info os.FileInfo, uid, gid int, systemMode, repairMode, private bool) error {
 	if info.Mode()&os.ModeSymlink != 0 {
 		return nil
 	}
@@ -138,7 +139,7 @@ func repairStartupEntry(path string, info os.FileInfo, uid, gid int, systemMode,
 	default:
 		return nil
 	}
-	if isPrivateStartupPath(path) {
+	if private || isPrivateStartupPath(path) {
 		if info.IsDir() {
 			mode = 0o700
 		} else {

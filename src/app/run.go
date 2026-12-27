@@ -37,6 +37,7 @@ type RunConfig struct {
 	LogsDir           string
 	CacheDir          string
 	BackupDir         string
+	BackupDirExplicit bool
 	PIDFile           string
 	AddressOverride   string
 	PortOverride      string

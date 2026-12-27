@@ -30,14 +30,7 @@ import (
 	"golang.org/x/term"
 )
 
-type projectPGPMetadata struct {
-	Fingerprint         string            `json:"fingerprint"`
-	CreatedAt           time.Time         `json:"created_at"`
-	ExpiresAt           time.Time         `json:"expires_at"`
-	LastRotatedAt       *time.Time        `json:"last_rotated_at,omitempty"`
-	KeyserversPublished map[string]string `json:"keyservers_published,omitempty"`
-	Revoked             bool              `json:"revoked"`
-}
+type projectPGPMetadata = database.PGPKeyMetadata
 
 type localizedPGPError struct {
 	message string
@@ -229,6 +222,10 @@ func runPGPAction(args []string, securityDir string, db *database.DB, installati
 			if err := checkPGPExportRateLimit(db, rateKey); err != nil {
 				return err
 			}
+			metadata, _, err := loadPGPMetadata(db)
+			if err != nil {
+				return fmt.Errorf("load project PGP metadata for audit: %w", err)
+			}
 			stored, err := os.ReadFile(privatePath)
 			if err != nil {
 				return fmt.Errorf("read encrypted project private key: %w", err)
@@ -243,8 +240,7 @@ func runPGPAction(args []string, securityDir string, db *database.DB, installati
 			if err := db.SetAppSecret(rateKey, time.Now().UTC().Format(time.RFC3339)); err != nil {
 				return fmt.Errorf("record private key export time: %w", err)
 			}
-			metadata, _ := loadPGPMetadata(db)
-			if err := db.RecordAuditEventFromSource("security", "security.private_key_exported", "cli", operatorSourceIP(), "pgp_key", metadata.Fingerprint, map[string]any{"operator": operator, "operator_ip": operatorSourceIP(), "reason": reason}, true); err != nil {
+			if err := db.RecordAuditEventFromSource("security", "security.private_key_exported", "cli", "", "pgp_key", metadata.Fingerprint, map[string]any{"operator": operator, "reason": reason}, true); err != nil {
 				return fmt.Errorf("audit private key export: %w", err)
 			}
 			return nil
@@ -349,7 +345,10 @@ func runPGPAction(args []string, securityDir string, db *database.DB, installati
 		if confirmation != "DELETE KEY" {
 			return pgpTranslationError(i18n.T(language, "cli.pgp_delete_cancelled", nil))
 		}
-		metadata, found := loadPGPMetadata(db)
+		metadata, found, err := loadPGPMetadata(db)
+		if err != nil {
+			return fmt.Errorf("load project PGP metadata before deletion: %w", err)
+		}
 		for _, keyPath := range []string{privatePath, publicPath, filepath.Join(securityDir, "pgp.priv.old.asc.enc"), filepath.Join(securityDir, "pgp.pub.asc.sig")} {
 			if err := os.Remove(keyPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return fmt.Errorf("remove project PGP key material: %w", err)
@@ -444,18 +443,13 @@ func rotateProjectPGPKey(ctx context.Context, cfg *config.ServerConfig, security
 	}
 	rotatedAt := time.Now().UTC()
 	metadata := projectPGPMetadata{Fingerprint: projectsecurity.ProjectKeyFingerprint(entity), CreatedAt: rotatedAt, ExpiresAt: rotatedAt.Add(2 * 365 * 24 * time.Hour), LastRotatedAt: &rotatedAt, KeyserversPublished: map[string]string{}}
-	encodedMetadata, err := encodePGPMetadata(metadata)
-	if err != nil {
-		removePGPStages(newPublicPath, newPrivatePath, newSignaturePath, rollbackPublicPath, rollbackPrivatePath, rollbackSignaturePath, rollbackSignatureAbsentPath)
-		return err
-	}
 	if err := db.ReencryptPGPSecurityReports(ctx, func(body []byte) ([]byte, error) {
 		plaintext, err := projectsecurity.DecryptProjectMessage(installationSecret, oldPrivate, body)
 		if err != nil {
 			return nil, err
 		}
 		return projectsecurity.EncryptArmoredToPublicKey(newPublic, plaintext)
-	}, encodedMetadata); err != nil {
+	}, metadata); err != nil {
 		removePGPStages(newPublicPath, newPrivatePath, newSignaturePath, rollbackPublicPath, rollbackPrivatePath, rollbackSignaturePath, rollbackSignatureAbsentPath)
 		return err
 	}
@@ -528,7 +522,10 @@ func recoverProjectPGPRotation(ctx context.Context, cfg *config.ServerConfig, se
 	if _, err := os.Stat(oldPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("inspect retired project private key during recovery: %w", err)
 	}
-	metadata, hasMetadata := loadPGPMetadata(db)
+	metadata, hasMetadata, err := loadPGPMetadata(db)
+	if err != nil {
+		return fmt.Errorf("load project PGP metadata during recovery: %w", err)
+	}
 	newPublic := stagePublic
 	if errors.Is(stagePublicErr, os.ErrNotExist) {
 		newPublic = activePublic
@@ -585,7 +582,7 @@ func recoverProjectPGPRotation(ctx context.Context, cfg *config.ServerConfig, se
 	if len(newPrivate) == 0 {
 		return fmt.Errorf("rotated project private key is unavailable during recovery")
 	}
-	if activePrivateErr == nil && !bytes.Equal(activePrivate, newPrivate) {
+	if activePrivateErr == nil && subtle.ConstantTimeCompare(activePrivate, newPrivate) != 1 {
 		if err := os.Remove(oldPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("replace previously retired project key during recovery: %w", err)
 		}
@@ -713,7 +710,10 @@ func reconcileProjectPGPMetadata(securityDir string, db *database.DB) error {
 		return fmt.Errorf("active project public key is invalid")
 	}
 	fingerprint := projectsecurity.ProjectKeyFingerprint(entities[0])
-	metadata, found := loadPGPMetadata(db)
+	metadata, found, err := loadPGPMetadata(db)
+	if err != nil {
+		return fmt.Errorf("load project PGP metadata for reconciliation: %w", err)
+	}
 	if found && metadata.Fingerprint == fingerprint {
 		return nil
 	}
@@ -796,19 +796,7 @@ func writePrivateModeFile(path string, data []byte) error {
 }
 
 func savePGPMetadata(db *database.DB, metadata projectPGPMetadata) error {
-	encoded, err := encodePGPMetadata(metadata)
-	if err != nil {
-		return err
-	}
-	return db.SetAppSecret("pgp.metadata", encoded)
-}
-
-func encodePGPMetadata(metadata projectPGPMetadata) (string, error) {
-	encoded, err := json.Marshal(metadata)
-	if err != nil {
-		return "", fmt.Errorf("encode project key metadata: %w", err)
-	}
-	return base64.StdEncoding.EncodeToString(encoded), nil
+	return db.SavePGPKeyMetadata(context.Background(), metadata)
 }
 
 func projectPGPFingerprint(publicKey []byte) (string, error) {
@@ -819,20 +807,33 @@ func projectPGPFingerprint(publicKey []byte) (string, error) {
 	return projectsecurity.ProjectKeyFingerprint(entities[0]), nil
 }
 
-func loadPGPMetadata(db *database.DB) (projectPGPMetadata, bool) {
-	value, found, err := db.GetAppSecret("pgp.metadata")
-	if err != nil || !found {
-		return projectPGPMetadata{KeyserversPublished: map[string]string{}}, false
-	}
-	encoded, err := base64.StdEncoding.DecodeString(value)
+func loadPGPMetadata(db *database.DB) (projectPGPMetadata, bool, error) {
+	metadata, found, err := db.GetPGPKeyMetadata(context.Background())
 	if err != nil {
-		return projectPGPMetadata{KeyserversPublished: map[string]string{}}, false
+		return projectPGPMetadata{}, false, err
 	}
-	var metadata projectPGPMetadata
-	if json.Unmarshal(encoded, &metadata) != nil {
-		return projectPGPMetadata{KeyserversPublished: map[string]string{}}, false
+	legacyValue, legacyFound, err := db.GetAppSecret("pgp.metadata")
+	if err != nil {
+		return projectPGPMetadata{}, false, fmt.Errorf("read legacy project PGP metadata: %w", err)
 	}
-	return metadata, true
+	if !legacyFound {
+		return metadata, found, nil
+	}
+	legacyBytes, err := base64.StdEncoding.DecodeString(legacyValue)
+	if err != nil {
+		return projectPGPMetadata{}, false, fmt.Errorf("decode legacy project PGP metadata: %w", err)
+	}
+	var legacy projectPGPMetadata
+	if err := json.Unmarshal(legacyBytes, &legacy); err != nil {
+		return projectPGPMetadata{}, false, fmt.Errorf("parse legacy project PGP metadata: %w", err)
+	}
+	if !found {
+		metadata = legacy
+	}
+	if err := db.MigrateLegacyPGPKeyMetadata(context.Background(), metadata, legacyValue); err != nil {
+		return projectPGPMetadata{}, false, err
+	}
+	return metadata, true, nil
 }
 
 func projectPGPExportIdentity(cfg *config.ServerConfig) (string, error) {
@@ -844,10 +845,6 @@ func projectPGPExportIdentity(cfg *config.ServerConfig) (string, error) {
 		return "", fmt.Errorf("identify private-key export operator: %w", err)
 	}
 	return "uid:" + operator.Uid, nil
-}
-
-func operatorSourceIP() string {
-	return "local"
 }
 
 func currentPGPOperatorName() (string, error) {
@@ -977,7 +974,10 @@ type keyserverAttemptState struct {
 }
 
 func publishProjectKeyservers(ctx context.Context, cfg *config.ServerConfig, securityDir string, db *database.DB) error {
-	metadata, found := loadPGPMetadata(db)
+	metadata, found, err := loadPGPMetadata(db)
+	if err != nil {
+		return fmt.Errorf("load project PGP metadata for keyserver publication: %w", err)
+	}
 	if !found || metadata.Fingerprint == "" || metadata.Revoked {
 		return fmt.Errorf("no active project PGP key is available")
 	}

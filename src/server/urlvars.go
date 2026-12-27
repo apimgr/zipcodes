@@ -16,6 +16,7 @@ import (
 type (
 	listenPortKey struct{}
 	torRequestKey struct{}
+	i2pRequestKey struct{}
 )
 
 func withListenPort(next http.Handler, port string) http.Handler {
@@ -49,9 +50,21 @@ func BuildURL(r *http.Request, path string) string {
 	return absoluteURL(proto, host, port, requestBasePath(r), path)
 }
 
+func BuildAbsoluteURL(r *http.Request, path string) (string, bool) {
+	proto, host, port := sURLVars(r)
+	return buildAbsoluteURL(proto, host, port, requestBasePath(r), path)
+}
+
+func buildAbsoluteURL(proto, host, port, base, path string) (string, bool) {
+	if host == "" {
+		return "", false
+	}
+	return absoluteURL(proto, host, port, base, path), true
+}
+
 func absoluteURL(proto, host, port, base, path string) string {
 	if host == "" {
-		return ""
+		return base + path
 	}
 	if path != "" && !strings.HasPrefix(path, "/") {
 		path = "/" + path
@@ -107,10 +120,8 @@ func requestIsHTTPS(r *http.Request) bool {
 }
 
 func requestIsSecureContext(r *http.Request) bool {
-	if r != nil {
-		if _, ok := r.Context().Value(torRequestKey{}).(string); ok {
-			return true
-		}
+	if isTorRequest(r) {
+		return true
 	}
 	return requestIsHTTPS(r)
 }
@@ -161,6 +172,9 @@ func sURLVars(r *http.Request) (string, string, string) {
 	}
 	if onion, ok := r.Context().Value(torRequestKey{}).(string); ok && onion != "" {
 		return "http", onion, ""
+	}
+	if address, ok := r.Context().Value(i2pRequestKey{}).(string); ok && address != "" {
+		return "http", address, ""
 	}
 	trusted := trustedRequest(r)
 	protoResolved := false

@@ -43,12 +43,22 @@ func schedulerFailureNotification(taskName string, cfg *config.ServerConfig) str
 		return "ssl_renewal_failed"
 	}
 	if strings.HasPrefix(taskName, "backup_") && events.BackupFailed {
-		return ""
+		return "backup_failed"
 	}
 	if !events.SchedulerError {
 		return ""
 	}
 	return "scheduler_error"
+}
+
+func schedulerFailureNotificationContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return context.WithoutCancel(ctx)
+	}
+	return ctx
 }
 
 var webhookFailureLog = struct {

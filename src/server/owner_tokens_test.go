@@ -219,7 +219,7 @@ func TestOwnerTokenRestoreMergesSavedOwnerIntoRestoredOwner(t *testing.T) {
 	if _, err := server.lookupOwnerToken(context.Background(), tokenHash(sourceRaw)); err != nil {
 		t.Fatal(err)
 	}
-	csrf, csrfCookie := preferencesCSRFForTest(t, server)
+	csrf, csrfCookie := preferencesCSRFForTest(t, server, sourceRaw)
 	form := url.Values{"csrf_token": {csrf}, "token": {targetRaw}}
 	request := httptest.NewRequest(http.MethodPost, "/server/preferences/token/restore", strings.NewReader(form.Encode()))
 	request.Header.Set("Accept", "text/html")
@@ -297,7 +297,7 @@ func TestOwnerTokenRestoreMergeLimitKeepsBothOwners(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	csrf, csrfCookie := preferencesCSRFForTest(t, server)
+	csrf, csrfCookie := preferencesCSRFForTest(t, server, sourceRaw)
 	form := url.Values{"csrf_token": {csrf}, "token": {targetRaw}}
 	request := httptest.NewRequest(http.MethodPost, "/server/preferences/token/restore", strings.NewReader(form.Encode()))
 	request.Header.Set("Accept", "text/html")

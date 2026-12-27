@@ -234,14 +234,33 @@ type HomepageAction {
   url: String
 }
 
+"The HomepageBadge GraphQL type in the public ZIP lookup schema."
+type HomepageBadge {
+  label: String
+  status: String
+}
+
+"The HomepageCommand GraphQL type in the public ZIP lookup schema."
+type HomepageCommand {
+  command: String
+  id: String
+  lang: String
+}
+
 "The HomepageData GraphQL type in the public ZIP lookup schema."
 type HomepageData {
   "The actions field in the public ZIP lookup schema."
   actions: [HomepageAction]
+  "The badge field in the public ZIP lookup schema."
+  badge: HomepageBadge
   "The description field in the public ZIP lookup schema."
   description: String
+  "The leadComponent field in the public ZIP lookup schema."
+  leadComponent: String
   "The sections field in the public ZIP lookup schema."
   sections: [HomepageSection]
+  "The stats field in the public ZIP lookup schema."
+  stats: [HomepageStat]
   "The title field in the public ZIP lookup schema."
   title: String
 }
@@ -260,6 +279,10 @@ type HomepageItem {
 
 "The HomepageSection GraphQL type in the public ZIP lookup schema."
 type HomepageSection {
+  "The commands field in the public ZIP lookup schema."
+  commands: [HomepageCommand]
+  "The component field in the public ZIP lookup schema."
+  component: String
   "The description field in the public ZIP lookup schema."
   description: String
   "The id field in the public ZIP lookup schema."
@@ -268,6 +291,13 @@ type HomepageSection {
   items: [HomepageItem]
   "The title field in the public ZIP lookup schema."
   title: String
+}
+
+"The HomepageStat GraphQL type in the public ZIP lookup schema."
+type HomepageStat {
+  id: String
+  label: String
+  value: String
 }
 
 "The MCPHelpAuth GraphQL type in the public ZIP lookup schema."

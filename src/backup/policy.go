@@ -32,12 +32,12 @@ func AuthorizeRestore(authorization RestoreAuthorization) error {
 // It reports whether the caller should show the unencrypted-backup warning.
 func ValidateEncryptionPolicy(password string, complianceEnabled bool) (bool, error) {
 	if complianceEnabled && password == "" {
-		return false, errors.New("backup blocked: set server.backup.encryption_password in secrets.yml")
+		return false, errors.New("backup blocked: set backup.encryption.password in secrets.yml")
 	}
 	return password == "", nil
 }
 
 // BackupEncryptionWarning returns the operator-facing warning for plaintext backups.
 func BackupEncryptionWarning() string {
-	return "BACKUP ENCRYPTION NOT CONFIGURED: backups are not encrypted; set server.backup.encryption_password in secrets.yml"
+	return "BACKUP ENCRYPTION NOT CONFIGURED: backups are not encrypted; set backup.encryption.password in secrets.yml"
 }

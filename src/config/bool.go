@@ -107,6 +107,42 @@ func normalizeConfigBooleanValues(value any, valueType reflect.Type, defaults re
 			defaults = reflect.Value{}
 		}
 	}
+	if valueType == reflect.TypeOf(SchedulerConfig{}) {
+		values, ok := value.(map[string]any)
+		if !ok {
+			return value
+		}
+		defaultTasks := DefaultConfig().Server.Scheduler.Tasks
+		for name, child := range values {
+			if name == "timezone" || name == "catch_up_window" {
+				continue
+			}
+			taskPath := name
+			if path != "" {
+				taskPath = path + "." + name
+			}
+			if name == "tasks" {
+				tasks, ok := child.(map[string]any)
+				if !ok {
+					continue
+				}
+				for taskName, taskValue := range tasks {
+					var defaultTask reflect.Value
+					if task, exists := defaultTasks[taskName]; exists {
+						defaultTask = reflect.ValueOf(task)
+					}
+					tasks[taskName] = normalizeConfigBooleanValues(taskValue, reflect.TypeOf(ScheduledTaskConfig{}), defaultTask, taskPath+"."+taskName, sources)
+				}
+				continue
+			}
+			var defaultTask reflect.Value
+			if task, exists := defaultTasks[name]; exists {
+				defaultTask = reflect.ValueOf(task)
+			}
+			values[name] = normalizeConfigBooleanValues(child, reflect.TypeOf(ScheduledTaskConfig{}), defaultTask, taskPath, sources)
+		}
+		return values
+	}
 	switch valueType.Kind() {
 	case reflect.Struct:
 		values, ok := value.(map[string]any)

@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,8 +12,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"time"
+
+	"github.com/apimgr/zipcodes/src/logging"
+	"github.com/apimgr/zipcodes/src/security"
 )
 
 type cacheStatement struct {
@@ -23,8 +28,8 @@ type cacheStatement struct {
 var cacheQueryTablePattern = regexp.MustCompile(`(?i)\b(?:FROM|JOIN)\s+[\x22\x60\[]?(?:srv_)?([a-z_][a-z0-9_]*)`)
 
 var uncachedRemoteTables = map[string]struct{}{
-	"app_secrets": {}, "audit_log": {}, "audit_outbox": {}, "rate_limits": {}, "rate_limit_counters": {}, "ip_blocks": {},
-	"captcha_challenges": {}, "server_health_stats": {}, "server_health_request_hours": {}, "update_check_state": {},
+	"rate_limit_counters": {},
+	"rate_limits":         {},
 }
 
 func cloneSQLArgs(args []any) []any {
@@ -39,13 +44,39 @@ func cloneSQLArgs(args []any) []any {
 	return clone
 }
 
+func encryptMirrorSecret(key []byte, value string) (string, error) {
+	if strings.HasPrefix(value, "enc:v1:") {
+		return value, nil
+	}
+	ciphertext, err := security.EncryptAESGCM(key, []byte(value))
+	if err != nil {
+		return "", err
+	}
+	return "enc:v1:" + base64.StdEncoding.EncodeToString(ciphertext), nil
+}
+
+func decryptMirrorSecret(key []byte, value string) (string, error) {
+	if !strings.HasPrefix(value, "enc:v1:") {
+		return "", errors.New("mirrored application secret is not encrypted")
+	}
+	ciphertext, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(value, "enc:v1:"))
+	if err != nil {
+		return "", errors.New("mirrored application secret encoding is invalid")
+	}
+	plaintext, err := security.DecryptAESGCM(key, ciphertext)
+	if err != nil {
+		return "", errors.New("mirrored application secret could not be decrypted")
+	}
+	return string(plaintext), nil
+}
+
 // ConfigureSQLiteCache enables a separate local SQLite read replica for a remote database.
-func (db *DB) ConfigureSQLiteCache(path string, syncInterval, maxAge time.Duration, offlineMode bool, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration) error {
+func (db *DB) ConfigureSQLiteCache(path string, syncInterval, maxAge time.Duration, encryptionKey []byte, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration) error {
 	if db == nil || db.conn == nil || !db.conn.remote {
 		return errors.New("SQLite read cache requires a remote database")
 	}
-	if path == "" || !filepath.IsAbs(path) || syncInterval <= 0 || maxAge <= 0 {
-		return errors.New("SQLite read cache requires an absolute path and positive durations")
+	if path == "" || !filepath.IsAbs(path) || syncInterval <= 0 || maxAge <= 0 || len(encryptionKey) != 32 {
+		return errors.New("SQLite read cache requires an absolute path, positive durations and a 32-byte encryption key")
 	}
 	if err := validateDatabaseFilesystem(path); err != nil {
 		return err
@@ -125,17 +156,36 @@ func (db *DB) ConfigureSQLiteCache(path string, syncInterval, maxAge time.Durati
 		closeCache()
 		return fmt.Errorf("initialize SQLite cache metadata: %w", err)
 	}
+	cacheConnection := &instrumentedSQLDB{DB: cacheDB, writeDB: cacheWriteDB, cacheDB: cacheDB, cacheWriteDB: cacheWriteDB, cacheEncryptionKey: append([]byte(nil), encryptionKey...)}
+	cacheConnection.mirrorConflictAudit = func(_ context.Context, table, rowKey string, localUpdatedAt, remoteUpdatedAt any) error {
+		return appendMirrorAuditEvent("db.sync_conflict", "database_row", table+":"+rowKey, map[string]any{
+			"table": table, "row_key": rowKey, "local_updated_at": localUpdatedAt, "remote_updated_at": remoteUpdatedAt,
+		}, false)
+	}
+	cacheConnection.mirrorRecoveredAudit = func(_ context.Context, conflicts int64) error {
+		return appendMirrorAuditEvent("db.recovered", "database", "remote", map[string]any{"conflicts": conflicts}, true)
+	}
+	cacheConnection.mirrorDegradedAudit = func(_ context.Context) error {
+		return appendMirrorAuditEvent("db.degraded", "database", "remote", map[string]any{"mode": "sqlite_mirror"}, false)
+	}
+	if err := cacheConnection.initializeMirrorJournal(ctx); err != nil {
+		closeCache()
+		return err
+	}
 	if err := os.Chmod(path, 0o600); err != nil {
 		closeCache()
 		return fmt.Errorf("secure SQLite database cache: %w", err)
 	}
 	connection := db.conn
+	connection.mirrorConflictAudit = cacheConnection.mirrorConflictAudit
+	connection.mirrorRecoveredAudit = cacheConnection.mirrorRecoveredAudit
+	connection.mirrorDegradedAudit = cacheConnection.mirrorDegradedAudit
 	connection.cacheDB = cacheDB
 	connection.cacheWriteDB = cacheWriteDB
+	connection.cacheEncryptionKey = append([]byte(nil), encryptionKey...)
 	connection.cachePath = path
 	connection.cacheMaxAge = maxAge
 	connection.cacheSyncInterval = syncInterval
-	connection.cacheOfflineMode = offlineMode
 	var latest sql.NullInt64
 	if err := cacheDB.QueryRowContext(ctx, `SELECT MAX(synced_at) FROM cache_meta`).Scan(&latest); err != nil {
 		connection.cacheDB = nil
@@ -147,22 +197,70 @@ func (db *DB) ConfigureSQLiteCache(path string, syncInterval, maxAge time.Durati
 	if latest.Valid {
 		connection.cacheSyncedAt = time.Unix(0, latest.Int64).UTC()
 	}
+	var degraded int
+	if err := cacheDB.QueryRowContext(ctx, `SELECT degraded FROM mirror_control WHERE id=1`).Scan(&degraded); err != nil {
+		connection.cacheDB = nil
+		connection.cacheWriteDB = nil
+		connection.cachePath = ""
+		closeCache()
+		return fmt.Errorf("read SQLite mirror state: %w", err)
+	}
+	connection.degraded = degraded == 1
+	if connection.degraded {
+		var since string
+		if err := cacheDB.QueryRowContext(ctx, `SELECT degraded_since FROM mirror_control WHERE id=1`).Scan(&since); err == nil {
+			connection.cacheMu.Lock()
+			connection.mirrorDegradedSince, _ = time.Parse(time.RFC3339Nano, since)
+			connection.cacheMu.Unlock()
+		}
+		connection.mirrorDegradationPending = &MirrorDegradation{Since: connection.mirrorDegradedSince, Cause: errors.New("remote database is unreachable")}
+	}
 	initialCtx, initialCancel := context.WithTimeout(context.Background(), max(syncInterval, 30*time.Second))
 	err = connection.syncCache(initialCtx)
 	initialCancel()
-	if err != nil && !offlineMode {
+	if err != nil && connection.cacheSyncedAt.IsZero() {
 		connection.cacheDB = nil
 		connection.cacheWriteDB = nil
 		connection.cachePath = ""
 		connection.cacheSyncedAt = time.Time{}
 		closeCache()
-		return errors.New("initial remote database cache synchronization failed")
+		return fmt.Errorf("initial remote database cache synchronization failed: %w", err)
+	}
+	if err != nil && !connection.degraded {
+		if !isDatabaseConnectionError(err) {
+			connection.cacheDB = nil
+			connection.cacheWriteDB = nil
+			connection.cachePath = ""
+			closeCache()
+			return fmt.Errorf("initial remote database cache synchronization failed: %w", err)
+		}
+		connection.markDegradedWithCause(err)
+	}
+	if connection.degraded {
+		if _, synced := connection.cacheTableSyncedAt(context.Background(), "app_secrets"); !synced {
+			connection.cacheDB = nil
+			connection.cacheWriteDB = nil
+			connection.cachePath = ""
+			closeCache()
+			return errors.New("degraded startup requires a previously synchronized encrypted app_secrets mirror")
+		}
 	}
 	connection.cacheStop = make(chan struct{})
 	connection.cacheDone = make(chan struct{})
 	connection.cacheSyncRequest = make(chan struct{}, 1)
 	go connection.runCacheSync()
 	return nil
+}
+
+func appendMirrorAuditEvent(event, targetType, targetID string, details map[string]any, success bool) error {
+	_, err := logging.AuditWithID(logging.AuditEvent{
+		Event: event, Category: "database", ActorType: "system", TargetType: targetType,
+		TargetID: targetID, Details: details, Source: "database", Success: success,
+	})
+	if errors.Is(err, logging.ErrAuditFiltered) {
+		return nil
+	}
+	return err
 }
 
 func (db *instrumentedSQLDB) runCacheSync() {
@@ -214,6 +312,36 @@ func (db *instrumentedSQLDB) syncCache(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	degraded, pending, err := db.mirrorControl(ctx)
+	if err != nil {
+		return err
+	}
+	if pending > 0 {
+		if !degraded {
+			return fmt.Errorf("local mirror has %d pending journal entries; synchronization is paused until replay", pending)
+		}
+		if err := db.PingContext(ctx); err != nil {
+			return fmt.Errorf("remote database is not ready for mirror journal replay: %w", err)
+		}
+		if err := db.replayMirrorJournal(ctx); err != nil {
+			return err
+		}
+		_, pending, err = db.mirrorControl(ctx)
+		if err != nil {
+			return err
+		}
+		if pending > 0 {
+			return fmt.Errorf("local mirror has %d pending journal entries after replay", pending)
+		}
+	}
+	if !degraded {
+		if err := db.PingContext(ctx); err != nil {
+			return remoteConnectionFailure{cause: err, message: "remote database mirror sync ping failed", connection: isDatabaseConnectionError(err) || errors.Is(err, context.DeadlineExceeded)}
+		}
+	}
+	if degraded {
+		return db.reconcileDegradedMirror(ctx)
+	}
 	cacheSchema := &DB{conn: &instrumentedSQLDB{DB: db.cacheDB, writeDB: db.cacheWriteDB}}
 	if err := cacheSchema.createSchema(); err != nil {
 		return err
@@ -236,6 +364,9 @@ func (db *instrumentedSQLDB) syncCache(ctx context.Context) error {
 			_ = transaction.Rollback()
 		}
 	}()
+	if err := ensureMirrorJournalTriggers(txCtx, transaction, tables); err != nil {
+		return err
+	}
 	for _, table := range tables {
 		var previousWatermark sql.NullString
 		metadataErr := transaction.QueryRowContext(txCtx, `SELECT watermark FROM cache_meta WHERE table_name=?`, table).Scan(&previousWatermark)
@@ -264,7 +395,153 @@ func (db *instrumentedSQLDB) syncCache(ctx context.Context) error {
 	return nil
 }
 
+func (db *instrumentedSQLDB) reconcileDegradedMirror(ctx context.Context) error {
+	db.cacheMu.Lock()
+	if db.syncing {
+		db.cacheMu.Unlock()
+		return ErrDatabaseSync
+	}
+	db.syncing = true
+	db.cacheMu.Unlock()
+	defer func() {
+		db.cacheMu.Lock()
+		db.syncing = false
+		db.cacheMu.Unlock()
+	}()
+	db.writeMu.Lock()
+	defer db.writeMu.Unlock()
+	if err := db.PingContext(ctx); err != nil {
+		return fmt.Errorf("remote database is not ready for full mirror reconciliation: %w", err)
+	}
+	degraded, pending, err := db.mirrorControl(ctx)
+	if err != nil {
+		return err
+	}
+	if !degraded {
+		return nil
+	}
+	if pending > 0 {
+		if err := db.replayMirrorJournal(ctx); err != nil {
+			return fmt.Errorf("replay mirror journal before full reconciliation: %w", err)
+		}
+		_, pending, err = db.mirrorControl(ctx)
+		if err != nil {
+			return err
+		}
+		if pending > 0 {
+			return fmt.Errorf("database remains degraded: mirror journal still has %d entries", pending)
+		}
+	}
+	cacheSchema := &DB{conn: &instrumentedSQLDB{DB: db.cacheDB, writeDB: db.cacheWriteDB}}
+	if err := cacheSchema.createSchema(); err != nil {
+		return fmt.Errorf("initialize local schema before full reconciliation: %w", err)
+	}
+	syncCtx, cancel := context.WithTimeout(ctx, bulkDatabaseOperationTimeout)
+	defer cancel()
+	tables, err := db.ensureRemoteCacheSchema(syncCtx)
+	if err != nil {
+		return fmt.Errorf("read remote schema for full reconciliation: %w", err)
+	}
+	if _, err := db.cacheWriteDB.ExecContext(syncCtx, `UPDATE mirror_control SET reconciling=1 WHERE id=1`); err != nil {
+		return fmt.Errorf("start full mirror reconciliation: %w", err)
+	}
+	reconciliationCommitted := false
+	defer func() {
+		if !reconciliationCommitted {
+			_, _ = db.cacheWriteDB.ExecContext(context.Background(), `UPDATE mirror_control SET reconciling=0 WHERE id=1`)
+		}
+	}()
+	for _, table := range tables {
+		txCtx, txCancel := context.WithTimeout(syncCtx, bulkDatabaseOperationTimeout)
+		transaction, err := db.cacheWriteDB.BeginTx(txCtx, nil)
+		if err != nil {
+			txCancel()
+			return fmt.Errorf("begin full reconciliation for %s: %w", table, err)
+		}
+		if err := ensureMirrorJournalTriggers(txCtx, transaction, []string{table}); err != nil {
+			_ = transaction.Rollback()
+			txCancel()
+			return fmt.Errorf("prepare mirror journal for %s: %w", table, err)
+		}
+		if err := db.syncCacheTable(txCtx, transaction, table, ""); err != nil {
+			_ = transaction.Rollback()
+			txCancel()
+			return fmt.Errorf("full reconciliation failed for %s: %w", table, err)
+		}
+		watermark, err := cacheTableWatermark(txCtx, transaction, table)
+		if err != nil {
+			_ = transaction.Rollback()
+			txCancel()
+			return fmt.Errorf("read full reconciliation watermark for %s: %w", table, err)
+		}
+		if _, err := transaction.ExecContext(txCtx, `INSERT INTO cache_meta(table_name,synced_at,watermark) VALUES(?,?,?) ON CONFLICT(table_name) DO UPDATE SET synced_at=excluded.synced_at,watermark=excluded.watermark`, table, time.Now().UTC().UnixNano(), watermark); err != nil {
+			_ = transaction.Rollback()
+			txCancel()
+			return fmt.Errorf("update full reconciliation metadata for %s: %w", table, err)
+		}
+		if err := transaction.Commit(); err != nil {
+			txCancel()
+			return fmt.Errorf("commit full reconciliation for %s: %w", table, err)
+		}
+		txCancel()
+	}
+	var conflictCount int64
+	var replayedCount int64
+	var degradedSince string
+	if err := db.cacheWriteDB.QueryRowContext(syncCtx, `SELECT conflict_count,replayed_count,degraded_since FROM mirror_control WHERE id=1`).Scan(&conflictCount, &replayedCount, &degradedSince); err != nil {
+		return fmt.Errorf("read mirror conflict count: %w", err)
+	}
+	if err := db.PingContext(syncCtx); err != nil {
+		return fmt.Errorf("database remains degraded because the remote probe failed after full reconciliation: %w", err)
+	}
+	if db.mirrorRecoveredAudit != nil {
+		if err := db.mirrorRecoveredAudit(syncCtx, conflictCount); err != nil {
+			return fmt.Errorf("database remains degraded because recovery audit failed: %w", err)
+		}
+	}
+	_, pending, err = db.mirrorControl(syncCtx)
+	if err != nil {
+		return err
+	}
+	if pending != 0 {
+		return fmt.Errorf("database remains degraded because %d journal entries appeared during reconciliation", pending)
+	}
+	if _, err := db.cacheWriteDB.ExecContext(syncCtx, `UPDATE mirror_control SET degraded=0,reconciling=0,conflict_count=0,replayed_count=0,degraded_since='' WHERE id=1`); err != nil {
+		return fmt.Errorf("clear degraded state after full reconciliation: %w", err)
+	}
+	reconciliationCommitted = true
+	db.cacheMu.Lock()
+	db.degraded = false
+	db.cacheDirty = false
+	db.cacheSyncedAt = time.Now().UTC()
+	since := db.mirrorDegradedSince
+	if parsed, parseErr := time.Parse(time.RFC3339Nano, degradedSince); parseErr == nil {
+		since = parsed
+	}
+	notify := db.mirrorRecoveredNotify
+	db.mirrorDegradedSince = time.Time{}
+	recovery := MirrorRecovery{Since: since, Duration: time.Since(since), Replayed: replayedCount, Conflicts: conflictCount}
+	if notify == nil && !since.IsZero() {
+		db.mirrorRecoveryPending = &recovery
+	}
+	db.cacheMu.Unlock()
+	if !since.IsZero() && notify != nil {
+		notify(recovery)
+	}
+	log.Print("INFO Database connection recovered, mirror synced")
+	return nil
+}
+
 func (db *instrumentedSQLDB) ensureRemoteCacheSchema(ctx context.Context) ([]string, error) {
+	if db.postgres {
+		return db.ensurePostgresRemoteCacheSchema(ctx)
+	}
+	if db.mysql {
+		return db.ensureMySQLRemoteCacheSchema(ctx)
+	}
+	if db.mssql {
+		return db.ensureMSSQLRemoteCacheSchema(ctx)
+	}
 	rows, err := db.DB.QueryContext(ctx, `SELECT type,name,tbl_name,sql FROM sqlite_master WHERE type IN ('table','index') AND name LIKE 'srv_%' AND sql IS NOT NULL`)
 	if err != nil {
 		return nil, err
@@ -329,6 +606,236 @@ func (db *instrumentedSQLDB) ensureRemoteCacheSchema(ctx context.Context) ([]str
 		}
 	}
 	return ordered, nil
+}
+
+func (db *instrumentedSQLDB) ensureMSSQLRemoteCacheSchema(ctx context.Context) ([]string, error) {
+	rows, err := db.DB.QueryContext(ctx, `SELECT c.TABLE_NAME, c.COLUMN_NAME, c.DATA_TYPE, c.ORDINAL_POSITION, COALESCE(k.ORDINAL_POSITION, 0) FROM INFORMATION_SCHEMA.COLUMNS c LEFT JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE k ON k.TABLE_CATALOG=c.TABLE_CATALOG AND k.TABLE_SCHEMA=c.TABLE_SCHEMA AND k.TABLE_NAME=c.TABLE_NAME AND k.COLUMN_NAME=c.COLUMN_NAME AND EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc WHERE tc.CONSTRAINT_CATALOG=k.CONSTRAINT_CATALOG AND tc.CONSTRAINT_SCHEMA=k.CONSTRAINT_SCHEMA AND tc.CONSTRAINT_NAME=k.CONSTRAINT_NAME AND tc.CONSTRAINT_TYPE='PRIMARY KEY') WHERE c.TABLE_SCHEMA='dbo' AND c.TABLE_NAME LIKE 'srv[_]%' ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION`)
+	if err != nil {
+		return nil, err
+	}
+	type column struct {
+		name, dataType string
+		primaryOrder   int
+	}
+	tables := make(map[string][]column)
+	seen := make(map[string]bool)
+	for rows.Next() {
+		var remoteName, name, dataType string
+		var position, primaryOrder int
+		if err := rows.Scan(&remoteName, &name, &dataType, &position, &primaryOrder); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		table := strings.TrimPrefix(remoteName, "srv_")
+		if !snapshotIdentifier.MatchString(table) || !remoteCacheTableIncluded(table) {
+			continue
+		}
+		seen[table] = true
+		tables[table] = append(tables[table], column{name: name, dataType: dataType, primaryOrder: primaryOrder})
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	var ordered []string
+	for _, table := range databaseTableNames {
+		if !seen[table] {
+			continue
+		}
+		columns := tables[table]
+		definitions := make([]string, 0, len(columns)+1)
+		primary := make([]column, 0)
+		for _, value := range columns {
+			definitions = append(definitions, `"`+strings.ReplaceAll(value.name, `"`, `""`)+`" `+mssqlCacheSQLiteType(value.dataType))
+			if value.primaryOrder > 0 {
+				primary = append(primary, value)
+			}
+		}
+		sort.Slice(primary, func(left, right int) bool { return primary[left].primaryOrder < primary[right].primaryOrder })
+		if len(primary) > 0 {
+			keys := make([]string, len(primary))
+			for index, value := range primary {
+				keys[index] = `"` + strings.ReplaceAll(value.name, `"`, `""`) + `"`
+			}
+			definitions = append(definitions, `PRIMARY KEY (`+strings.Join(keys, ",")+`)`)
+		}
+		statement := `CREATE TABLE IF NOT EXISTS "` + table + `" (` + strings.Join(definitions, ",") + `)`
+		if _, err := db.cacheWriteDB.ExecContext(ctx, statement); err != nil {
+			return nil, fmt.Errorf("initialize local cache schema for %s: %w", table, err)
+		}
+		ordered = append(ordered, table)
+	}
+	return ordered, nil
+}
+
+func mssqlCacheSQLiteType(dataType string) string {
+	switch strings.ToLower(dataType) {
+	case "tinyint", "smallint", "int", "bigint", "bit":
+		return "INTEGER"
+	case "float", "real", "decimal", "numeric", "money", "smallmoney":
+		return "REAL"
+	case "binary", "varbinary", "image":
+		return "BLOB"
+	default:
+		return "TEXT"
+	}
+}
+
+func (db *instrumentedSQLDB) ensureMySQLRemoteCacheSchema(ctx context.Context) ([]string, error) {
+	rows, err := db.DB.QueryContext(ctx, `SELECT c.table_name, c.column_name, c.data_type, c.ordinal_position, c.column_key = 'PRI', COALESCE((SELECT kcu.ordinal_position FROM information_schema.key_column_usage kcu WHERE kcu.table_schema=c.table_schema AND kcu.table_name=c.table_name AND kcu.column_name=c.column_name AND kcu.constraint_name='PRIMARY'), 0) FROM information_schema.columns c WHERE c.table_schema=DATABASE() AND c.table_name LIKE 'srv_%' AND c.extra NOT LIKE '%GENERATED%' ORDER BY c.table_name, c.ordinal_position`)
+	if err != nil {
+		return nil, err
+	}
+	type column struct {
+		name, dataType string
+		primaryOrder   int
+		primary        bool
+	}
+	tables := make(map[string][]column)
+	var order []string
+	seen := make(map[string]bool)
+	for rows.Next() {
+		var remoteName, name, dataType string
+		var position, primaryOrder int
+		var primary bool
+		if err := rows.Scan(&remoteName, &name, &dataType, &position, &primary, &primaryOrder); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		table := strings.TrimPrefix(remoteName, "srv_")
+		if !snapshotIdentifier.MatchString(table) || !remoteCacheTableIncluded(table) {
+			continue
+		}
+		if !seen[table] {
+			seen[table] = true
+			order = append(order, table)
+		}
+		tables[table] = append(tables[table], column{name: name, dataType: dataType, primary: primary, primaryOrder: primaryOrder})
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	ordered := make([]string, 0, len(order))
+	for _, table := range databaseTableNames {
+		if seen[table] {
+			ordered = append(ordered, table)
+		}
+	}
+	for _, table := range ordered {
+		columns := tables[table]
+		definitions := make([]string, 0, len(columns)+1)
+		primary := make([]column, 0)
+		for _, value := range columns {
+			definitions = append(definitions, `"`+strings.ReplaceAll(value.name, `"`, `""`)+`" `+mysqlCacheSQLiteType(value.dataType))
+			if value.primary {
+				primary = append(primary, value)
+			}
+		}
+		sort.Slice(primary, func(left, right int) bool { return primary[left].primaryOrder < primary[right].primaryOrder })
+		if len(primary) > 0 {
+			keys := make([]string, len(primary))
+			for index, value := range primary {
+				keys[index] = `"` + strings.ReplaceAll(value.name, `"`, `""`) + `"`
+			}
+			definitions = append(definitions, `PRIMARY KEY (`+strings.Join(keys, ",")+`)`)
+		}
+		statement := `CREATE TABLE IF NOT EXISTS "` + table + `" (` + strings.Join(definitions, ",") + `)`
+		if _, err := db.cacheWriteDB.ExecContext(ctx, statement); err != nil {
+			return nil, fmt.Errorf("initialize local cache schema for %s: %w", table, err)
+		}
+	}
+	return ordered, nil
+}
+
+func mysqlCacheSQLiteType(dataType string) string {
+	switch strings.ToLower(dataType) {
+	case "tinyint", "smallint", "mediumint", "int", "integer", "bigint", "bit", "boolean":
+		return "INTEGER"
+	case "float", "double", "real", "decimal", "numeric":
+		return "REAL"
+	case "binary", "varbinary", "blob", "tinyblob", "mediumblob", "longblob":
+		return "BLOB"
+	default:
+		return "TEXT"
+	}
+}
+
+func (db *instrumentedSQLDB) ensurePostgresRemoteCacheSchema(ctx context.Context) ([]string, error) {
+	rows, err := db.DB.QueryContext(ctx, `SELECT c.table_name, c.column_name, c.data_type, c.ordinal_position, EXISTS (SELECT 1 FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage kcu ON kcu.constraint_catalog=tc.constraint_catalog AND kcu.constraint_schema=tc.constraint_schema AND kcu.constraint_name=tc.constraint_name WHERE tc.constraint_type='PRIMARY KEY' AND tc.table_schema=c.table_schema AND tc.table_name=c.table_name AND kcu.column_name=c.column_name), COALESCE((SELECT kcu.ordinal_position FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage kcu ON kcu.constraint_catalog=tc.constraint_catalog AND kcu.constraint_schema=tc.constraint_schema AND kcu.constraint_name=tc.constraint_name WHERE tc.constraint_type='PRIMARY KEY' AND tc.table_schema=c.table_schema AND tc.table_name=c.table_name AND kcu.column_name=c.column_name), 0) FROM information_schema.columns c WHERE c.table_schema=current_schema() AND c.table_name LIKE 'srv_%' ORDER BY c.table_name, c.ordinal_position`)
+	if err != nil {
+		return nil, err
+	}
+	type column struct {
+		name, dataType string
+		primaryOrder   int
+		primary        bool
+	}
+	tables := make(map[string][]column)
+	var order []string
+	seen := make(map[string]bool)
+	for rows.Next() {
+		var remoteName, name, dataType string
+		var position, primaryOrder int
+		var primary bool
+		if err := rows.Scan(&remoteName, &name, &dataType, &position, &primary, &primaryOrder); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		table := strings.TrimPrefix(remoteName, "srv_")
+		if !snapshotIdentifier.MatchString(table) || !remoteCacheTableIncluded(table) {
+			continue
+		}
+		if !seen[table] {
+			seen[table] = true
+			order = append(order, table)
+		}
+		tables[table] = append(tables[table], column{name: name, dataType: dataType, primary: primary, primaryOrder: primaryOrder})
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	ordered := make([]string, 0, len(order))
+	for _, table := range databaseTableNames {
+		if seen[table] {
+			ordered = append(ordered, table)
+		}
+	}
+	for _, table := range ordered {
+		columns := tables[table]
+		definitions := make([]string, 0, len(columns)+1)
+		primary := make([]column, 0)
+		for _, value := range columns {
+			definitions = append(definitions, `"`+strings.ReplaceAll(value.name, `"`, `""`)+`" `+postgresCacheSQLiteType(value.dataType))
+			if value.primary {
+				primary = append(primary, value)
+			}
+		}
+		sort.Slice(primary, func(left, right int) bool { return primary[left].primaryOrder < primary[right].primaryOrder })
+		if len(primary) > 0 {
+			keys := make([]string, len(primary))
+			for index, value := range primary {
+				keys[index] = `"` + strings.ReplaceAll(value.name, `"`, `""`) + `"`
+			}
+			definitions = append(definitions, `PRIMARY KEY (`+strings.Join(keys, ",")+`)`)
+		}
+		statement := `CREATE TABLE IF NOT EXISTS "` + table + `" (` + strings.Join(definitions, ",") + `)`
+		if _, err := db.cacheWriteDB.ExecContext(ctx, statement); err != nil {
+			return nil, fmt.Errorf("initialize local cache schema for %s: %w", table, err)
+		}
+	}
+	return ordered, nil
+}
+
+func postgresCacheSQLiteType(dataType string) string {
+	switch strings.ToLower(dataType) {
+	case "smallint", "integer", "bigint", "boolean":
+		return "INTEGER"
+	case "real", "double precision", "numeric", "decimal":
+		return "REAL"
+	case "bytea":
+		return "BLOB"
+	default:
+		return "TEXT"
+	}
 }
 
 func remoteCacheTableIncluded(table string) bool {
@@ -507,6 +1014,14 @@ func (db *instrumentedSQLDB) syncCacheTable(ctx context.Context, transaction *sq
 	if err != nil {
 		return err
 	}
+	if previousWatermark == "" {
+		if _, err := transaction.ExecContext(ctx, `DELETE FROM "`+table+`"`); err != nil {
+			return fmt.Errorf("clear cache table before full sync: %w", err)
+		}
+	}
+	if table == "app_secrets" {
+		previousWatermark = ""
+	}
 	query := cacheTableSelectQuery(table, schema, previousWatermark)
 	queryArgs := []any(nil)
 	if schema.hasUpdated && len(schema.primaryKey) > 0 && previousWatermark != "" {
@@ -551,9 +1066,6 @@ func (db *instrumentedSQLDB) syncCacheTable(ctx context.Context, transaction *sq
 		} else {
 			insert += `DO UPDATE SET ` + strings.Join(updates, ",")
 		}
-	} else if _, err := transaction.ExecContext(ctx, `DELETE FROM "`+table+`"`); err != nil {
-		_ = rows.Close()
-		return err
 	}
 	for rows.Next() {
 		values := make([]any, len(columns))
@@ -568,6 +1080,23 @@ func (db *instrumentedSQLDB) syncCacheTable(ctx context.Context, transaction *sq
 		for index, value := range values {
 			if blob, ok := value.([]byte); ok {
 				values[index] = append([]byte(nil), blob...)
+			}
+			if table == "app_secrets" && strings.EqualFold(columns[index], "value") {
+				var secret string
+				switch value := value.(type) {
+				case string:
+					secret = value
+				case []byte:
+					secret = string(value)
+				default:
+					_ = rows.Close()
+					return errors.New("remote application secret value is not text")
+				}
+				values[index], err = encryptMirrorSecret(db.cacheEncryptionKey, secret)
+				if err != nil {
+					_ = rows.Close()
+					return fmt.Errorf("encrypt mirrored application secret: %w", err)
+				}
 			}
 		}
 		if _, err := transaction.ExecContext(ctx, insert, values...); err != nil {
@@ -687,7 +1216,7 @@ func (db *instrumentedSQLDB) cacheReadTarget(ctx context.Context, query string) 
 		return db.DB, db.rewrite(query), false
 	}
 	tables := cacheQueryTables(query)
-	if !db.cacheDirty && !db.cacheSyncedAt.IsZero() && len(tables) > 0 && cacheTablesFresh(ctx, db, tables, time.Now().UTC()) {
+	if !db.cacheDirty && !db.cacheSyncedAt.IsZero() && len(tables) > 0 && (db.degraded && cacheTablesSynced(ctx, db, tables) || !db.degraded && cacheTablesFresh(ctx, db, tables, time.Now().UTC())) {
 		return db.cacheDB, rewriteLibSQLTables(query, false), true
 	}
 	return db.DB, db.rewrite(query), false
@@ -700,7 +1229,7 @@ func (db *instrumentedSQLDB) offlineCacheTarget(ctx context.Context, query strin
 	db.cacheMu.RLock()
 	defer db.cacheMu.RUnlock()
 	tables := cacheQueryTables(query)
-	if db.cacheDB != nil && db.cacheOfflineMode && !db.cacheDirty && !db.cacheSyncedAt.IsZero() && len(tables) > 0 && cacheTablesSynced(ctx, db, tables) {
+	if db.cacheDB != nil && !db.cacheDirty && !db.cacheSyncedAt.IsZero() && len(tables) > 0 && cacheTablesSynced(ctx, db, tables) {
 		return db.cacheDB, rewriteLibSQLTables(query, false), true
 	}
 	return nil, "", false
@@ -739,12 +1268,12 @@ func (db *DB) SnapshotCacheTo(ctx context.Context, destination string) error {
 		return errors.New("database cache snapshot requires a remote database")
 	}
 	db.conn.cacheMu.RLock()
-	cacheWriteDB, path, offlineMode := db.conn.cacheWriteDB, db.conn.cachePath, db.conn.cacheOfflineMode
+	cacheWriteDB, path := db.conn.cacheWriteDB, db.conn.cachePath
 	db.conn.cacheMu.RUnlock()
 	if cacheWriteDB == nil || path == "" {
 		return errors.New("remote database cache is not enabled")
 	}
-	if err := db.conn.syncCache(ctx); err != nil && !offlineMode {
+	if err := db.conn.syncCache(ctx); err != nil {
 		return errors.New("remote database cache synchronization failed before backup")
 	}
 	return snapshotSQLiteDatabase(ctx, cacheWriteDB, destination)

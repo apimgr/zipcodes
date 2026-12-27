@@ -133,21 +133,31 @@ func (s *Server) metricsAuth(service string, next http.Handler) http.Handler {
 			query.Del("token")
 			r.URL.RawQuery = query.Encode()
 			metrics.AuthAttempts.WithLabelValues("metrics_"+service, "failed").Inc()
-			s.writeRequestError(w, r, http.StatusBadRequest, "Use the Authorization bearer header")
+			writeMetricsAuthError(w, http.StatusBadRequest, "BAD_REQUEST", "Use the Authorization bearer header")
 			return
 		}
 		token := ""
+		cfg := s.configSnapshot()
 		switch service {
 		case "prometheus":
-			token = s.configSnapshot().Secrets.Server.Metrics.Auth.Tokens.Prometheus
+			token = cfg.Secrets.Metrics.Prometheus.Token
+			if token == "" {
+				token = cfg.Secrets.Server.Metrics.Auth.Tokens.Prometheus
+			}
 		case "grafana":
-			token = s.configSnapshot().Secrets.Server.Metrics.Auth.Tokens.Grafana
+			token = cfg.Secrets.Metrics.Grafana.Token
+			if token == "" {
+				token = cfg.Secrets.Server.Metrics.Auth.Tokens.Grafana
+			}
 		case "loki":
-			token = s.configSnapshot().Secrets.Server.Metrics.Auth.Tokens.Loki
+			token = cfg.Secrets.Metrics.Loki.Token.Pull
+			if token == "" {
+				token = cfg.Secrets.Server.Metrics.Auth.Tokens.Loki
+			}
 		}
 		if token == "" {
 			metrics.AuthAttempts.WithLabelValues("metrics_"+service, "failed").Inc()
-			w.WriteHeader(http.StatusForbidden)
+			writeMetricsAuthError(w, http.StatusForbidden, "FORBIDDEN", "Metrics access is not configured")
 			return
 		}
 		want := []byte("Bearer " + token)
@@ -155,11 +165,20 @@ func (s *Server) metricsAuth(service string, next http.Handler) http.Handler {
 		if len(got) != len(want) || subtle.ConstantTimeCompare(got, want) != 1 {
 			metrics.AuthAttempts.WithLabelValues("metrics_"+service, "failed").Inc()
 			w.Header().Set("WWW-Authenticate", "Bearer")
-			w.WriteHeader(http.StatusUnauthorized)
+			writeMetricsAuthError(w, http.StatusUnauthorized, "UNAUTHORIZED", "A valid bearer token is required")
 			return
 		}
 		metrics.AuthAttempts.WithLabelValues("metrics_"+service, "success").Inc()
 		next.ServeHTTP(w, r)
+	})
+}
+
+func writeMetricsAuthError(w http.ResponseWriter, status int, code, message string) {
+	respondJSON(w, status, map[string]any{
+		"ok":      false,
+		"error":   code,
+		"message": message,
+		"details": map[string]any{},
 	})
 }
 

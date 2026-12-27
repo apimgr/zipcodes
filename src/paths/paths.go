@@ -49,7 +49,10 @@ func GetConfigDir(appName string) string {
 	if configDir := os.Getenv("CONFIG_DIR"); configDir != "" {
 		return configDir
 	}
+	return defaultConfigDir(appName, IsSystemMode())
+}
 
+func defaultConfigDir(appName string, systemMode bool) string {
 	var baseDir string
 	if IsContainer() {
 		return filepath.Join("/config", appName)
@@ -57,7 +60,7 @@ func GetConfigDir(appName string) string {
 
 	switch runtime.GOOS {
 	case "windows":
-		if IsSystemMode() {
+		if systemMode {
 			return windowsSystemConfigDir(os.Getenv("PROGRAMDATA"), OrgName, appName)
 		}
 		baseDir = os.Getenv("APPDATA")
@@ -73,14 +76,14 @@ func GetConfigDir(appName string) string {
 		homeDir, _ := os.UserHomeDir()
 		return filepath.Join(homeDir, "Library", "Application Support", OrgName, appName)
 	case "freebsd", "openbsd", "netbsd":
-		if IsSystemMode() {
+		if systemMode {
 			return filepath.Join("/usr/local/etc", OrgName, appName)
 		}
 		return userConfigDir(appName)
 
 	default:
 		// Linux/Unix: Check if running as root
-		if IsSystemMode() {
+		if systemMode {
 			// Root user: /etc/orgname/appname
 			return filepath.Join("/etc", OrgName, appName)
 		}
@@ -99,7 +102,10 @@ func GetDataDir(appName string) string {
 	if dataDir := os.Getenv("DATA_DIR"); dataDir != "" {
 		return dataDir
 	}
+	return defaultDataDir(appName, IsSystemMode())
+}
 
+func defaultDataDir(appName string, systemMode bool) string {
 	var baseDir string
 	if IsContainer() {
 		return filepath.Join("/data", appName)
@@ -107,7 +113,7 @@ func GetDataDir(appName string) string {
 
 	switch runtime.GOOS {
 	case "windows":
-		if IsSystemMode() {
+		if systemMode {
 			return filepath.Join(os.Getenv("PROGRAMDATA"), OrgName, appName, "data")
 		}
 		// Windows: %LOCALAPPDATA%\OrgName\AppName
@@ -118,7 +124,7 @@ func GetDataDir(appName string) string {
 		return filepath.Join(baseDir, OrgName, appName)
 
 	case "darwin":
-		if IsSystemMode() {
+		if systemMode {
 			return filepath.Join(string(filepath.Separator), "Library", "Application Support", OrgName, appName, "data")
 		}
 		// macOS: ~/Library/Application Support/OrgName/AppName
@@ -126,13 +132,13 @@ func GetDataDir(appName string) string {
 		return filepath.Join(homeDir, "Library", "Application Support", OrgName, appName)
 
 	case "freebsd", "openbsd", "netbsd":
-		if IsSystemMode() {
+		if systemMode {
 			return filepath.Join("/var/db", OrgName, appName)
 		}
 		return userDataDir(appName)
 	default:
 		// Linux/Unix: Check if running as root
-		if IsSystemMode() {
+		if systemMode {
 			// Root user: /var/lib/orgname/appname
 			return filepath.Join("/var/lib", OrgName, appName)
 		}

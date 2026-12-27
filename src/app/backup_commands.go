@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -85,13 +84,77 @@ func resolveBackupDir(dataDir string) string {
 		if preferred == "" {
 			continue
 		}
-		if err := os.MkdirAll(preferred, 0o700); err == nil {
-			if err := os.Chmod(preferred, 0o700); err == nil {
-				return preferred
-			}
-		}
+		return preferred
 	}
 	return filepath.Join(dataDir, "backup")
+}
+
+func backupDirectorySet(dataDir, primary string) []string {
+	fallback := filepath.Join(dataDir, "backup")
+	directories := []string{primary}
+	if filepath.Clean(primary) != filepath.Clean(fallback) {
+		directories = append(directories, fallback)
+	}
+	return directories
+}
+
+func syncFallbackBackups(ctx context.Context, dataDir, primary string) (int, error) {
+	fallback := filepath.Join(dataDir, "backup")
+	hadFallback, err := backup.DirectoryHasBackups(fallback, paths.ProjectName)
+	if err != nil {
+		return 0, err
+	}
+	copied, err := backup.SyncFallbackBackups(ctx, fallback, primary, paths.ProjectName)
+	if err != nil {
+		return copied, err
+	}
+	if hadFallback {
+		if err := backup.RecordBackupDirectory(dataDir, primary, primary, paths.ProjectName); err != nil {
+			return copied, err
+		}
+	}
+	return copied, nil
+}
+
+func unavailableBackupDirectoriesError(primary, fallback string, cause error) error {
+	operator := "unknown user"
+	if current, err := user.Current(); err == nil && strings.TrimSpace(current.Username) != "" {
+		operator = current.Username
+	}
+	return fmt.Errorf("backup directories %s and %s are unavailable for %s: %w", primary, fallback, operator, cause)
+}
+
+func findBackupArchive(name string, directories []string) (string, error) {
+	if filepath.IsAbs(name) {
+		info, err := os.Lstat(name)
+		if err != nil {
+			return "", err
+		}
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("backup %s is not a regular file", name)
+		}
+		return name, nil
+	}
+	var lastErr error
+	for _, directory := range directories {
+		candidate := filepath.Join(directory, name)
+		info, err := os.Lstat(candidate)
+		if errors.Is(err, os.ErrNotExist) {
+			lastErr = err
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("backup %s is not a regular file", candidate)
+		}
+		return candidate, nil
+	}
+	if lastErr == nil {
+		lastErr = os.ErrNotExist
+	}
+	return "", fmt.Errorf("backup %s was not found in the configured or fallback directory: %w", name, lastErr)
 }
 
 func handleBackupMaintenance(command string, arguments []string, configDir, dataDir, backupDir string, includeSSL, includeData bool, languages ...string) (returnErr error) {
@@ -119,8 +182,11 @@ func handleBackupMaintenance(command string, arguments []string, configDir, data
 			dataDir = paths.GetDataDir("zipcodes")
 		}
 	}
+	backupDirExplicit := strings.TrimSpace(backupDir) != ""
 	if backupDir == "" {
-		backupDir = resolveBackupDir(dataDir)
+		if configured := strings.TrimSpace(os.Getenv("BACKUP_DIR")); configured != "" {
+			backupDir, backupDirExplicit = configured, true
+		}
 	}
 	var err error
 	configDir, err = filepath.Abs(configDir)
@@ -130,10 +196,6 @@ func handleBackupMaintenance(command string, arguments []string, configDir, data
 	dataDir, err = filepath.Abs(dataDir)
 	if err != nil {
 		return fmt.Errorf("resolve data directory: %w", err)
-	}
-	backupDir, err = filepath.Abs(backupDir)
-	if err != nil {
-		return fmt.Errorf("resolve backup directory: %w", err)
 	}
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		return fmt.Errorf("create config directory: %w", err)
@@ -145,6 +207,21 @@ func handleBackupMaintenance(command string, arguments []string, configDir, data
 	if err != nil {
 		return fmt.Errorf("load server configuration: %w", err)
 	}
+	if backupDir == "" && strings.TrimSpace(cfg.Backup.Dir) != "" {
+		backupDir, backupDirExplicit = strings.TrimSpace(cfg.Backup.Dir), true
+	}
+	if backupDir == "" {
+		backupDir = resolveBackupDir(dataDir)
+	}
+	backupDir, err = filepath.Abs(backupDir)
+	if err != nil {
+		return fmt.Errorf("resolve backup directory: %w", err)
+	}
+	backupDir, err = backup.ResolvePrimaryDirectory(dataDir, backupDir, backupDirExplicit)
+	if err != nil {
+		return fmt.Errorf("resolve saved backup directory: %w", err)
+	}
+	primaryBackupDir := backupDir
 	db, dbPath, err := openMaintenanceDatabase(cfg, dataDir)
 	if err != nil {
 		return fmt.Errorf("initialize database: %w", err)
@@ -172,17 +249,11 @@ func handleBackupMaintenance(command string, arguments []string, configDir, data
 			return fmt.Errorf("recover project PGP state before backup operation: %w", recoveryErr)
 		}
 	}
-	if err := os.MkdirAll(backupDir, 0o700); err != nil {
-		return fmt.Errorf("create backup directory: %w", err)
-	}
-	if err := os.Chmod(backupDir, 0o700); err != nil {
-		return fmt.Errorf("secure backup directory: %w", err)
-	}
 	limits, err := backupLimits(cfg.Server.Restore)
 	if err != nil {
 		return err
 	}
-	password := cfg.Secrets.Server.Backup.EncryptionPassword
+	password := cfg.Secrets.Backup.Encryption.Password
 	options, err := backupOptions(cfg, db, configDir, dataDir, backupDir, dbPath, password, includeSSL, includeData, limits, "cli")
 	if err != nil {
 		return fmt.Errorf("export application secrets for backup: %w", err)
@@ -191,7 +262,7 @@ func handleBackupMaintenance(command string, arguments []string, configDir, data
 	switch command {
 	case "backup":
 		if len(arguments) > 0 && arguments[0] == "test" {
-			return runBackupTest(context.Background(), arguments[1:], backupDir, limits, backupAudit(db, "cli"), language)
+			return runBackupTestDirectories(context.Background(), arguments[1:], backupDirectorySet(dataDir, primaryBackupDir), limits, backupAudit(db, "cli"), promptSecret, os.LookupEnv, language)
 		}
 		if password == "" {
 			fmt.Println(i18n.T(language, "cli.backup_encryption_warning", nil))
@@ -199,8 +270,7 @@ func handleBackupMaintenance(command string, arguments []string, configDir, data
 		if len(arguments) == 1 {
 			filename, directory := filepath.Base(arguments[0]), filepath.Dir(arguments[0])
 			if filepath.IsAbs(arguments[0]) {
-				backupDir = directory
-				options.BackupDir = directory
+				primaryBackupDir = directory
 			}
 			extension := ".tar.gz"
 			if password != "" {
@@ -211,6 +281,16 @@ func handleBackupMaintenance(command string, arguments []string, configDir, data
 			}
 			options.Filename = filename
 		}
+		backupDir, usedFallback, selectErr := backup.SelectBackupDirectory(context.Background(), dataDir, primaryBackupDir, paths.ProjectName)
+		if selectErr != nil {
+			return unavailableBackupDirectoriesError(primaryBackupDir, filepath.Join(dataDir, "backup"), selectErr)
+		}
+		if usedFallback {
+			log.Printf("WARN backup directory %s is unavailable; writing to fallback %s", primaryBackupDir, backupDir)
+		} else if _, syncErr := syncFallbackBackups(context.Background(), dataDir, primaryBackupDir); syncErr != nil {
+			log.Printf("WARN could not sync fallback backups from %s to %s; local copies were retained: %v", filepath.Join(dataDir, "backup"), primaryBackupDir, syncErr)
+		}
+		options.BackupDir = backupDir
 		if err := checkBackupCapacity(backupDir, cfg.Server.Maintenance.Cleanup.DiskThreshold); err != nil {
 			return err
 		}
@@ -223,6 +303,9 @@ func handleBackupMaintenance(command string, arguments []string, configDir, data
 		if err != nil {
 			return err
 		}
+		if err := backup.RecordBackupDirectory(dataDir, primaryBackupDir, backupDir, paths.ProjectName); err != nil {
+			return fmt.Errorf("backup was created but its directory state could not be saved: %w", err)
+		}
 		if _, err := backup.ApplyRetention(context.Background(), retentionPolicy(cfg, backupDir, password, backupAudit(db, "cli"), time.Now())); err != nil {
 			return fmt.Errorf("backup created but retention cleanup failed: %w", err)
 		}
@@ -231,19 +314,19 @@ func handleBackupMaintenance(command string, arguments []string, configDir, data
 	case "restore":
 		filename := ""
 		if len(arguments) == 1 {
-			filename = arguments[0]
-			if !filepath.IsAbs(filename) {
-				filename = filepath.Join(backupDir, filename)
+			filename, err = findBackupArchive(arguments[0], backupDirectorySet(dataDir, primaryBackupDir))
+			if err != nil {
+				return err
 			}
 		} else {
-			latest, err := backup.LatestFullFilename(backupDir, paths.ProjectName)
+			latest, err := backup.LatestFullPath(backupDirectorySet(dataDir, primaryBackupDir), paths.ProjectName)
 			if err != nil {
 				return err
 			}
 			if latest == "" {
 				return errors.New(i18n.T(language, "cli.restore_no_full_backup", nil))
 			}
-			filename = filepath.Join(backupDir, latest)
+			filename = latest
 		}
 		empty := remoteWasEmpty
 		userInfo, err := user.Current()
@@ -308,10 +391,10 @@ func handleBackupMaintenance(command string, arguments []string, configDir, data
 		}
 		defer func() { _ = os.RemoveAll(tempRoot) }()
 		_, err = backup.Restore(context.Background(), filename, backup.RestoreOptions{
-			ConfigDir:    configDir,
-			DataDir:      dataDir,
-			DatabasePath: dbPathForRestore,
-			AppVersion:   RuntimeVersion,
+			ConfigDir:               configDir,
+			DataDir:                 dataDir,
+			DatabasePath:            dbPathForRestore,
+			AppVersion:              RuntimeVersion,
 			Password:                archivePassword,
 			PasswordPrompt:          archivePasswordPrompt,
 			NewBackupPassword:       newBackupPassword,
@@ -369,7 +452,7 @@ func handleBackupMaintenance(command string, arguments []string, configDir, data
 				if len(liveSecrets) == 0 {
 					return true, "", nil
 				}
-				return compareRemoteRestoreKeyMaterial(archiveFiles, archivedSecrets, liveSecrets, filepath.Join(configDir, "security"))
+				return compareRemoteRestoreKeyMaterial(archiveFiles, archivedSecrets, liveSecrets, liveDB, filepath.Join(configDir, "security"))
 			},
 			Warning: func(message string) { log.Print(message) },
 			DatabaseIntegrityCheck: func(ctx context.Context, contents []byte) error {
@@ -453,7 +536,7 @@ func shouldRestoreBackupAppSecrets(remoteDatabase, hasCurrentSecrets bool) bool 
 	return !remoteDatabase || !hasCurrentSecrets
 }
 
-func compareRemoteRestoreKeyMaterial(archiveFiles map[string][]byte, archiveSecrets, liveSecrets map[string]string, liveSecurityDir string) (bool, string, error) {
+func compareRemoteRestoreKeyMaterial(archiveFiles map[string][]byte, archiveSecrets, liveSecrets map[string]string, liveDB *database.DB, liveSecurityDir string) (bool, string, error) {
 	archiveInstallation, err := decodeBackupInstallationSecret(archiveSecrets["installation_secret"])
 	if err != nil {
 		return false, "", fmt.Errorf("decode archived installation secret: %w", err)
@@ -465,29 +548,33 @@ func compareRemoteRestoreKeyMaterial(archiveFiles map[string][]byte, archiveSecr
 	if subtle.ConstantTimeCompare(archiveInstallation, liveInstallation) != 1 {
 		return false, "archived installation_secret differs from the live remote value", nil
 	}
-	archiveMetadata, archiveHasMetadata, err := decodeBackupPGPMetadata(archiveSecrets["pgp.metadata"])
+	liveMetadata, liveHasMetadata, err := loadPGPMetadata(liveDB)
 	if err != nil {
-		return false, "", fmt.Errorf("decode archived PGP metadata: %w", err)
-	}
-	liveMetadata, liveHasMetadata, err := decodeBackupPGPMetadata(liveSecrets["pgp.metadata"])
-	if err != nil {
-		return false, "", fmt.Errorf("decode live PGP metadata: %w", err)
+		return false, "", fmt.Errorf("load live PGP metadata: %w", err)
 	}
 	archivePrivate, archiveHasPrivate := archiveFiles["security/pgp.priv.asc.enc"]
 	archivePublic, archiveHasPublic := archiveFiles["security/pgp.pub.asc"]
+	archiveHasMetadata := archiveHasPrivate || archiveHasPublic
+	archiveMetadata := projectPGPMetadata{}
+	if archiveHasPublic {
+		archiveMetadata.Fingerprint, err = projectPGPFingerprint(archivePublic)
+		if err != nil {
+			return false, "", fmt.Errorf("read archived PGP fingerprint: %w", err)
+		}
+	}
 	livePrivate, privateErr := os.ReadFile(filepath.Join(liveSecurityDir, "pgp.priv.asc.enc"))
 	livePublic, publicErr := os.ReadFile(filepath.Join(liveSecurityDir, "pgp.pub.asc"))
 	liveHasPrivate, liveHasPublic := privateErr == nil, publicErr == nil
-	if (archiveHasPrivate || archiveHasPublic) != archiveHasMetadata || (liveHasPrivate || liveHasPublic) != liveHasMetadata {
+	if liveMetadata.Revoked {
+		liveHasMetadata = false
+	}
+	if (liveHasPrivate || liveHasPublic) != liveHasMetadata {
 		return false, "archived and live PGP key material is incomplete or differs", nil
 	}
 	if archiveHasMetadata != liveHasMetadata {
 		return false, "archived and live PGP fingerprints differ", nil
 	}
 	if !archiveHasMetadata {
-		if archiveHasPrivate || archiveHasPublic || liveHasPrivate || liveHasPublic {
-			return false, "archived and live PGP key material is incomplete", nil
-		}
 		return true, "", nil
 	}
 	if !archiveHasPrivate || !archiveHasPublic || !liveHasPrivate || !liveHasPublic {
@@ -515,26 +602,15 @@ func decodeBackupInstallationSecret(value string) ([]byte, error) {
 	return secret, nil
 }
 
-func decodeBackupPGPMetadata(value string) (projectPGPMetadata, bool, error) {
-	if value == "" {
-		return projectPGPMetadata{}, false, nil
-	}
-	encoded, err := base64.StdEncoding.DecodeString(value)
-	if err != nil {
-		return projectPGPMetadata{}, false, err
-	}
-	var metadata projectPGPMetadata
-	if err := json.Unmarshal(encoded, &metadata); err != nil || metadata.Fingerprint == "" {
-		return projectPGPMetadata{}, false, errors.New("PGP metadata is invalid")
-	}
-	return metadata, true, nil
+func backupOptions(cfg *config.ServerConfig, db *database.DB, configDir, dataDir, backupDir, dbPath, password string, includeSSL, includeData bool, limits backup.Limits, auditSource string) (backup.Options, error) {
+	return backupOptionsContext(context.Background(), cfg, db, configDir, dataDir, backupDir, dbPath, password, includeSSL, includeData, limits, auditSource)
 }
 
-func backupOptions(cfg *config.ServerConfig, db *database.DB, configDir, dataDir, backupDir, dbPath, password string, includeSSL, includeData bool, limits backup.Limits, auditSource string) (backup.Options, error) {
+func backupOptionsContext(ctx context.Context, cfg *config.ServerConfig, db *database.DB, configDir, dataDir, backupDir, dbPath, password string, includeSSL, includeData bool, limits backup.Limits, auditSource string) (backup.Options, error) {
 	if db == nil {
 		return backup.Options{}, errors.New("database is required to export application secrets")
 	}
-	appSecrets, err := db.ExportAppSecrets()
+	appSecrets, err := db.ExportAppSecretsContext(ctx)
 	if err != nil {
 		return backup.Options{}, err
 	}
@@ -556,11 +632,11 @@ func backupOptions(cfg *config.ServerConfig, db *database.DB, configDir, dataDir
 		TLSFiles: map[string]string{
 			"server_ssl_cert": resolveReference(cfg.Server.SSL.Cert),
 			"server_ssl_key":  resolveReference(cfg.Server.SSL.Key),
-			"syslog_tls_ca":   resolveReference(cfg.Server.Logs.Remote.Syslog.TLS.CAFile),
-			"syslog_tls_cert": resolveReference(cfg.Server.Logs.Remote.Syslog.TLS.ClientCertFile),
-			"syslog_tls_key":  resolveReference(cfg.Server.Logs.Remote.Syslog.TLS.ClientKeyFile),
+			"syslog_tls_ca":   resolveReference(cfg.Server.Logs.Remote.Syslog.TLSCAFile),
+			"syslog_tls_cert": resolveReference(cfg.Server.Logs.Remote.Syslog.TLSClientCert),
+			"syslog_tls_key":  resolveReference(cfg.Server.Logs.Remote.Syslog.TLSClientKey),
 		},
-		Audit:             backupAudit(db, auditSource),
+		Audit:             backupAuditContext(ctx, db, auditSource),
 		ComplianceEnabled: complianceEnabled(cfg.Server.Compliance),
 		Password:          password,
 		CreatedBy:         "operator",
@@ -607,10 +683,14 @@ func validateBackupDatabaseSnapshot(ctx context.Context, contents []byte) error 
 }
 
 func backupAudit(db *database.DB, source string) func(backup.AuditEvent) {
+	return backupAuditContext(context.Background(), db, source)
+}
+
+func backupAuditContext(ctx context.Context, db *database.DB, source string) func(backup.AuditEvent) {
 	return func(event backup.AuditEvent) {
 		details := map[string]any{"filename": event.Filename, "size_bytes": event.SizeBytes, "encrypted": event.Encrypted, "verified": event.Verified, "error": event.Error, "deleted": event.Deleted, "reason": event.Reason}
 		actorIP := ""
-		if err := db.RecordAuditEventFromSource("backup", event.Action, source, actorIP, "backup", event.Filename, details, event.Action != "backup.failed" && event.Action != "backup.verification_failed"); err != nil {
+		if err := db.RecordAuditEventFromSourceContext(ctx, "backup", event.Action, source, actorIP, "backup", event.Filename, details, event.Action != "backup.failed" && event.Action != "backup.verification_failed"); err != nil {
 			log.Printf("Warning: could not write backup audit event: %v", err)
 		}
 	}
@@ -632,7 +712,7 @@ func backupAuditAfterRestore(cfg *config.ServerConfig, dataDir string) func(back
 
 func retentionPolicy(cfg *config.ServerConfig, directory, password string, audit func(backup.AuditEvent), now time.Time) backup.RetentionPolicy {
 	maxSize := int64(0)
-	value := strings.TrimSpace(cfg.Server.Backup.Retention.MaxTotalSize)
+	value := strings.TrimSpace(cfg.Backup.Retention.MaxTotalSize)
 	if strings.HasSuffix(value, "%") {
 		if percent, err := strconv.ParseInt(strings.TrimSuffix(value, "%"), 10, 64); err == nil && percent > 0 {
 			if stats, err := backup.ReadVolumeStats(directory); err == nil {
@@ -642,7 +722,7 @@ func retentionPolicy(cfg *config.ServerConfig, directory, password string, audit
 	} else if size, err := config.ParseSize(value); err == nil {
 		maxSize = size
 	}
-	return backup.RetentionPolicy{ProjectName: paths.ProjectName, Directory: directory, MaxBackups: cfg.Server.Backup.Retention.MaxBackups, KeepWeekly: cfg.Server.Backup.Retention.KeepWeekly, KeepMonthly: cfg.Server.Backup.Retention.KeepMonthly, KeepYearly: cfg.Server.Backup.Retention.KeepYearly, MaxTotalSize: maxSize, Password: password, Now: now, Audit: audit}
+	return backup.RetentionPolicy{ProjectName: paths.ProjectName, Directory: directory, MaxBackups: cfg.Backup.Retention.MaxBackups, KeepWeekly: cfg.Backup.Retention.KeepWeekly, KeepMonthly: cfg.Backup.Retention.KeepMonthly, KeepYearly: cfg.Backup.Retention.KeepYearly, MaxTotalSize: maxSize, Password: password, Now: now, Audit: audit}
 }
 
 func checkBackupCapacity(directory string, threshold int) error {
@@ -668,6 +748,10 @@ func runBackupTest(ctx context.Context, arguments []string, backupDir string, li
 }
 
 func runBackupTestWithPrompt(ctx context.Context, arguments []string, backupDir string, limits backup.Limits, audit func(backup.AuditEvent), prompt func(string) (string, error), lookupEnv func(string) (string, bool), languages ...string) error {
+	return runBackupTestDirectories(ctx, arguments, []string{backupDir}, limits, audit, prompt, lookupEnv, languages...)
+}
+
+func runBackupTestDirectories(ctx context.Context, arguments []string, directories []string, limits backup.Limits, audit func(backup.AuditEvent), prompt func(string) (string, error), lookupEnv func(string) (string, bool), languages ...string) error {
 	language := "en"
 	if len(languages) > 0 {
 		language = languages[0]
@@ -677,38 +761,40 @@ func runBackupTestWithPrompt(ctx context.Context, arguments []string, backupDir 
 	}
 	filenames := make([]string, 0, 3)
 	if len(arguments) == 1 {
-		filename := arguments[0]
-		if !filepath.IsAbs(filename) {
-			filename = filepath.Join(backupDir, filename)
+		filename, err := findBackupArchive(arguments[0], directories)
+		if err != nil {
+			return err
 		}
 		filenames = append(filenames, filename)
 	} else {
-		latest, err := backup.LatestFullFilename(backupDir, paths.ProjectName)
+		latest, err := backup.LatestFullPath(directories, paths.ProjectName)
 		if err != nil {
 			return err
 		}
 		if latest == "" {
 			return errors.New("no full backup was found")
 		}
-		filenames = append(filenames, filepath.Join(backupDir, latest))
-		for _, name := range []string{
-			paths.ProjectName + "-daily.tar.gz",
-			paths.ProjectName + "-daily.tar.gz.enc",
-			paths.ProjectName + "-hourly.tar.gz",
-			paths.ProjectName + "-hourly.tar.gz.enc",
-		} {
-			filename := filepath.Join(backupDir, name)
-			info, err := os.Lstat(filename)
-			if errors.Is(err, os.ErrNotExist) {
-				continue
+		filenames = append(filenames, latest)
+		for _, directory := range directories {
+			for _, name := range []string{
+				paths.ProjectName + "-daily.tar.gz",
+				paths.ProjectName + "-daily.tar.gz.enc",
+				paths.ProjectName + "-hourly.tar.gz",
+				paths.ProjectName + "-hourly.tar.gz.enc",
+			} {
+				filename := filepath.Join(directory, name)
+				info, err := os.Lstat(filename)
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				if err != nil {
+					return fmt.Errorf("inspect incremental backup %s: %w", name, err)
+				}
+				if !info.Mode().IsRegular() {
+					return fmt.Errorf("incremental backup %s is not a regular file", name)
+				}
+				filenames = append(filenames, filename)
 			}
-			if err != nil {
-				return fmt.Errorf("inspect incremental backup %s: %w", name, err)
-			}
-			if !info.Mode().IsRegular() {
-				return fmt.Errorf("incremental backup %s is not a regular file", name)
-			}
-			filenames = append(filenames, filename)
 		}
 	}
 	var failures []error
@@ -987,7 +1073,7 @@ func registerBackupTask(taskScheduler *scheduler.Scheduler, db *database.DB, cfg
 		if !current.Server.Scheduler.Tasks[name].Enabled {
 			return nil
 		}
-		password := current.Secrets.Server.Backup.EncryptionPassword
+		password := current.Secrets.Backup.Encryption.Password
 		limits := mustBackupLimits(current.Server.Restore)
 		releasePGP, lockErr := projectsecurity.LockProjectPGPContext(ctx, filepath.Join(configDir, "security"))
 		if lockErr != nil {
@@ -995,34 +1081,48 @@ func registerBackupTask(taskScheduler *scheduler.Scheduler, db *database.DB, cfg
 		} else {
 			defer releasePGP()
 			if _, err := backup.ValidateEncryptionPolicy(password, complianceEnabled(current.Server.Compliance)); err != nil {
-				backupAudit(db, "scheduler")(backup.AuditEvent{Action: "backup.failed", Level: "warning", Error: err.Error()})
+				backupAuditContext(ctx, db, "scheduler")(backup.AuditEvent{Action: "backup.failed", Level: "warning", Error: err.Error()})
 				taskErr = err
 			} else {
-				options, optionsErr := backupOptions(current, db, configDir, dataDir, backupDir, dbPath, password, false, false, limits, "scheduler")
-				if optionsErr != nil {
-					taskErr = optionsErr
-				} else if name == "backup_daily" {
-					taskErr = runDailyBackup(ctx, options, current, backupDir, password)
+				targetDir, usedFallback, targetErr := backup.SelectBackupDirectory(ctx, dataDir, backupDir, paths.ProjectName)
+				if targetErr != nil {
+					taskErr = unavailableBackupDirectoriesError(backupDir, filepath.Join(dataDir, "backup"), targetErr)
+					backupAuditContext(ctx, db, "scheduler")(backup.AuditEvent{Action: "backup.failed", Error: taskErr.Error()})
 				} else {
-					taskErr = runHourlyBackup(ctx, options, backupDir, password)
+					if usedFallback {
+						logSchedulerf("WARN backup directory %s is unavailable; using fallback %s", backupDir, targetDir)
+					} else if _, syncErr := syncFallbackBackups(ctx, dataDir, backupDir); syncErr != nil {
+						logSchedulerf("WARN could not sync fallback backups from %s to %s; local copies were retained: %v", filepath.Join(dataDir, "backup"), backupDir, syncErr)
+					}
+					options, optionsErr := backupOptionsContext(ctx, current, db, configDir, dataDir, targetDir, dbPath, password, false, false, limits, "scheduler")
+					if optionsErr != nil {
+						taskErr = optionsErr
+					} else if name == "backup_daily" {
+						taskErr = runDailyBackup(ctx, options, current, targetDir, password)
+					} else {
+						taskErr = runHourlyBackup(ctx, options, targetDir, password)
+					}
+					if taskErr == nil {
+						if stateErr := backup.RecordBackupDirectory(dataDir, backupDir, targetDir, paths.ProjectName); stateErr != nil {
+							taskErr = fmt.Errorf("backup was created but its directory state could not be saved: %w", stateErr)
+						}
+					}
 				}
 			}
 		}
 		finished := time.Now()
-		if err := db.RecordScheduledTaskRun(name, started, finished, taskErr); err != nil {
+		if err := db.RecordScheduledTaskRunContext(ctx, name, started, finished, taskErr); err != nil {
 			logSchedulerf("WARN could not persist %s task history: %v", name, err)
 		}
-		if err := db.SaveScheduledTaskWithSchedule(name, schedule, next(finished), current.Server.Scheduler.Tasks[name].Enabled); err != nil {
+		if err := db.SaveScheduledTaskWithScheduleContext(ctx, name, schedule, next(finished), current.Server.Scheduler.Tasks[name].Enabled); err != nil {
 			logSchedulerf("WARN could not persist %s schedule: %v", name, err)
 		}
-		if taskErr != nil && current.Server.Notifications.Email.Events.BackupFailed {
-			notify(ctx, current, "backup_failed", map[string]string{"filename": "unknown", "error": "Backup operation failed"}, 5*time.Second)
-		} else if taskErr == nil && current.Server.Notifications.Email.Events.BackupComplete {
+		if taskErr == nil && current.Server.Notifications.Email.Events.BackupComplete {
 			filename := name
 			size := "unknown"
-			if latest, _, lookupErr := backup.FindLatestFull(ctx, backupDir, paths.ProjectName, password, limits); lookupErr == nil && latest != "" {
+			if latest, lookupErr := backup.LatestFullPath(backupDirectorySet(dataDir, backupDir), paths.ProjectName); lookupErr == nil && latest != "" {
 				filename = filepath.Base(latest)
-				if info, statErr := os.Stat(filepath.Join(backupDir, latest)); statErr == nil {
+				if info, statErr := os.Stat(latest); statErr == nil {
 					size = strconv.FormatInt(info.Size(), 10) + " bytes"
 				}
 			}
@@ -1030,6 +1130,20 @@ func registerBackupTask(taskScheduler *scheduler.Scheduler, db *database.DB, cfg
 		}
 		return taskErr
 	})
+	taskScheduler.SetNextRunHandlerContext(name, func(ctx context.Context, nextRun time.Time) {
+		if err := db.SaveScheduledTaskWithScheduleContext(ctx, name, schedule, nextRun, taskConfig.Enabled); err != nil {
+			logSchedulerf("WARN could not persist %s next run: %v", name, err)
+		}
+	})
+	delay := parseConfigDuration(taskConfig.RetryDelay, 5*time.Minute)
+	taskScheduler.SetRetryPolicy(name, taskConfig.RetryOnFail, delay)
+	if taskConfig.RetryOnFail {
+		if retryCount, err := db.ConsecutiveScheduledTaskFailures(name, 3); err != nil {
+			log.Printf("WARN could not restore %s retry state: %v", name, err)
+		} else {
+			taskScheduler.SetRetryCount(name, retryCount)
+		}
+	}
 	if !taskConfig.Enabled {
 		taskScheduler.DisableTask(name)
 	}
@@ -1145,10 +1259,10 @@ func schedulerLocation(name string) *time.Location {
 	}
 	location, err := time.LoadLocation(name)
 	if err != nil {
-		log.Printf("Warning: invalid server.scheduler.timezone %q; using default %q", name, "America/New_York")
+		log.Printf("Warning: invalid scheduler.timezone %q; using default %q", name, "America/New_York")
 		location, err = time.LoadLocation("America/New_York")
 		if err != nil {
-			log.Printf("Warning: default server.scheduler.timezone %q unavailable; using UTC", "America/New_York")
+			log.Printf("Warning: default scheduler.timezone %q unavailable; using UTC", "America/New_York")
 			location = time.UTC
 		}
 	}

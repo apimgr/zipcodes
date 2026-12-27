@@ -39,7 +39,7 @@ func TestSecurityAuditFailureWarnsWithoutLoggingErrorDetails(t *testing.T) {
 	}
 }
 
-func TestRequestFloodAuditPersistsWhenAutoAlertIsDisabled(t *testing.T) {
+func TestRequestFloodAuditAndAlertAreAlwaysEnabled(t *testing.T) {
 	logDir := t.TempDir()
 	manager, err := logging.Configure(logDir, logging.Config{Files: map[string]logging.FileConfig{
 		"audit": {Filename: "audit.log", Format: "json", Enabled: true},
@@ -65,23 +65,18 @@ func TestRequestFloodAuditPersistsWhenAutoAlertIsDisabled(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.RateLimit.Read = config.RateLimitRule{Requests: 1, Window: 60}
 	cfg.Server.RateLimit.GlobalBurst = 0
-	cfg.Server.Security.AbuseDetection = config.AbuseDetectionConfig{
-		RequestFlood: config.RequestFloodConfig{Multiplier: 1, Window: "1m", BlockDuration: "1h"},
-		AutoBlockIP:  true,
-		AutoAlert:    false,
-	}
 	var alerts int
 	alert := func(string, string) { alerts++ }
-	for index, wantFlood := range []bool{false, true} {
+	for index := range 11 {
 		r := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
 		r.RemoteAddr = "203.0.113.28:1234"
 		gotFlood := blockRequestFlood(db, cfg, r, "read", cfg.Server.RateLimit.Read, time.Now().Add(time.Duration(index)*time.Second), alert)
-		if gotFlood != wantFlood {
-			t.Fatalf("request %d flood=%t, want %t", index+1, gotFlood, wantFlood)
+		if gotFlood != (index == 10) {
+			t.Fatalf("request %d flood=%t, want %t", index+1, gotFlood, index == 10)
 		}
 	}
-	if alerts != 0 {
-		t.Fatalf("alert callbacks=%d, want 0 with auto_alert disabled", alerts)
+	if alerts != 1 {
+		t.Fatalf("alert callbacks=%d, want 1", alerts)
 	}
 
 	contents, err := os.ReadFile(filepath.Join(logDir, "audit.log"))

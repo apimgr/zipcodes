@@ -40,6 +40,81 @@ func TestSchemaMigrationErrorNamesTableAndStatement(t *testing.T) {
 	}
 }
 
+func TestRuntimeFailureNotifierReportsCriticalSQLiteWriteErrorsOnly(t *testing.T) {
+	db, err := Initialize(filepath.Join(t.TempDir(), "runtime-failure.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	called := make(chan error, 1)
+	db.SetRuntimeFailureNotifier(func(err error) { called <- err })
+	_, err = db.conn.ExecContext(context.Background(), "INSERT INTO missing_runtime_table (id) VALUES (1)")
+	if err == nil {
+		t.Fatal("write to a missing table unexpectedly succeeded")
+	}
+	select {
+	case notified := <-called:
+		t.Fatalf("recoverable SQL error triggered runtime maintenance: %v", notified)
+	default:
+	}
+	db.conn.reportRuntimeFailure(errors.New("disk I/O error"))
+	select {
+	case notified := <-called:
+		if notified == nil || !strings.Contains(strings.ToLower(notified.Error()), "disk i/o") {
+			t.Fatalf("runtime failure notification = %v, want critical SQLite write error", notified)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("critical SQLite write failure did not notify runtime maintenance")
+	}
+	degradedMirror := &instrumentedSQLDB{remote: true, degraded: true, cacheDB: &sql.DB{}, cacheWriteDB: &sql.DB{}}
+	mirrorFailure := make(chan error, 1)
+	degradedMirror.setRuntimeFailureNotifier(func(err error) { mirrorFailure <- err })
+	degradedMirror.reportRuntimeFailure(errors.New("database or disk is full"))
+	select {
+	case notified := <-mirrorFailure:
+		if notified == nil || !strings.Contains(strings.ToLower(notified.Error()), "disk is full") {
+			t.Fatalf("degraded mirror failure notification = %v, want critical SQLite write error", notified)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("critical local mirror failure did not notify runtime maintenance")
+	}
+	db.conn.reportRuntimeFailure(remoteConnectionFailure{cause: errors.New("connection refused"), message: "connection refused", connection: true})
+	select {
+	case notified := <-called:
+		if notified == nil || !strings.Contains(strings.ToLower(notified.Error()), "connection refused") {
+			t.Fatalf("remote read failure notification = %v, want connection failure", notified)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("remote database connection failure did not notify runtime maintenance")
+	}
+}
+
+func TestProbeWritePersistsRecoverySentinel(t *testing.T) {
+	db, err := Initialize(filepath.Join(t.TempDir(), "runtime-probe.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.ProbeWrite(context.Background()); err != nil {
+		t.Fatalf("first recovery probe failed: %v", err)
+	}
+	var first string
+	if err := db.conn.QueryRowContext(context.Background(), `SELECT value FROM dataset_metadata WHERE key = 'maintenance_probe'`).Scan(&first); err != nil {
+		t.Fatalf("read first recovery probe: %v", err)
+	}
+	time.Sleep(time.Millisecond)
+	if err := db.ProbeWrite(context.Background()); err != nil {
+		t.Fatalf("second recovery probe failed: %v", err)
+	}
+	var second string
+	if err := db.conn.QueryRowContext(context.Background(), `SELECT value FROM dataset_metadata WHERE key = 'maintenance_probe'`).Scan(&second); err != nil {
+		t.Fatalf("read second recovery probe: %v", err)
+	}
+	if first == "" || second == "" || first == second {
+		t.Fatalf("recovery probe values = %q then %q, want a persisted update", first, second)
+	}
+}
+
 func TestSchedulerSchemaMigrationPreservesLegacyStateAndHistory(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "scheduler-legacy.db")
 	legacy, err := sql.Open("sqlite", sqliteDSN(path, false))

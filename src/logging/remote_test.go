@@ -85,6 +85,32 @@ func TestRemoteDebugOptInAndDropCounter(t *testing.T) {
 	}
 }
 
+func TestRemoteDebugOptInIsIndependentPerSink(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		lokiDebug   bool
+		syslogDebug bool
+		wantLoki    bool
+		wantSyslog  bool
+	}{
+		{name: "Loki only", lokiDebug: true, wantLoki: true},
+		{name: "syslog only", syslogDebug: true, wantSyslog: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			loki := &queuedSink{nameValue: "loki", debug: test.lokiDebug, queue: make(chan remoteEvent, 1), stop: make(chan struct{})}
+			syslog := &queuedSink{nameValue: "syslog", debug: test.syslogDebug, queue: make(chan remoteEvent, 1), stop: make(chan struct{})}
+			manager := &Manager{remote: []remoteSink{loki, syslog}}
+			manager.enqueueRemoteLocked("debug", "line", "DEBUG")
+			if got := len(loki.queue) > 0; got != test.wantLoki {
+				t.Errorf("Loki debug delivery = %t, want %t", got, test.wantLoki)
+			}
+			if got := len(syslog.queue) > 0; got != test.wantSyslog {
+				t.Errorf("syslog debug delivery = %t, want %t", got, test.wantSyslog)
+			}
+		})
+	}
+}
+
 func TestRemoteDropNotificationsCoalesceWithoutLosingCounts(t *testing.T) {
 	manager := &Manager{console: &bytes.Buffer{}, remoteWarningAt: make(map[string]time.Time)}
 	type drop struct {

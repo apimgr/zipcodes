@@ -11,6 +11,7 @@ import (
 	"sync"
 	"unicode"
 
+	clientcommand "github.com/apimgr/zipcodes/src/client/command"
 	"github.com/apimgr/zipcodes/src/common/display"
 	"github.com/apimgr/zipcodes/src/common/i18n"
 	"github.com/gogpu/gogpu"
@@ -66,7 +67,7 @@ type guiState struct {
 	startLogin    state.Signal[bool]
 }
 
-var zipCommands = []string{"lookup", "search", "nearby", "city", "state", "autocomplete", "stats", "random", "dataset"}
+var zipCommands = clientcommand.Names()
 
 type guiLayout struct {
 	Mode      string

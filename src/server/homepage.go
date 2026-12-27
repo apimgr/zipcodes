@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -10,13 +11,25 @@ import (
 	"github.com/apimgr/zipcodes/src/config"
 )
 
-const homepageDefaultTitle = "Zipcodes API"
-
 type HomepageData struct {
-	Title       string            `json:"title"`
-	Description string            `json:"description"`
-	Actions     []HomepageAction  `json:"actions"`
-	Sections    []HomepageSection `json:"sections"`
+	Title         string            `json:"title"`
+	Description   string            `json:"description"`
+	Badge         *HomepageBadge    `json:"badge"`
+	LeadComponent *string           `json:"lead_component"`
+	Actions       []HomepageAction  `json:"actions"`
+	Stats         []HomepageStat    `json:"stats"`
+	Sections      []HomepageSection `json:"sections"`
+}
+
+type HomepageBadge struct {
+	Label  string `json:"label"`
+	Status string `json:"status"`
+}
+
+type HomepageStat struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Value string `json:"value"`
 }
 
 type HomepageAction struct {
@@ -27,33 +40,66 @@ type HomepageAction struct {
 }
 
 type HomepageSection struct {
-	ID          string         `json:"id"`
-	Title       string         `json:"title"`
-	Description string         `json:"description"`
-	Items       []HomepageItem `json:"items"`
+	ID          string            `json:"id"`
+	Title       string            `json:"title"`
+	Description string            `json:"description"`
+	Items       []HomepageItem    `json:"items,omitempty"`
+	Commands    []HomepageCommand `json:"commands,omitempty"`
+	Component   string            `json:"component,omitempty"`
+}
+
+type HomepageCommand struct {
+	ID      string `json:"id"`
+	Lang    string `json:"lang"`
+	Command string `json:"command"`
+}
+
+func (section HomepageSection) MarshalJSON() ([]byte, error) {
+	type sectionJSON struct {
+		ID          string             `json:"id"`
+		Title       string             `json:"title"`
+		Description string             `json:"description"`
+		Items       *[]HomepageItem    `json:"items,omitempty"`
+		Commands    *[]HomepageCommand `json:"commands,omitempty"`
+		Component   *string            `json:"component,omitempty"`
+	}
+	result := sectionJSON{ID: section.ID, Title: section.Title, Description: section.Description}
+	if section.Items != nil {
+		result.Items = &section.Items
+	}
+	if section.Commands != nil {
+		result.Commands = &section.Commands
+	}
+	if section.Component != "" {
+		result.Component = &section.Component
+	}
+	return json.Marshal(result)
 }
 
 type HomepageItem struct {
-	ID          string `json:"id"`
-	Label       string `json:"label"`
-	URL         string `json:"url"`
-	Description string `json:"description"`
+	ID          string  `json:"id"`
+	Label       string  `json:"label"`
+	URL         *string `json:"url"`
+	Description string  `json:"description"`
 }
 
 func homepageData(language, tagline string) HomepageData {
-	title := i18n.T(language, "homepage.title", map[string]any{"project_name": homepageDefaultTitle})
+	title := strings.TrimSpace(tagline)
+	if title == "" {
+		title = i18n.T(language, "homepage.title", nil)
+	}
 	description := strings.TrimSpace(tagline)
 	if description == "" {
 		description = i18n.T(language, "homepage.description", nil)
 	}
 	return HomepageData{
-		Title: title, Description: description, Actions: []HomepageAction{},
+		Title: title, Description: description, Actions: []HomepageAction{}, Stats: []HomepageStat{},
 		Sections: []HomepageSection{{
 			ID: "search", Title: i18n.T(language, "homepage.sections.search.title", nil),
 			Description: i18n.T(language, "homepage.sections.search.description", nil),
 			Items: []HomepageItem{
-				{ID: "search", Label: i18n.T(language, "homepage.sections.search.items.search.label", nil), URL: "/search", Description: i18n.T(language, "homepage.sections.search.items.search.description", nil)},
-				{ID: "api-docs", Label: i18n.T(language, "homepage.sections.search.items.api-docs.label", nil), URL: "/server/docs/swagger", Description: i18n.T(language, "homepage.sections.search.items.api-docs.description", nil)},
+				{ID: "search", Label: i18n.T(language, "homepage.sections.search.items.search.label", nil), URL: homepageURL("/search"), Description: i18n.T(language, "homepage.sections.search.items.search.description", nil)},
+				{ID: "api-docs", Label: i18n.T(language, "homepage.sections.search.items.api-docs.label", nil), URL: homepageURL("/server/docs/swagger"), Description: i18n.T(language, "homepage.sections.search.items.api-docs.description", nil)},
 			},
 		}},
 	}
@@ -78,13 +124,37 @@ func homepageDataForRequest(language, tagline string, r *http.Request) HomepageD
 	}
 	for sectionIndex := range data.Sections {
 		for itemIndex := range data.Sections[sectionIndex].Items {
-			data.Sections[sectionIndex].Items[itemIndex].URL = requestPath(r, data.Sections[sectionIndex].Items[itemIndex].URL)
+			itemURL := data.Sections[sectionIndex].Items[itemIndex].URL
+			if itemURL != nil {
+				resolvedURL := requestPath(r, *itemURL)
+				data.Sections[sectionIndex].Items[itemIndex].URL = &resolvedURL
+			}
 		}
 	}
 	return data
 }
 
+func homepageURL(value string) *string {
+	return &value
+}
+
 func validateHomepage(data HomepageData) error {
+	if data.Badge != nil && (data.Badge.Label == "" || !validHomepageBadgeStatus(data.Badge.Status)) {
+		return errors.New("invalid homepage data")
+	}
+	if data.LeadComponent != nil && !homepageSlug(*data.LeadComponent) {
+		return errors.New("invalid homepage data")
+	}
+	statIDs := make(map[string]struct{}, len(data.Stats))
+	for _, stat := range data.Stats {
+		if !homepageSlug(stat.ID) || stat.Label == "" || stat.Value == "" {
+			return errors.New("invalid homepage data")
+		}
+		if _, exists := statIDs[stat.ID]; exists {
+			return errors.New("invalid homepage data")
+		}
+		statIDs[stat.ID] = struct{}{}
+	}
 	if len(data.Actions) > 2 {
 		return errors.New("invalid homepage data")
 	}
@@ -107,6 +177,28 @@ func validateHomepage(data HomepageData) error {
 			return errors.New("invalid homepage data")
 		}
 		seen[section.ID] = struct{}{}
+		variants := 0
+		if section.Items != nil {
+			variants++
+		}
+		if section.Commands != nil {
+			variants++
+		}
+		if section.Component != "" {
+			variants++
+		}
+		if variants != 1 {
+			return errors.New("invalid homepage data")
+		}
+		if section.Component != "" {
+			if section.Title != "" || section.Description != "" {
+				return errors.New("invalid homepage data")
+			}
+			continue
+		}
+		if section.Title == "" {
+			return errors.New("invalid homepage data")
+		}
 		itemIDs := make(map[string]struct{}, len(section.Items))
 		for _, item := range section.Items {
 			if !homepageSlug(item.ID) {
@@ -116,12 +208,31 @@ func validateHomepage(data HomepageData) error {
 				return errors.New("invalid homepage data")
 			}
 			itemIDs[item.ID] = struct{}{}
-			if !validHomepageURL(item.URL) {
+			if item.URL != nil && !validHomepageURL(*item.URL) {
 				return errors.New("invalid homepage data")
 			}
 		}
+		commandIDs := make(map[string]struct{}, len(section.Commands))
+		for _, command := range section.Commands {
+			if !homepageSlug(command.ID) || strings.TrimSpace(command.Lang) == "" || strings.TrimSpace(command.Command) == "" {
+				return errors.New("invalid homepage data")
+			}
+			if _, exists := commandIDs[command.ID]; exists {
+				return errors.New("invalid homepage data")
+			}
+			commandIDs[command.ID] = struct{}{}
+		}
 	}
 	return nil
+}
+
+func validHomepageBadgeStatus(value string) bool {
+	switch value {
+	case "ok", "info", "warning", "neutral":
+		return true
+	default:
+		return false
+	}
 }
 
 func homepageSlug(value string) bool {

@@ -16,7 +16,7 @@ func TestSecureStartupPathsEnforcesPrivateModes(t *testing.T) {
 	}
 	for _, path := range []string{
 		filepath.Join(configDir, "server.yml"), filepath.Join(configDir, "secrets.yml"), filepath.Join(yamlDir, "security.yaml"),
-		filepath.Join(configDir, "assets", "logo.png"), filepath.Join(configDir, "ssl", "private.key"), filepath.Join(dataDir, "security", "report.db"),
+		filepath.Join(dataDir, "assets", "logo.png"), filepath.Join(configDir, "ssl", "private.key"), filepath.Join(dataDir, "security", "report.db"),
 	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -29,7 +29,7 @@ func TestSecureStartupPathsEnforcesPrivateModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{
-		serverDir, filepath.Join(configDir, "assets"), filepath.Join(configDir, "ssl"), filepath.Join(dataDir, "security"),
+		serverDir, filepath.Join(dataDir, "assets"), filepath.Join(configDir, "ssl"), filepath.Join(dataDir, "security"),
 	} {
 		info, err := os.Stat(path)
 		if err != nil {
@@ -41,7 +41,7 @@ func TestSecureStartupPathsEnforcesPrivateModes(t *testing.T) {
 	}
 	for _, path := range []string{
 		filepath.Join(configDir, "server.yml"), filepath.Join(configDir, "secrets.yml"), filepath.Join(serverDir, "security.yaml"),
-		filepath.Join(configDir, "assets", "logo.png"), filepath.Join(configDir, "ssl", "private.key"), filepath.Join(dataDir, "security", "report.db"),
+		filepath.Join(dataDir, "assets", "logo.png"), filepath.Join(configDir, "ssl", "private.key"), filepath.Join(dataDir, "security", "report.db"),
 	} {
 		info, err := os.Stat(path)
 		if err != nil {

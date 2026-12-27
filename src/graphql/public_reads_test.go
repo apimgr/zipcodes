@@ -91,13 +91,17 @@ func TestDPOFieldExposesTypedPublicData(t *testing.T) {
 
 func TestHomepageFieldExposesCanonicalPublicData(t *testing.T) {
 	store := publicReadTestStore{value: map[string]any{
-		"title": "Zipcodes API", "description": "Public ZIP tools", "sections": []any{
+		"title": "Zipcodes API", "description": "Public ZIP tools",
+		"badge": map[string]any{"label": "Online", "status": "ok"},
+		"lead_component": "search-box",
+		"stats": []any{map[string]any{"id": "zip-count", "label": "ZIP codes", "value": "33,100"}},
+		"sections": []any{
 			map[string]any{"id": "api", "title": "API", "description": "References", "items": []any{
 				map[string]any{"id": "openapi", "label": "OpenAPI", "url": "/server/swagger", "description": "API schema"},
 			}},
 		},
 	}}
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/graphql", strings.NewReader(`{"query":"{ homepage { title description actions { id label url primary } sections { id title description items { id label url description } } } }"}`))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/graphql", strings.NewReader(`{"query":"{ homepage { title description badge { label status } leadComponent actions { id label url primary } stats { id label value } sections { id title description items { id label url description } } } }"}`))
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	ServeHTTP(response, request, store)
@@ -109,12 +113,22 @@ func TestHomepageFieldExposesCanonicalPublicData(t *testing.T) {
 			Homepage struct {
 				Title       string `json:"title"`
 				Description string `json:"description"`
+				Badge       struct {
+					Label  string `json:"label"`
+					Status string `json:"status"`
+				} `json:"badge"`
+				LeadComponent string `json:"leadComponent"`
 				Actions     []struct {
 					ID      string `json:"id"`
 					Label   string `json:"label"`
 					URL     string `json:"url"`
 					Primary bool   `json:"primary"`
 				} `json:"actions"`
+				Stats []struct {
+					ID    string `json:"id"`
+					Label string `json:"label"`
+					Value string `json:"value"`
+				} `json:"stats"`
 				Sections []struct {
 					ID          string `json:"id"`
 					Title       string `json:"title"`
@@ -132,8 +146,11 @@ func TestHomepageFieldExposesCanonicalPublicData(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.Data.Homepage.Title != "Zipcodes API" || payload.Data.Homepage.Description != "Public ZIP tools" || len(payload.Data.Homepage.Actions) != 0 || len(payload.Data.Homepage.Sections) != 1 {
+	if payload.Data.Homepage.Title != "Zipcodes API" || payload.Data.Homepage.Description != "Public ZIP tools" || payload.Data.Homepage.Badge.Label != "Online" || payload.Data.Homepage.Badge.Status != "ok" || payload.Data.Homepage.LeadComponent != "search-box" || len(payload.Data.Homepage.Actions) != 0 || len(payload.Data.Homepage.Stats) != 1 || len(payload.Data.Homepage.Sections) != 1 {
 		t.Fatalf("GraphQL homepage data = %#v", payload.Data.Homepage)
+	}
+	if stat := payload.Data.Homepage.Stats[0]; stat.ID != "zip-count" || stat.Label != "ZIP codes" || stat.Value != "33,100" {
+		t.Fatalf("GraphQL homepage stat = %#v", stat)
 	}
 	section := payload.Data.Homepage.Sections[0]
 	if section.ID != "api" || section.Title != "API" || section.Description != "References" || len(section.Items) != 1 {

@@ -18,6 +18,9 @@ func TestContextTaskReceivesConfiguredDeadline(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("RunNow error = %v, want context deadline exceeded", err)
 	}
+	if err.Error() != "task exceeded its 20ms deadline" {
+		t.Fatalf("RunNow error = %q, want configured deadline message", err)
+	}
 }
 
 func TestContextTaskReturningAfterDeadlineFailsTheRun(t *testing.T) {
@@ -31,6 +34,9 @@ func TestContextTaskReturningAfterDeadlineFailsTheRun(t *testing.T) {
 	err := s.RunNow("late")
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("RunNow error = %v, want context deadline exceeded", err)
+	}
+	if err.Error() != "task exceeded its 5ms deadline" {
+		t.Fatalf("RunNow error = %q, want configured deadline message", err)
 	}
 }
 
@@ -77,6 +83,29 @@ func TestContextRunStartHandlerUsesTaskDeadline(t *testing.T) {
 	}
 	if remaining := time.Until(<-deadlineSeen); remaining <= 0 || remaining > time.Second {
 		t.Fatalf("run-start deadline has %s remaining, want a positive value no greater than one second", remaining)
+	}
+}
+
+func TestNextRunContextHandlerUsesTaskDeadline(t *testing.T) {
+	s := New()
+	deadlineSeen := make(chan time.Time, 1)
+	activeContextSeen := make(chan bool, 1)
+	s.AddTaskScheduleContext("next-run-context", time.Hour, time.Now().Add(time.Hour), nil, time.Second, func(context.Context) error {
+		return nil
+	})
+	s.SetNextRunHandlerContext("next-run-context", func(ctx context.Context, _ time.Time) {
+		deadline, ok := ctx.Deadline()
+		deadlineSeen <- deadline
+		activeContextSeen <- ok && ctx.Err() == nil
+	})
+	if err := s.RunNow("next-run-context"); err != nil {
+		t.Fatalf("RunNow() error = %v", err)
+	}
+	if remaining := time.Until(<-deadlineSeen); remaining <= 0 || remaining > time.Second {
+		t.Fatalf("next-run deadline has %s remaining, want a positive value no greater than one second", remaining)
+	}
+	if !<-activeContextSeen {
+		t.Fatal("next-run handler received an already-canceled task context")
 	}
 }
 

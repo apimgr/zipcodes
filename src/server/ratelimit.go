@@ -21,6 +21,14 @@ import (
 	"github.com/apimgr/zipcodes/src/server/metrics"
 )
 
+const (
+	requestFloodMultiplier     = 10
+	requestFloodWindow         = time.Minute
+	requestFloodBlockDuration  = time.Hour
+	tokenAbuseThrottleDuration = 15 * time.Minute
+	tokenAbuseAlertInterval    = time.Hour
+)
+
 type authenticationRateLimitError struct {
 	retryAfter  time.Duration
 	unavailable bool
@@ -103,8 +111,8 @@ func rateLimitMiddlewareWithAlertAndWriter(db *database.DB, cache *rateCache, al
 		alertKey := address
 		if strings.HasPrefix(details, "token-scoped API abuse") {
 			alertKey = details
-		} else if duration, err := time.ParseDuration(config.Get().Server.Security.AbuseDetection.RequestFlood.Window); err == nil && duration > 0 {
-			cooldown = duration
+		} else {
+			cooldown = requestFloodWindow
 		}
 		alertMu.Lock()
 		if until := alertUntil[alertKey]; now.Before(until) {
@@ -155,26 +163,16 @@ func rateLimitMiddlewareWithAlertAndWriter(db *database.DB, cache *rateCache, al
 			if tokenAbuseDetected {
 				metrics.RateLimitRequests.WithLabelValues("api_abuse", "limited").Inc()
 				metrics.RateLimitBlocked.WithLabelValues("api_abuse").Inc()
-				reportKey := tokenAbuseReportKey(identity, class)
+				reportKey := tokenAbuseReportKey(identity)
 				if markTokenAbuseReported(apiAbuseUntil, &apiAbuseMu, reportKey, now) {
 					if err := db.RecordAuditEventFromSourceWithUserAgent("security", "security.rate_limit_exceeded", auditRequestSource(r), requestIP(r.RemoteAddr), r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"limit": "api_abuse", "class": class, "scope": "token"}, false); err != nil {
 						log.Printf("WARN could not record token-abuse audit event")
 					}
-					if currentConfig.Server.Security.AbuseDetection.AutoAlert {
-						notifyAbuse(requestIP(r.RemoteAddr), "token-scoped API abuse; reference "+reportKey)
-					}
+					notifyAbuse(requestIP(r.RemoteAddr), "token-scoped API abuse; reference "+reportKey)
 				}
 			}
 			if ipFlooded {
-				if currentConfig.Server.Security.AbuseDetection.AutoBlockIP {
-					writeRequestLimitError(w, r, http.StatusForbidden, "FORBIDDEN", "web.error.request_blocked_message")
-				} else {
-					window, err := time.ParseDuration(currentConfig.Server.Security.AbuseDetection.RequestFlood.Window)
-					if err != nil || window <= 0 {
-						window = time.Minute
-					}
-					writeLimited(w, r, window)
-				}
+				writeRequestLimitError(w, r, http.StatusForbidden, "FORBIDDEN", "web.error.request_blocked_message")
 				return
 			}
 			if tokenAbuseErr != nil {
@@ -240,9 +238,26 @@ func consumeTokenAbuse(db *database.DB, identity, class string, limit config.Rat
 	if db == nil || !strings.HasPrefix(identity, "token:") || limit.Requests <= 0 {
 		return 0, false, nil
 	}
-	threshold := abuseThreshold(limit.Requests, 10)
-	wait, err := db.ConsumeRateLimit(identity, "api_abuse:"+class, threshold, time.Minute, now)
-	return wait, wait > 0, err
+	throttleWait, err := db.CheckRateLimit(identity, "api_abuse:throttle", 1, tokenAbuseThrottleDuration, now)
+	if err != nil {
+		return 0, false, err
+	}
+	if throttleWait > 0 {
+		return throttleWait, true, nil
+	}
+	threshold := abuseThreshold(normalizedClassRequests(limit, requestFloodWindow), requestFloodMultiplier)
+	wait, err := db.ConsumeRateLimit(identity, "api_abuse:"+class, threshold, requestFloodWindow, now)
+	if err != nil || wait <= 0 {
+		return wait, wait > 0, err
+	}
+	throttleWait, err = db.ConsumeRateLimit(identity, "api_abuse:throttle", 1, tokenAbuseThrottleDuration, now)
+	if err != nil {
+		return 0, false, err
+	}
+	if throttleWait > 0 {
+		return throttleWait, true, nil
+	}
+	return tokenAbuseThrottleDuration, true, nil
 }
 
 func abuseThreshold(requests, multiplier int) int {
@@ -256,9 +271,31 @@ func abuseThreshold(requests, multiplier int) int {
 	return requests * multiplier
 }
 
-func tokenAbuseReportKey(identity, class string) string {
+func normalizedClassRequests(limit config.RateLimitRule, window time.Duration) int {
+	if limit.Requests <= 0 || limit.Window <= 0 || window <= 0 {
+		return 0
+	}
+	maximum := int(^uint(0) >> 1)
+	requestCount := int64(limit.Requests)
+	windowSeconds := int64(limit.Window)
+	windowTarget := int64(window / time.Second)
+	if windowTarget <= 0 || requestCount > int64(maximum)/windowTarget {
+		return maximum
+	}
+	numerator := requestCount * windowTarget
+	normalized := numerator / windowSeconds
+	if numerator%windowSeconds != 0 {
+		normalized++
+	}
+	if normalized > int64(maximum) {
+		return maximum
+	}
+	return int(normalized)
+}
+
+func tokenAbuseReportKey(identity string) string {
 	digest := sha256.Sum256([]byte(identity))
-	return "token:" + hex.EncodeToString(digest[:8]) + ":" + class
+	return "token:" + hex.EncodeToString(digest[:8])
 }
 
 func markTokenAbuseReported(reported map[string]time.Time, mu *sync.Mutex, key string, now time.Time) bool {
@@ -277,7 +314,7 @@ func markTokenAbuseReported(reported map[string]time.Time, mu *sync.Mutex, key s
 			return false
 		}
 	}
-	reported[key] = now.Add(time.Minute)
+	reported[key] = now.Add(tokenAbuseAlertInterval)
 	return true
 }
 
@@ -285,25 +322,16 @@ func blockRequestFlood(db *database.DB, cfg *config.ServerConfig, r *http.Reques
 	if db == nil || cfg == nil || r == nil || requestIsAllowlisted(r) || limit.Requests <= 0 || limit.Window <= 0 {
 		return false
 	}
-	settings := cfg.Server.Security.AbuseDetection
-	window, err := time.ParseDuration(settings.RequestFlood.Window)
-	if err != nil || window <= 0 {
-		window = time.Minute
-	}
-	multiplier := settings.RequestFlood.Multiplier
-	if multiplier < 1 {
-		multiplier = 10
-	}
 	clientIP := requestIP(r.RemoteAddr)
 	clientKey := "ip:" + clientIP
-	threshold := abuseThreshold(limit.Requests, multiplier)
+	threshold := abuseThreshold(normalizedClassRequests(limit, requestFloodWindow), requestFloodMultiplier)
 	flooded := false
-	if wait, consumeErr := db.ConsumeRateLimit(clientKey, "abuse:"+class, threshold, window, now); consumeErr == nil && wait > 0 {
+	if wait, consumeErr := db.ConsumeRateLimit(clientKey, "abuse:"+class, threshold, requestFloodWindow, now); consumeErr == nil && wait > 0 {
 		flooded = true
 	}
 	if cfg.Server.RateLimit.GlobalBurst > 0 {
-		globalThreshold := abuseThreshold(cfg.Server.RateLimit.GlobalBurst, multiplier)
-		if wait, consumeErr := db.ConsumeRateLimit(clientKey, "abuse:global", globalThreshold, window, now); consumeErr == nil && wait > 0 {
+		globalThreshold := abuseThreshold(cfg.Server.RateLimit.GlobalBurst, requestFloodMultiplier)
+		if wait, consumeErr := db.ConsumeRateLimit(clientKey, "abuse:global", globalThreshold, requestFloodWindow, now); consumeErr == nil && wait > 0 {
 			flooded = true
 		}
 	}
@@ -316,40 +344,27 @@ func blockRequestFlood(db *database.DB, cfg *config.ServerConfig, r *http.Reques
 			if err := db.RecordAuditEventFromSourceWithUserAgent("security", "security.suspicious_activity", auditRequestSource(r), "tor", r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"activity": "request flood", "action": "throttled"}, false); err != nil {
 				log.Printf("WARN could not record Tor request-flood audit event")
 			}
-			if settings.AutoAlert && alert != nil {
+			if alert != nil {
 				alert("tor", "request flood detected and throttled on Tor")
 			}
 		}
 		return true
 	}
-	blockDuration, err := time.ParseDuration(settings.RequestFlood.BlockDuration)
-	if err != nil || blockDuration <= 0 {
-		blockDuration = time.Hour
-	}
-	if !settings.AutoBlockIP {
-		if err := db.RecordAuditEventFromSourceWithUserAgent("security", "security.rate_limit_exceeded", auditRequestSource(r), clientIP, r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"limit": "request_flood", "class": class}, false); err != nil {
-			log.Printf("WARN could not record request-flood throttle audit event")
-		}
-		if settings.AutoAlert && alert != nil {
-			alert(address, "request flood throttled")
-		}
-		return true
-	}
-	created, err := db.AddTemporaryIPBlock(address, "request flood", now, now.Add(blockDuration))
+	created, err := db.AddTemporaryIPBlock(address, "request flood", now, now.Add(requestFloodBlockDuration))
 	if err != nil {
 		log.Printf("WARN could not persist request-flood IP block")
 		return false
 	}
 	if created {
-		if err := db.RecordAuditEventFromSourceWithUserAgent("security", "abuse.request_flood", auditRequestSource(r), address, r.UserAgent(), "ip", address, map[string]any{"class": class, "duration_seconds": int64(blockDuration.Seconds())}, false); err != nil {
+		if err := db.RecordAuditEventFromSourceWithUserAgent("security", "abuse.request_flood", auditRequestSource(r), address, r.UserAgent(), "ip", address, map[string]any{"class": class, "duration_seconds": int64(requestFloodBlockDuration.Seconds())}, false); err != nil {
 			log.Printf("WARN could not record request-flood audit event")
 		}
-		if err := db.RecordAuditEventFromSourceWithUserAgent("security", "security.ip_blocked", auditRequestSource(r), address, r.UserAgent(), "ip", address, map[string]any{"reason": "request flood", "duration_seconds": int64(blockDuration.Seconds())}, false); err != nil {
+		if err := db.RecordAuditEventFromSourceWithUserAgent("security", "security.ip_blocked", auditRequestSource(r), address, r.UserAgent(), "ip", address, map[string]any{"reason": "request flood", "duration_seconds": int64(requestFloodBlockDuration.Seconds())}, false); err != nil {
 			log.Printf("WARN could not record IP block audit event")
 		}
 		log.Printf("WARN security request-flood IP block created")
-		if settings.AutoAlert && alert != nil {
-			alert(address, "IP blocked: request flood blocked for "+blockDuration.String())
+		if alert != nil {
+			alert(address, "IP blocked: request flood blocked for "+requestFloodBlockDuration.String())
 		}
 	}
 	return true
@@ -447,6 +462,9 @@ func (s *Server) strictOwnerID(r *http.Request, allowCookie bool) string {
 }
 
 func (s *Server) enforceStrictRateLimitWithIdentity(w http.ResponseWriter, r *http.Request, identity string) bool {
+	if requestIsAllowlisted(r) {
+		return true
+	}
 	cfg := s.configSnapshot()
 	if cfg == nil || s.db == nil {
 		writeRequestLimitError(w, r, http.StatusServiceUnavailable, "RATE_LIMIT_UNAVAILABLE", "errors.service_unavailable")
@@ -530,12 +548,12 @@ func rateLimitIdentity(db *database.DB, cfg *config.ServerConfig, r *http.Reques
 				provided := []byte(tokenHash(raw))
 				expected := []byte(tokenHash(cfg.Secrets.Server.Token))
 				if operatorTokenUsable(cfg) && subtle.ConstantTimeCompare(provided, expected) == 1 {
-					return "token:operator"
+					return "token:" + tokenHash(raw)
 				}
 			}
 			if strings.HasPrefix(raw, "own_") {
 				if token, err := db.APITokenByHash(tokenHash(raw)); err == nil && token.ActiveAt(time.Now()) {
-					return "token:" + token.ID
+					return "token:" + tokenHash(raw)
 				}
 			}
 		}

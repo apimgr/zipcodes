@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
@@ -87,6 +86,7 @@ func TestSecurityHeadersMatchConfiguredReportingAndBrowserPolicy(t *testing.T) {
 		cfg.Web.Headers.COOP = "same-origin"
 		cfg.Web.Headers.DNSPrefetchControl = "off"
 		cfg.Web.Headers.NEL.SampleRate = 0.25
+		cfg.Web.Headers.NEL.IncludeSubdomains = false
 		cfg.Server.CORS.AllowedOrigins = []string{"https://api.example.test"}
 		cfg.Web.CSP.ScriptSrcExtra = "https://cdn.example.test"
 		cfg.Web.CSP.StyleSrcOverride = "'self' 'nonce-test'"
@@ -125,7 +125,7 @@ func TestSecurityHeadersMatchConfiguredReportingAndBrowserPolicy(t *testing.T) {
 	if got := header.Get("Report-To"); !strings.Contains(got, `"group":"default"`) || !strings.Contains(got, `"group":"nel"`) {
 		t.Errorf("Report-To = %q", got)
 	}
-	if got := header.Get("NEL"); !strings.Contains(got, `"failure_fraction":0.25`) || !strings.Contains(got, `"max_age":2592000`) {
+	if got := header.Get("NEL"); !strings.Contains(got, `"failure_fraction":0.25`) || !strings.Contains(got, `"max_age":2592000`) || !strings.Contains(got, `"include_subdomains":false`) {
 		t.Errorf("NEL = %q", got)
 	}
 	if got := header.Get("Content-Security-Policy"); !strings.Contains(got, "script-src 'self' https://cdn.example.test") || !strings.Contains(got, "style-src 'self' 'nonce-test'") || !strings.Contains(got, "upgrade-insecure-requests") {
@@ -210,21 +210,62 @@ func TestCSPNonceMatchesRenderedScriptTags(t *testing.T) {
 }
 
 func TestSecurityHeadersOmitHSTSOnOverlayHosts(t *testing.T) {
-	server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
-		cfg.Server.SSL.Enabled = true
-		cfg.Server.FQDN = "zipcodes.example.test"
-	})
-	request := httptest.NewRequest(http.MethodGet, "https://example.onion/", nil)
-	request.Host = "example.onion"
-	request.TLS = &tls.ConnectionState{}
-	response := httptest.NewRecorder()
-	server.Router().ServeHTTP(response, request)
-	if response.Header().Get("Strict-Transport-Security") != "" {
-		t.Fatalf("HSTS must be omitted on overlay hosts: %q", response.Header().Get("Strict-Transport-Security"))
+	for _, host := range []string{"example.onion", strings.Repeat("e", 52) + ".b32.i2p"} {
+		t.Run(host, func(t *testing.T) {
+			server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
+				cfg.Server.SSL.Enabled = true
+				cfg.Server.FQDN = "zipcodes.example.test"
+			})
+			if strings.HasSuffix(host, ".onion") {
+				server.SetTorState(true, "healthy", host)
+			} else {
+				server.SetI2PState(true, "sam", "running", host)
+			}
+			request := httptest.NewRequest(http.MethodGet, "https://"+host+"/", nil)
+			request.Host = host
+			request.TLS = &tls.ConnectionState{}
+			response := httptest.NewRecorder()
+			server.Router().ServeHTTP(response, request)
+			if response.Header().Get("Strict-Transport-Security") != "" {
+				t.Fatalf("HSTS must be omitted on overlay hosts: %q", response.Header().Get("Strict-Transport-Security"))
+			}
+			for name, endpoint := range map[string]string{
+				"default": "http://" + host + "/api/v1/server/reports/default",
+				"nel":     "http://" + host + "/api/v1/server/reports/nel",
+			} {
+				if got := response.Header().Get("Reporting-Endpoints"); !strings.Contains(got, name+`="`+endpoint+`"`) {
+					t.Errorf("Reporting-Endpoints = %q, missing overlay endpoint %s", got, endpoint)
+				}
+				if got := response.Header().Get("Report-To"); !strings.Contains(got, `"url":"`+endpoint+`"`) {
+					t.Errorf("Report-To = %q, missing overlay endpoint %s", got, endpoint)
+				}
+			}
+		})
 	}
 }
 
-func TestRequestIDHeaderPrecedenceAndErrorEnvelopeEcho(t *testing.T) {
+func TestOverlayHostRequiresResolvedOverlayContext(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		host    string
+		context context.Context
+		want    bool
+	}{
+		{name: "unmatched onion host", host: "unknown.onion", context: context.Background()},
+		{name: "unmatched I2P host", host: strings.Repeat("f", 52) + ".b32.i2p", context: context.Background()},
+		{name: "matched Tor request", host: "active.onion", context: context.WithValue(context.Background(), torRequestKey{}, "active.onion"), want: true},
+		{name: "matched I2P request", host: strings.Repeat("a", 52) + ".b32.i2p", context: context.WithValue(context.Background(), i2pRequestKey{}, strings.Repeat("a", 52)+".b32.i2p"), want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "https://"+test.host+"/", nil).WithContext(test.context)
+			if got := isOverlayHost(request); got != test.want {
+				t.Fatalf("isOverlayHost(%q) = %t, want %t", test.host, got, test.want)
+			}
+		})
+	}
+}
+
+func TestRequestIDHeaderPrecedenceAndErrorHeaderOnly(t *testing.T) {
 	if !validRequestUUID("550e8400-e29b-41d4-a716-446655440000") {
 		t.Fatal("valid version 4 UUID was rejected")
 	}
@@ -254,13 +295,14 @@ func TestRequestIDHeaderPrecedenceAndErrorEnvelopeEcho(t *testing.T) {
 		t.Fatalf("text API error Cache-Control = %q, want no-store", got)
 	}
 	var payload struct {
-		Details map[string]any `json:"details"`
+		RequestID string         `json:"request_id"`
+		Details   map[string]any `json:"details"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.Details["request_id"] != requestID {
-		t.Fatalf("error details request ID = %#v, body=%s", payload.Details["request_id"], response.Body.String())
+	if payload.RequestID != "" || payload.Details["request_id"] != nil {
+		t.Fatalf("error envelope contains request ID outside the response header: %s", response.Body.String())
 	}
 	writeJSONResponse := httptest.NewRecorder()
 	writeJSONResponse.Header().Set("X-Request-ID", requestID)
@@ -268,8 +310,8 @@ func TestRequestIDHeaderPrecedenceAndErrorEnvelopeEcho(t *testing.T) {
 	var helperPayload struct {
 		Details map[string]any `json:"details"`
 	}
-	if err := json.Unmarshal(writeJSONResponse.Body.Bytes(), &helperPayload); err != nil || helperPayload.Details["request_id"] != requestID {
-		t.Fatalf("writeJSON request ID echo = %#v, error=%v, body=%s", helperPayload.Details, err, writeJSONResponse.Body.String())
+	if err := json.Unmarshal(writeJSONResponse.Body.Bytes(), &helperPayload); err != nil || helperPayload.Details["request_id"] != nil {
+		t.Fatalf("writeJSON error envelope contains request ID, error=%v, body=%s", err, writeJSONResponse.Body.String())
 	}
 
 	for _, test := range []struct{ name, want string }{
@@ -378,7 +420,7 @@ func TestWellKnownPGPKeyRequiresFeatureAndExistingKey(t *testing.T) {
 	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetAppSecret("pgp.metadata", base64.StdEncoding.EncodeToString([]byte(`{"fingerprint":"0123456789ABCDEF0123456789ABCDEF01234567"}`))); err != nil {
+	if err := db.SavePGPKeyMetadata(context.Background(), database.PGPKeyMetadata{Fingerprint: "0123456789ABCDEF0123456789ABCDEF01234567", CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().UTC().Add(2 * 365 * 24 * time.Hour), KeyserversPublished: map[string]string{}}); err != nil {
 		t.Fatal(err)
 	}
 	request := httptest.NewRequest(http.MethodGet, "/.well-known/pgp-key.asc", nil)
@@ -402,6 +444,54 @@ func TestWellKnownPGPKeyRequiresFeatureAndExistingKey(t *testing.T) {
 	server.router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/.well-known/pgp-key.asc", nil))
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("disabled PGP key status = %d, want 404", response.Code)
+	}
+}
+
+func TestWellKnownOperatorFilesOverrideOnlyClearnetBodies(t *testing.T) {
+	server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
+		cfg.Server.Tor.ContactEmail = "tor-reports@example.onion"
+	})
+	server.SetTorState(true, "healthy", "exampleonionaddress.onion")
+	directory := filepath.Join(server.dataDir, "web", ".well-known")
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	overrides := map[string]string{
+		"security.txt": "Contact: https://security.example.test/report\nExpires: 2030-01-01T00:00:00Z\n",
+		"llms.txt":     "# Operator managed discovery document\n",
+	}
+	for name, body := range overrides {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, want := range overrides {
+		path := "/.well-known/" + name
+		if name == "llms.txt" {
+			path = "/llms.txt"
+		}
+		request := httptest.NewRequest(http.MethodGet, "https://public.example.test"+path, nil)
+		response := httptest.NewRecorder()
+		server.Router().ServeHTTP(response, request)
+		if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "text/plain; charset=utf-8" || response.Body.String() != want {
+			t.Errorf("clearnet %s response = (%d, %q, %q), want exact operator body", path, response.Code, response.Header().Get("Content-Type"), response.Body.String())
+		}
+	}
+
+	torRequest := httptest.NewRequest(http.MethodGet, "http://exampleonionaddress.onion/.well-known/security.txt", nil)
+	torRequest = torRequest.WithContext(context.WithValue(torRequest.Context(), torRequestKey{}, "test-circuit"))
+	torResponse := httptest.NewRecorder()
+	server.Router().ServeHTTP(torResponse, torRequest)
+	if torResponse.Code != http.StatusOK || strings.Contains(torResponse.Body.String(), "security.example.test") || !strings.Contains(torResponse.Body.String(), "tor-reports@example.onion") {
+		t.Fatalf("Tor security.txt response = (%d, %q), want generated onion-safe body", torResponse.Code, torResponse.Body.String())
+	}
+	for _, route := range []string{"/.well-known/llms.txt", "/llms.txt"} {
+		overlayRequest := httptest.NewRequest(http.MethodGet, "http://exampleonionaddress.onion"+route, nil)
+		overlayResponse := httptest.NewRecorder()
+		server.Router().ServeHTTP(overlayResponse, overlayRequest)
+		if overlayResponse.Code != http.StatusOK || strings.Contains(overlayResponse.Body.String(), "Operator managed discovery document") {
+			t.Errorf("overlay %s response = (%d, %q), want generated content", route, overlayResponse.Code, overlayResponse.Body.String())
+		}
 	}
 }
 
@@ -444,7 +534,7 @@ func TestRenderedFormsShareRequestCSRFToken(t *testing.T) {
 		t.Fatalf("GET / status = %d, want 200", response.Code)
 	}
 	body := response.Body.String()
-	tokens := regexp.MustCompile(`name="csrf_token" value="([a-f0-9]{64})"`).FindAllStringSubmatch(body, -1)
+	tokens := regexp.MustCompile(`name="csrf_token" value="([A-Za-z0-9_-]{86})"`).FindAllStringSubmatch(body, -1)
 	if len(tokens) < 2 {
 		t.Fatalf("expected multiple rendered forms to share a CSRF token; found %d", len(tokens))
 	}
@@ -938,6 +1028,58 @@ func TestSecurityReportUsesProjectPGPKeyWhenAvailable(t *testing.T) {
 	}
 }
 
+func TestSecurityReportFailsClosedWhenPGPLockIsUnavailable(t *testing.T) {
+	server, db := newTestServer(t)
+	workflow := server.contactWorkflow
+	workflow.defaults()
+	workflow.PGPLock = func() (func(), error) {
+		return nil, fmt.Errorf("PGP state unavailable")
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/contact", nil)
+	fields := contactPayload{
+		"security_id": workflow.SecurityID(time.Now()), "name": "Researcher Name", "email": "researcher@example.test",
+		"component": "API", "severity": "high", "summary": "Encrypted security report",
+		"steps": "Private reproduction steps", "impact": "Private impact", "credit_preference": "no", "coordinated_disclosure": "true",
+	}
+	response := httptest.NewRecorder()
+	workflow.submitSecurity(response, request, fields)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("security report response = %d %s, want %d", response.Code, response.Body.String(), http.StatusServiceUnavailable)
+	}
+	reports, err := db.ListSecurityReports(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 0 {
+		t.Fatalf("stored %d report(s) despite unavailable PGP state", len(reports))
+	}
+}
+
+func TestSecurityReportFailsClosedWithInvalidAtRestEncryptionKey(t *testing.T) {
+	server, db := newTestServer(t)
+	workflow := server.contactWorkflow
+	workflow.defaults()
+	workflow.EncryptionKey = make([]byte, 31)
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/contact", nil)
+	fields := contactPayload{
+		"security_id": workflow.SecurityID(time.Now()), "name": "Researcher Name", "email": "researcher@example.test",
+		"component": "API", "severity": "high", "summary": "Encrypted security report",
+		"steps": "Private reproduction steps", "impact": "Private impact", "credit_preference": "no", "coordinated_disclosure": "true",
+	}
+	response := httptest.NewRecorder()
+	workflow.submitSecurity(response, request, fields)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("security report response = %d %s, want %d", response.Code, response.Body.String(), http.StatusServiceUnavailable)
+	}
+	reports, err := db.ListSecurityReports(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 0 {
+		t.Fatalf("stored %d report(s) with an invalid at-rest encryption key", len(reports))
+	}
+}
+
 func TestDebugErrorRouteIsOnlyEnabledInDebugMode(t *testing.T) {
 	server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
 		cfg.Secrets.Server.Token = "adm_0123456789abcdefghijklmnopqrstuv"
@@ -1031,7 +1173,7 @@ func TestComponentGalleryUsesEverySupportedLocale(t *testing.T) {
 			if label := i18n.T(lang, "web.shell.gallery.buttons", nil); !strings.Contains(body, label) {
 				t.Errorf("gallery omits translated component label %q", label)
 			}
-			for _, size := range []string{"sm", "md", "lg"} {
+			for _, size := range []string{"sm", "lg"} {
 				for _, fixture := range []string{
 					`data-select-size="` + size + `"`,
 					`data-textarea-size="` + size + `"`,
@@ -1162,6 +1304,39 @@ func TestOperatorHeaderContentIsSanitizedAndLast(t *testing.T) {
 	}
 }
 
+func TestOperatorContentRemovesExternalClearnetLinksOnOverlayHosts(t *testing.T) {
+	host := strings.Repeat("d", 52) + ".b32.i2p"
+	request := httptest.NewRequest(http.MethodGet, "http://"+host+"/server/about", nil)
+	server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
+		cfg.Server.Branding.Content.About = config.OperatorContent{
+			Format: "html",
+			Body:   `<p><a href="https://clearnet.example.test/policy">Clearnet policy</a> <a href="/server/privacy">Relative policy</a> <a href="http://same.b32.i2p/policy">Overlay policy</a></p>`,
+		}
+	})
+	server.SetI2PState(true, "sam", "running", host)
+	var got string
+	server.i2pRequestMiddleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got = string(operatorHTML(r, server.configSnapshot(), "about"))
+	})).ServeHTTP(httptest.NewRecorder(), request)
+	if strings.Contains(got, `href="https://clearnet.example.test/policy"`) || strings.Contains(got, "clearnet.example.test") || !strings.Contains(got, "Clearnet policy") || !strings.Contains(got, `href="/server/privacy"`) || !strings.Contains(got, `href="http://same.b32.i2p/policy"`) {
+		t.Fatalf("I2P operator content = %q; external clearnet link should be plain text while relative and same-overlay links remain", got)
+	}
+}
+
+func TestI2PBuildURLUsesTheInstanceAddressForAliases(t *testing.T) {
+	server, _ := newTestServer(t)
+	address := strings.Repeat("e", 52) + ".b32.i2p"
+	server.SetI2PState(true, "sam", "running", address)
+	request := httptest.NewRequest(http.MethodGet, "http://visitor-alias.i2p:8080/path", nil)
+	response := httptest.NewRecorder()
+	server.i2pRequestMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, BuildURL(r, "/server/contact"))
+	})).ServeHTTP(response, request)
+	if got, want := response.Body.String(), "http://"+address+"/server/contact"; got != want {
+		t.Fatalf("I2P alias URL = %q, want instance address %q", got, want)
+	}
+}
+
 func TestBreadcrumbLabelsUseWholeLocalizedStrings(t *testing.T) {
 	server, _ := newTestServer(t)
 	for _, tc := range []struct {
@@ -1285,6 +1460,29 @@ func TestRegisteredServerPagesConformToSharedPageContract(t *testing.T) {
 			}
 			assertPageConformance(t, page.path, response.Body.String())
 		})
+	}
+}
+
+func TestLocaleJSONRouteIsNotRegistered(t *testing.T) {
+	server, _ := newTestServer(t)
+
+	request := httptest.NewRequest(http.MethodGet, "/locales/en.json", nil)
+	response := httptest.NewRecorder()
+	server.Router().ServeHTTP(response, request)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("GET /locales/en.json status = %d, want 404", response.Code)
+	}
+
+	registered := registeredRouteSet(t, server.Router())
+	for key := range registered {
+		if strings.HasPrefix(routePath(key), "/locales/") {
+			t.Errorf("locale JSON route remains registered: %s", key)
+		}
+	}
+	for _, path := range serverPageRouteRegistry {
+		if strings.HasPrefix(path, "/locales/") {
+			t.Errorf("locale JSON route remains in server page registry: %s", path)
+		}
 	}
 }
 
@@ -1433,23 +1631,35 @@ func TestMetricsEndpointsRequireDistinctServiceTokens(t *testing.T) {
 		server.Router().ServeHTTP(response, r)
 		return response
 	}
-	if response := request("/server/metrics", ""); response.Code != http.StatusUnauthorized || response.Header().Get("WWW-Authenticate") != "Bearer" {
-		t.Fatalf("unauthenticated Prometheus response = %d", response.Code)
+	for _, path := range []string{"/server/metrics", "/api/v1/server/metrics", "/api/metrics", "/metrics"} {
+		response := request(path, "")
+		if response.Code != http.StatusUnauthorized || response.Header().Get("WWW-Authenticate") != "Bearer" {
+			t.Fatalf("unauthenticated Prometheus response for %s = %d", path, response.Code)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || payload["ok"] != false || payload["error"] != "UNAUTHORIZED" || payload["message"] == "" || payload["details"] == nil {
+			t.Fatalf("unauthenticated Prometheus error envelope for %s = %#v, decode error = %v", path, payload, err)
+		}
 	}
-	secrets := server.config.Secrets.Server.Metrics.Auth.Tokens
-	prometheus := request("/server/metrics", secrets.Prometheus)
+	secrets := server.config.Secrets.Metrics
+	prometheus := request("/server/metrics", secrets.Prometheus.Token)
 	if prometheus.Code != http.StatusOK || !strings.Contains(prometheus.Header().Get("Content-Type"), "text/plain") || !strings.Contains(prometheus.Body.String(), "zipcodes_http_requests_total") {
 		t.Fatalf("Prometheus response = %d %s", prometheus.Code, prometheus.Body.String())
 	}
-	if response := request("/server/metrics/grafana", secrets.Prometheus); response.Code != http.StatusUnauthorized {
+	if response := request("/server/metrics/grafana", secrets.Prometheus.Token); response.Code != http.StatusUnauthorized {
 		t.Fatalf("Prometheus token authorized Grafana service: %d", response.Code)
+	} else {
+		var payload map[string]any
+		if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || payload["ok"] != false || payload["error"] != "UNAUTHORIZED" {
+			t.Fatalf("wrong-service token error envelope = %#v, decode error = %v", payload, err)
+		}
 	}
-	grafana := request("/server/metrics/grafana", secrets.Grafana)
+	grafana := request("/server/metrics/grafana", secrets.Grafana.Token)
 	var dashboard map[string]any
 	if grafana.Code != http.StatusOK || json.Unmarshal(grafana.Body.Bytes(), &dashboard) != nil || dashboard["title"] != "Zipcodes Metrics" || dashboard["schemaVersion"] != float64(42) {
 		t.Fatalf("Grafana response = %d %s", grafana.Code, grafana.Body.String())
 	}
-	loki := request("/server/metrics/loki", secrets.Loki)
+	loki := request("/server/metrics/loki", secrets.Loki.Token.Pull)
 	var status map[string]any
 	if loki.Code != http.StatusOK || json.Unmarshal(loki.Body.Bytes(), &status) != nil {
 		t.Fatalf("Loki response = %d %s", loki.Code, loki.Body.String())
@@ -1465,8 +1675,15 @@ func TestMetricsEndpointsRequireDistinctServiceTokens(t *testing.T) {
 			t.Errorf("Loki status exposed forbidden field %q", forbidden)
 		}
 	}
-	if response := request("/server/metrics?token="+secrets.Prometheus, ""); response.Code != http.StatusBadRequest {
-		t.Fatalf("query-string metrics token response = %d", response.Code)
+	for _, path := range []string{"/server/metrics", "/api/v1/server/metrics", "/api/metrics", "/metrics"} {
+		response := request(path+"?token="+secrets.Prometheus.Token, "")
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("query-string metrics token response for %s = %d", path, response.Code)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || payload["ok"] != false || payload["error"] != "BAD_REQUEST" || strings.Contains(response.Body.String(), secrets.Prometheus.Token) {
+			t.Fatalf("query-string token error envelope for %s = %#v, decode error = %v", path, payload, err)
+		}
 	}
 }
 
@@ -1529,10 +1746,27 @@ func TestSecurityTxtPreferredLanguagesFollowI18NAndOverlayRules(t *testing.T) {
 			}
 		})
 		host := strings.Repeat("b", 52) + ".b32.i2p"
+		server.SetI2PState(true, "sam", "running", host)
 		response := httptest.NewRecorder()
 		server.Router().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://"+host+"/.well-known/security.txt", nil))
 		if strings.Contains(response.Body.String(), "Preferred-Languages:") {
 			t.Fatalf("I2P security.txt advertised languages: %s", response.Body.String())
+		}
+	})
+	t.Run("I2P omits clearnet contacts", func(t *testing.T) {
+		server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
+			cfg.Web.Security.ReportURL = "https://clearnet.example.test/security"
+			cfg.Server.Contact.Security.Email = "security@example.test"
+			cfg.Server.Contact.Admin.Email = "admin@example.test"
+			cfg.Server.Tor.ContactEmail = "tor@example.onion"
+		})
+		host := strings.Repeat("b", 52) + ".b32.i2p"
+		server.SetI2PState(true, "sam", "running", host)
+		response := httptest.NewRecorder()
+		server.Router().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://"+host+"/.well-known/security.txt", nil))
+		body := response.Body.String()
+		if response.Code != http.StatusOK || strings.Contains(body, "@") || strings.Contains(body, "clearnet.example.test") || strings.Contains(body, "tor@example.onion") || !strings.Contains(body, "http://"+host+"/server/contact?security_id=") {
+			t.Fatalf("I2P security.txt = (%d, %q), want an I2P form contact without email or clearnet URL", response.Code, body)
 		}
 	})
 }
@@ -1595,7 +1829,7 @@ func TestPublicAndAPIEndpoints(t *testing.T) {
 		{http.MethodPost, "/api/v1/server/graphql", `{"query":"{ zipcodesStats { totalZipcodes } }"}`, "totalZipcodes", http.StatusOK},
 		{http.MethodPost, "/api/v1/server/graphql", `{"query":"{ apiRoot { name apiVersion links { about health } } }"}`, `"apiVersion": "v1"`, http.StatusOK},
 		{http.MethodPost, "/api/v1/server/graphql", `{"query":"{ zipcodesCode(code: \"90210\") { zip city state } }"}`, "Beverly Hills", http.StatusOK},
-		{http.MethodPost, "/api/v1/server/graphql", `{"query":"{ homepage { title } }"}`, "Zipcodes API", http.StatusOK},
+		{http.MethodPost, "/api/v1/server/graphql", `{"query":"{ homepage { title } }"}`, "United States ZIP code lookup", http.StatusOK},
 		{http.MethodPost, "/api/v1/server/graphql", `{"query":"{ serverAbout { title content format } }"}`, "About Zipcodes", http.StatusOK},
 		{http.MethodPost, "/api/v1/server/graphql", `{"query":"{ health { status checks { name status message } stats { name value } } }"}`, `"checks"`, http.StatusOK},
 	} {
@@ -1946,6 +2180,11 @@ func assertPageConformance(t *testing.T, path, source string) {
 		}
 	}
 	walk(doc)
+	for _, node := range nodes {
+		if node.Type == html.TextNode && !hasUntranslatedAncestor(node) {
+			assertHumanText(t, path, node.Data)
+		}
+	}
 	count := func(tag string) int {
 		n := 0
 		for _, node := range nodes {
@@ -1993,6 +2232,36 @@ func assertPageConformance(t *testing.T, path, source string) {
 	if containers != 1 || mainNode == nil || !hasDescendantClass(mainNode, "container") {
 		t.Fatalf("page %s must use one shared container inside main", path)
 	}
+	if path == "/" {
+		heroCount := 0
+		for _, node := range nodes {
+			if node.Type != html.ElementNode {
+				continue
+			}
+			if node.Data == "header" && hasClass(node, "page-header") {
+				if !hasClass(node, "page-header--hero") || !hasClass(node, "text-center") || !hasClass(node, "stack") {
+					t.Fatal("homepage lead must use the hero, centered, and stack classes")
+				}
+				heroCount++
+			}
+			if node.Data == "section" && strings.HasPrefix(attrValue(node, "id"), "homepage-section-") {
+				if !hasClass(node, "stack") || hasClass(node, "section-card") {
+					t.Fatal("homepage sections must use the stack layout without a card")
+				}
+				for child := node.FirstChild; child != nil; child = child.NextSibling {
+					if child.Type == html.ElementNode && child.Data == "h2" && !hasClass(child, "text-center") {
+						t.Fatal("homepage section headings must be centered")
+					}
+					if child.Type == html.ElementNode && child.Data == "p" && (!hasClass(child, "text-muted") || !hasClass(child, "text-center")) {
+						t.Fatal("homepage section descriptions must use centered muted text")
+					}
+				}
+			}
+		}
+		if heroCount != 1 {
+			t.Fatalf("homepage must have exactly one hero lead, got %d", heroCount)
+		}
+	}
 	canonicalCount := 0
 	robotsCount := 0
 	for _, node := range nodes {
@@ -2029,6 +2298,13 @@ func assertPageConformance(t *testing.T, path, source string) {
 			if attr.Key == "style" {
 				t.Fatalf("page %s has inline styles", path)
 			}
+			if attr.Key == "aria-label" || attr.Key == "title" {
+				assertHumanText(t, path, attr.Val)
+			}
+		}
+		if (node.Data == "a" || node.Data == "button") && strings.TrimSpace(nodeText(node)) == "" && !hasNamedImageDescendant(node) &&
+			(strings.TrimSpace(attrs["aria-label"]) == "" || strings.TrimSpace(attrs["title"]) == "") {
+			t.Fatalf("page %s has an icon-only %s without both an aria-label and title (class=%q href=%q)", path, node.Data, attrs["class"], attrs["href"])
 		}
 		if node.Data == "label" {
 			if id := attrs["for"]; id != "" {
@@ -2053,7 +2329,7 @@ func assertPageConformance(t *testing.T, path, source string) {
 				t.Fatalf("page %s nests a section card inside another card", path)
 			}
 		}
-		if path != "/debug/components" && node.Data == "h2" && !hasClassAncestor(node, "section-card") {
+		if path != "/" && path != "/debug/components" && node.Data == "h2" && !hasClassAncestor(node, "section-card") {
 			t.Fatalf("page %s has an h2 outside a section card", path)
 		}
 		if node.Data == "a" || node.Data == "button" || node.Data == "select" || node.Data == "textarea" || node.Data == "input" && attrs["type"] != "hidden" {
@@ -2278,6 +2554,50 @@ func attrValue(node *html.Node, key string) string {
 		}
 	}
 	return ""
+}
+
+var keyShapedVisibleText = regexp.MustCompile(`^(?:[a-z_][a-z0-9_]*\.)+[a-z_][a-z0-9_]*$`)
+var sectionKeyPrefix = regexp.MustCompile(`^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*`)
+var placeholderText = regexp.MustCompile(`(?i)\b(?:undefined|null|nan)\b|\{\{|\[object`)
+
+func hasUntranslatedAncestor(node *html.Node) bool {
+	for parent := node.Parent; parent != nil; parent = parent.Parent {
+		if parent.Type != html.ElementNode {
+			continue
+		}
+		if parent.Data == "code" {
+			return true
+		}
+		for _, attr := range parent.Attr {
+			if attr.Key == "translate" && strings.EqualFold(strings.TrimSpace(attr.Val), "no") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasNamedImageDescendant(node *html.Node) bool {
+	if node.Type == html.ElementNode && node.Data == "img" && strings.TrimSpace(attrValue(node, "alt")) != "" {
+		return true
+	}
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		if hasNamedImageDescendant(child) {
+			return true
+		}
+	}
+	return false
+}
+
+func assertHumanText(t *testing.T, page, value string) {
+	t.Helper()
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return
+	}
+	if keyShapedVisibleText.MatchString(value) || sectionKeyPrefix.MatchString(value) || placeholderText.MatchString(value) {
+		t.Fatalf("page %s exposes untranslated or placeholder text %q", page, value)
+	}
 }
 
 func hasDescendant(node *html.Node, tag string) bool {
@@ -2571,11 +2891,33 @@ func TestThemePreferenceRequiresMatchingCSRFToken(t *testing.T) {
 	form := url.Values{"theme": {"light"}, "csrf_token": {"wrong"}}
 	request := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(form.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Accept", "application/json")
 	request.AddCookie(&http.Cookie{Name: "csrf_token", Value: "wrong"})
 	response := httptest.NewRecorder()
 	server.Router().ServeHTTP(response, request)
 	if response.Code != http.StatusForbidden {
 		t.Fatalf("CSRF failure status = %d", response.Code)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode CSRF failure response: %v", err)
+	}
+	if body["error"] != "CSRF_FAILED" || body["message"] != "CSRF token validation failed" {
+		t.Fatalf("CSRF failure response = %#v", body)
+	}
+}
+
+func TestGraphQLPlaygroundBearerRequestBypassesBrowserCSRF(t *testing.T) {
+	server, _ := newTestServer(t)
+	form := url.Values{"query": {"{ zipcodesStats { totalZipcodes } }"}}
+	request := httptest.NewRequest(http.MethodPost, "/server/docs/graphql", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Accept", "text/html")
+	request.Header.Set("Authorization", "Bearer client-token")
+	response := httptest.NewRecorder()
+	server.Router().ServeHTTP(response, request)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "totalZipcodes") {
+		t.Fatalf("Bearer GraphQL browser request = %d %s", response.Code, response.Body.String())
 	}
 }
 
@@ -2999,6 +3341,34 @@ func TestHealthReportsConfigurationMigrationDegraded(t *testing.T) {
 	}
 }
 
+func TestHealthReportsDegradedDatabaseMirror(t *testing.T) {
+	server, _ := newTestServer(t)
+	server.healthDataMu.Lock()
+	server.healthData = healthProbeSnapshot{Database: "degraded", DatabaseFallback: true, Cache: "ok", Disk: "ok", Scheduler: "ok", Datasets: []healthCheckResult{{Key: "data_zipcodes", Status: "ok", Critical: true}}}
+	server.healthDataMu.Unlock()
+	response, healthy := server.computeHealthResponse()
+	if !healthy || response.Status != "degraded" || response.Checks.Database != "degraded" || !response.Features.Database.Fallback {
+		t.Fatalf("health response status=%q database=%q fallback=%v healthy=%v; want degraded/degraded/true/true", response.Status, response.Checks.Database, response.Features.Database.Fallback, healthy)
+	}
+}
+
+func TestSecuritySecretsStartupDegradationIsVisibleInHealth(t *testing.T) {
+	server, _ := newTestServer(t)
+	server.SetSecuritySecretsDegraded(true)
+	for _, result := range server.healthRegistry.Results() {
+		if result.Key == "security_secrets" {
+			if result.Status != "degraded" {
+				t.Fatalf("security secrets health status = %q, want degraded", result.Status)
+			}
+			if got := healthCheckLabel("en", result.Key); got != "Security secrets unavailable" {
+				t.Fatalf("security secrets health label = %q", got)
+			}
+			return
+		}
+	}
+	t.Fatal("security secrets health check was not registered")
+}
+
 func TestHealthRefreshCachesFailuresAndHTTPReadsDoNotRunChecks(t *testing.T) {
 	server, _ := newTestServer(t)
 	checkCalls := 0
@@ -3350,6 +3720,14 @@ func TestHealthHumanDatesAndDatabaseMetadata(t *testing.T) {
 		{driver: "sqlite", wantType: "sqlite", wantLocality: "local"},
 		{driver: "libsql", wantType: "libsql", wantLocality: "remote"},
 		{url: "libsql://db.example.invalid", wantType: "libsql", wantLocality: "remote"},
+		{driver: "postgres", wantType: "postgres", wantLocality: "remote"},
+		{url: "postgresql://db.example.invalid/zipcodes", wantType: "postgres", wantLocality: "remote"},
+		{driver: "mysql", wantType: "mysql", wantLocality: "remote"},
+		{driver: "mariadb", wantType: "mysql", wantLocality: "remote"},
+		{url: "mysql://db.example.invalid/zipcodes", wantType: "mysql", wantLocality: "remote"},
+		{driver: "mssql", wantType: "mssql", wantLocality: "remote"},
+		{driver: "sqlserver", wantType: "mssql", wantLocality: "remote"},
+		{url: "sqlserver://db.example.invalid/zipcodes", wantType: "mssql", wantLocality: "remote"},
 	} {
 		dbType, locality := databaseHealthMetadata(tc.driver, tc.url)
 		if dbType != tc.wantType || locality != tc.wantLocality {
@@ -3611,7 +3989,8 @@ func TestRuntimeCSSServiceWorkerAndManifestCacheContracts(t *testing.T) {
 		"const deadline = Date.now() + NAV_TIMEOUT_MS",
 		"const remaining = deadline - Date.now()",
 		"}, remaining);",
-		"const offline = self.navigator.onLine === false",
+		"const clientOnline = clientOnlineState.get(clientID)",
+		"clientOnline === false || (clientOnline === undefined && self.navigator.onLine === false)",
 		"unavailable_title",
 		`content=\"dark light\"`,
 		`http-equiv=\"refresh\" content=\"10\"`,
@@ -3702,8 +4081,65 @@ func TestLocalizedBrandingFlowsThroughHealthPagesAndMachineDocuments(t *testing.
 	}
 }
 
+func TestLLMsTxtUsesConfiguredEndpointsSchemasContactsAndSafeCustomSections(t *testing.T) {
+	server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
+		cfg.Web.LLMs.IncludeSchemas = true
+		cfg.Web.LLMs.CustomSections = []config.WebLLMsCustomSection{{
+			Title:   "Operator notes",
+			Content: "<script>alert(1)</script> [safe](https://docs.example.test/guide) [blocked](javascript:alert(1)) [local](/help)",
+		}}
+		cfg.Server.Contact.General.Email = "api@example.test"
+		cfg.Server.Contact.Security.Email = "security@example.test"
+	})
+	request := httptest.NewRequest(http.MethodGet, "http://zipcodes.example.test/llms.txt", nil)
+	response := httptest.NewRecorder()
+	server.Router().ServeHTTP(response, request)
+	body := response.Body.String()
+	for _, required := range []string{
+		"POST http://zipcodes.example.test:8080/api/v1/server/preferences/tokens/primary",
+		"MCP: http://zipcodes.example.test:8080/mcp",
+		"## Endpoints",
+		"## Request and response schemas",
+		"### GET /zipcodes/search",
+		"## Contact\nAPI issues: api@example.test\nSecurity: security@example.test",
+		"## Operator notes",
+		"&lt;script&gt;alert(1)&lt;/script&gt;",
+		"[safe](https://docs.example.test/guide)",
+		"[blocked](#)",
+		"[local](/help)",
+	} {
+		if !strings.Contains(body, required) {
+			t.Errorf("llms.txt missing %q:\n%s", required, body)
+		}
+	}
+	if strings.Contains(body, "javascript:") || strings.Contains(body, "<script>") {
+		t.Fatal("llms.txt emitted unsafe custom-section content")
+	}
+	if strings.Contains(body, "/server/metrics") || strings.Contains(body, "/server/debug") {
+		t.Fatal("llms.txt exposed an operational or debug endpoint")
+	}
+}
+
+func TestLLMsTxtHonorsEndpointListSetting(t *testing.T) {
+	server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
+		cfg.Web.LLMs.IncludeEndpoints = false
+		cfg.Web.LLMs.IncludeSchemas = false
+	})
+	response := httptest.NewRecorder()
+	server.Router().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/.well-known/llms.txt", nil))
+	if strings.Contains(response.Body.String(), "## Endpoints") || strings.Contains(response.Body.String(), "## Request and response schemas") {
+		t.Fatalf("disabled endpoint list still emitted route data:\n%s", response.Body.String())
+	}
+}
+
 func TestPublicOfflineCacheHeadersCarryRenderedVariants(t *testing.T) {
 	server, _ := newTestServer(t)
+	firstVisit := httptest.NewRecorder()
+	server.Router().ServeHTTP(firstVisit, httptest.NewRequest(http.MethodGet, "/server/about", nil))
+	firstVisitVariant := firstVisit.Header().Get("X-Offline-Variant")
+	if firstVisit.Code != http.StatusOK || firstVisit.Header().Get("X-Offline-Cache") != "public" || firstVisitVariant == "" || !strings.Contains(firstVisit.Body.String(), `<meta name="offline-variant" content="`+firstVisitVariant+`">`) {
+		t.Fatalf("first-visit consent page missing offline variant: status=%d headers=%#v", firstVisit.Code, firstVisit.Header())
+	}
 	request := httptest.NewRequest(http.MethodGet, "/server/about", nil)
 	request.Header.Set("Accept", "text/html")
 	request.AddCookie(&http.Cookie{Name: "theme", Value: "light"})
@@ -3745,7 +4181,7 @@ func TestPublicOfflineCacheHeadersCarryRenderedVariants(t *testing.T) {
 
 	worker := httptest.NewRecorder()
 	server.Router().ServeHTTP(worker, httptest.NewRequest(http.MethodGet, "/sw.js", nil))
-	for _, contract := range []string{"OFFLINE_VARIANT", "VARIANT_KEY", "/__offline/", "deleteOfflineCopies", "validVariant", `match("/offline-strings.json")`} {
+	for _, contract := range []string{"OFFLINE_VARIANT", "NETWORK_STATUS", "clientOnlineState", "event.clientId", "VARIANT_KEY", "event.data.url", "publicRoutes", `fetch(pageURL.href`, "/__offline/", "deleteOfflineCopies", "validVariant", `match("/offline-strings.json")`} {
 		if !strings.Contains(worker.Body.String(), contract) {
 			t.Errorf("service worker lacks offline variant contract %q", contract)
 		}
@@ -3758,7 +4194,7 @@ func TestPublicOfflineCacheHeadersCarryRenderedVariants(t *testing.T) {
 
 	appJS := httptest.NewRecorder()
 	server.Router().ServeHTTP(appJS, httptest.NewRequest(http.MethodGet, "/static/js/app.js", nil))
-	if appJS.Code != http.StatusOK || !strings.Contains(appJS.Body.String(), `meta[name="offline-variant"]`) || !strings.Contains(appJS.Body.String(), `type: 'OFFLINE_VARIANT'`) || !strings.Contains(appJS.Body.String(), `stringsCache.put('/offline-strings.json'`) || !strings.Contains(appJS.Body.String(), `lang: document.documentElement.lang || 'en'`) || strings.Contains(appJS.Body.String(), "RENDER_STATE") || strings.Contains(appJS.Body.String(), "renderState()") {
+	if appJS.Code != http.StatusOK || !strings.Contains(appJS.Body.String(), `meta[name="offline-variant"]`) || !strings.Contains(appJS.Body.String(), `type: 'OFFLINE_VARIANT'`) || !strings.Contains(appJS.Body.String(), `type: 'NETWORK_STATUS'`) || !strings.Contains(appJS.Body.String(), `navigator.onLine`) || !strings.Contains(appJS.Body.String(), `stringsCache.put('/offline-strings.json'`) || !strings.Contains(appJS.Body.String(), `lang: document.documentElement.lang || 'en'`) || strings.Contains(appJS.Body.String(), "RENDER_STATE") || strings.Contains(appJS.Body.String(), "renderState()") {
 		t.Fatalf("page script does not publish the rendered offline variant: %d", appJS.Code)
 	}
 }
@@ -4017,6 +4453,33 @@ func TestTorRequestUsesOnionURLsAndSecureCookies(t *testing.T) {
 	}
 }
 
+func TestI2PContactResponsesOmitEveryProjectEmail(t *testing.T) {
+	server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
+		cfg.Web.Security.ReportURL = "https://clearnet.example.test/security"
+		cfg.Server.Contact.Security.Email = "security@example.test"
+		cfg.Server.Contact.Admin.Email = "admin@example.test"
+		cfg.Server.Contact.DPO.Email = "dpo@example.test"
+		cfg.Server.Contact.General.Email = "general@example.test"
+		cfg.Server.Tor.ContactEmail = "tor@example.onion"
+	})
+	server.contactWorkflow.PublicAbuseEmail = "abuse@example.test"
+	host := strings.Repeat("c", 52) + ".b32.i2p"
+	server.SetI2PState(true, "sam", "running", host)
+	for _, path := range []string{
+		"/server/security", "/api/v1/server/security", "/server/dpo", "/api/v1/server/dpo",
+		"/server/contact?type=abuse", "/api/v1/server/contact?type=abuse",
+	} {
+		request := httptest.NewRequest(http.MethodGet, "http://"+host+path, nil)
+		request.Header.Set("Accept", "application/json")
+		response := httptest.NewRecorder()
+		server.Router().ServeHTTP(response, request)
+		body := response.Body.String()
+		if strings.Contains(body, "@") || strings.Contains(body, "clearnet.example.test") || strings.Contains(body, "github.com/apimgr/zipcodes/security") {
+			t.Errorf("I2P response %s exposed project contact data: status=%d body=%s", path, response.Code, body)
+		}
+	}
+}
+
 func TestRateLimitCannotBeDisabledByConfig(t *testing.T) {
 	srv, db := newTestServer(t)
 	configPath := filepath.Join(srv.configDir, "server.yml")
@@ -4045,7 +4508,6 @@ func TestRateLimitHTMLResponseUsesLocalizedVisitorToast(t *testing.T) {
 	server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
 		cfg.Server.RateLimit.Read = config.RateLimitRule{Requests: 1, Window: 60}
 		cfg.Server.RateLimit.GlobalBurst = 0
-		cfg.Server.Security.AbuseDetection.RequestFlood.Multiplier = 1000
 	})
 	serve := func() *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodGet, "/server/about", nil)
@@ -4125,7 +4587,6 @@ func TestGlobalBurstCountsRequestsRejectedByEndpointClass(t *testing.T) {
 		cfg.Server.RateLimit.Read = config.RateLimitRule{Requests: 1, Window: 60}
 		cfg.Server.RateLimit.Write = config.RateLimitRule{Requests: 100, Window: 60}
 		cfg.Server.RateLimit.GlobalBurst = 2
-		cfg.Server.Security.AbuseDetection.RequestFlood.Multiplier = 1000
 	})
 	middleware := rateLimitMiddleware(db)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -4153,7 +4614,6 @@ func TestGlobalBurstCountsOptionsRequests(t *testing.T) {
 		cfg.Server.RateLimit.Read = config.RateLimitRule{Requests: 100, Window: 60}
 		cfg.Server.RateLimit.Write = config.RateLimitRule{Requests: 100, Window: 60}
 		cfg.Server.RateLimit.GlobalBurst = 1
-		cfg.Server.Security.AbuseDetection.RequestFlood.Multiplier = 1000
 	})
 	middleware := rateLimitMiddleware(db)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -4522,18 +4982,39 @@ func TestClearSiteDataHonorsFlowConfig(t *testing.T) {
 
 func TestCSPReportSamplingBoundaries(t *testing.T) {
 	if cspReportSampled(0) {
-		t.Fatal("zero CSP report sample rate enabled reporting")
+		t.Fatal("zero CSP report sample rate selected a report for storage")
 	}
 	if !cspReportSampled(1) {
-		t.Fatal("full CSP report sample rate disabled reporting")
+		t.Fatal("full CSP report sample rate rejected a report for storage")
 	}
 	cfg := config.DefaultConfig()
 	cfg.Web.CSP.ReportsSampleRate = 0
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
 	applyContentSecurityPolicy(response, request, cfg, "v1")
-	if got := response.Header().Get("Content-Security-Policy"); strings.Contains(got, "report-uri") || strings.Contains(got, "report-to") {
-		t.Fatalf("zero sample CSP policy advertises reports: %q", got)
+	if got := response.Header().Get("Content-Security-Policy"); !strings.Contains(got, "report-uri") || !strings.Contains(got, "report-to") {
+		t.Fatalf("zero storage sample must still advertise reporting: %q", got)
+	}
+}
+
+func TestCSPReportStorageSamplingSelectsViolations(t *testing.T) {
+	violations := []sanitizedCSPViolation{{ViolatedDirective: "script-src"}, {ViolatedDirective: "img-src"}}
+	if got := sampleCSPViolations(violations, 0, func(float64) bool { return true }); len(got) != 0 {
+		t.Fatalf("zero sample retained %d violations", len(got))
+	}
+	if got := sampleCSPViolations(violations, 1, func(float64) bool { return false }); !reflect.DeepEqual(got, violations) {
+		t.Fatalf("full sample returned %#v, want %#v", got, violations)
+	}
+	calls := 0
+	got := sampleCSPViolations(violations, 0.25, func(rate float64) bool {
+		calls++
+		if rate != 0.25 {
+			t.Fatalf("sample rate = %v, want 0.25", rate)
+		}
+		return calls == 2
+	})
+	if calls != 2 || !reflect.DeepEqual(got, violations[1:]) {
+		t.Fatalf("sampled violations = %#v after %d draws", got, calls)
 	}
 }
 

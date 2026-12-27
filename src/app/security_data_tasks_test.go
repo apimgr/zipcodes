@@ -141,22 +141,25 @@ func TestRegisterSecurityDataTasksPersistsEnabledRetryableTasks(t *testing.T) {
 	for _, task := range tasks.GetTasks() {
 		registered[task.Name] = task
 	}
-	for name, wantSchedule := range map[string]string{
-		"blocklist_update": "0 4 * * *",
-		"cve_update":       "0 5 * * *",
+	for name, want := range map[string]struct {
+		schedule   string
+		retryDelay time.Duration
+	}{
+		"blocklist_update": {schedule: "0 4 * * *", retryDelay: time.Hour},
+		"cve_update":       {schedule: "0 5 * * *", retryDelay: 5 * time.Minute},
 	} {
 		task, ok := registered[name]
 		if !ok {
 			t.Fatalf("%s is not registered", name)
 		}
-		if !task.Enabled || !task.RetryOnFail || task.RetryDelay != time.Hour {
+		if !task.Enabled || !task.RetryOnFail || task.RetryDelay != want.retryDelay {
 			t.Errorf("%s retry configuration = enabled:%t retry:%t delay:%s", name, task.Enabled, task.RetryOnFail, task.RetryDelay)
 		}
 		state, exists, err := db.GetScheduledTask(name)
 		if err != nil || !exists {
 			t.Fatalf("persisted state for %s = exists:%t err:%v", name, exists, err)
 		}
-		if state.Schedule != wantSchedule || !state.Enabled || state.NextRun.IsZero() {
+		if state.Schedule != want.schedule || !state.Enabled || state.NextRun.IsZero() {
 			t.Errorf("persisted %s state = %+v", name, state)
 		}
 	}
@@ -219,7 +222,7 @@ func TestExternalUpdateUsesConfiguredTaskDeadline(t *testing.T) {
 		want       time.Duration
 	}{
 		{name: "configured", configured: "2s", want: 2 * time.Second},
-		{name: "default", want: time.Hour},
+		{name: "default", want: 30 * time.Minute},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

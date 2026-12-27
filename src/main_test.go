@@ -385,7 +385,7 @@ func TestRuntimeConfigurationHelpers(t *testing.T) {
 	cfg.Secrets.Server.Token = "owner-secret"
 	cfg.Secrets.Server.Security.EncryptionKey = "key-secret"
 	cfg.Secrets.Server.Notifications.Email.SMTP.Password = "smtp-secret"
-	cfg.Secrets.Server.Backup.EncryptionPassword = "backup-secret"
+	cfg.Secrets.Backup.Encryption.Password = "backup-secret"
 	cfg.Secrets.Server.Database.Token = "database-secret"
 	message := "owner-secret key-secret smtp-secret backup-secret database-secret"
 	redacted := app.RedactNotificationError(message, cfg)
@@ -492,7 +492,7 @@ func TestRedactNotificationError(t *testing.T) {
 	cfg.Secrets.Server.Token = "operator-token"
 	cfg.Secrets.Server.Security.EncryptionKey = "encryption-key"
 	cfg.Secrets.Server.Notifications.Email.SMTP.Password = "smtp-password"
-	cfg.Secrets.Server.Backup.EncryptionPassword = "backup-password"
+	cfg.Secrets.Backup.Encryption.Password = "backup-password"
 	cfg.Secrets.Server.Database.Token = "database-token"
 	message := "operator-token encryption-key smtp-password backup-password database-token"
 	got := app.RedactNotificationError(message, cfg)

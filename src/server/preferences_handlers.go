@@ -714,7 +714,7 @@ func (s *Server) handlePreferenceSaveAPI(w http.ResponseWriter, r *http.Request)
 	consentRequired := s.preferenceConsentRequired(r, input)
 	applied, ignored := s.applyPreferenceValues(w, r, input)
 	if len(applied) == 0 && !consentRequired {
-		respondJSON(w, http.StatusBadRequest, map[string]any{
+		respondJSON(w, http.StatusUnprocessableEntity, map[string]any{
 			"ok":      false,
 			"error":   "VALIDATION_FAILED",
 			"message": i18n.T(i18n.FromContext(r.Context()), "errors.invalid_request", nil),

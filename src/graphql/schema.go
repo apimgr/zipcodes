@@ -105,6 +105,32 @@ func NewSchema(store ZIPStore, language ...string) (gql.Schema, error) {
 			"primary": &gql.Field{Type: gql.Boolean},
 		},
 	})
+	homepageBadgeType := gql.NewObject(gql.ObjectConfig{
+		Name:        "HomepageBadge",
+		Description: i18n.T(lang, "web.docs.graphql.schema.type", map[string]any{"name": "HomepageBadge"}),
+		Fields: gql.Fields{
+			"label":  &gql.Field{Type: gql.String},
+			"status": &gql.Field{Type: gql.String},
+		},
+	})
+	homepageCommandType := gql.NewObject(gql.ObjectConfig{
+		Name:        "HomepageCommand",
+		Description: i18n.T(lang, "web.docs.graphql.schema.type", map[string]any{"name": "HomepageCommand"}),
+		Fields: gql.Fields{
+			"id":      &gql.Field{Type: gql.String},
+			"lang":    &gql.Field{Type: gql.String},
+			"command": &gql.Field{Type: gql.String},
+		},
+	})
+	homepageStatType := gql.NewObject(gql.ObjectConfig{
+		Name:        "HomepageStat",
+		Description: i18n.T(lang, "web.docs.graphql.schema.type", map[string]any{"name": "HomepageStat"}),
+		Fields: gql.Fields{
+			"id":    &gql.Field{Type: gql.String},
+			"label": &gql.Field{Type: gql.String},
+			"value": &gql.Field{Type: gql.String},
+		},
+	})
 	homepageSectionType := gql.NewObject(gql.ObjectConfig{
 		Name:        "HomepageSection",
 		Description: i18n.T(lang, "web.docs.graphql.schema.type", map[string]any{"name": "HomepageSection"}),
@@ -113,16 +139,21 @@ func NewSchema(store ZIPStore, language ...string) (gql.Schema, error) {
 			"title":       &gql.Field{Type: gql.String},
 			"description": &gql.Field{Type: gql.String},
 			"items":       &gql.Field{Type: gql.NewList(homepageItemType)},
+			"commands":    &gql.Field{Type: gql.NewList(homepageCommandType)},
+			"component":   &gql.Field{Type: gql.String},
 		},
 	})
 	homepageDataType := gql.NewObject(gql.ObjectConfig{
 		Name:        "HomepageData",
 		Description: i18n.T(lang, "web.docs.graphql.schema.type", map[string]any{"name": "HomepageData"}),
 		Fields: gql.Fields{
-			"title":       &gql.Field{Type: gql.String},
-			"description": &gql.Field{Type: gql.String},
-			"actions":     &gql.Field{Type: gql.NewList(homepageActionType)},
-			"sections":    &gql.Field{Type: gql.NewList(homepageSectionType)},
+			"title":         &gql.Field{Type: gql.String},
+			"description":   &gql.Field{Type: gql.String},
+			"badge":         &gql.Field{Type: homepageBadgeType},
+			"leadComponent": &gql.Field{Type: gql.String, Resolve: healthMapField("lead_component")},
+			"actions":       &gql.Field{Type: gql.NewList(homepageActionType)},
+			"stats":         &gql.Field{Type: gql.NewList(homepageStatType)},
+			"sections":      &gql.Field{Type: gql.NewList(homepageSectionType)},
 		},
 	})
 	aboutDataType := gql.NewObject(gql.ObjectConfig{

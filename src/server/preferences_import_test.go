@@ -15,10 +15,13 @@ import (
 	"github.com/apimgr/zipcodes/src/logging"
 )
 
-func preferencesCSRFForTest(t *testing.T, server *Server) (string, *http.Cookie) {
+func preferencesCSRFForTest(t *testing.T, server *Server, ownerTokens ...string) (string, *http.Cookie) {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, "/server/preferences", nil)
 	request.Header.Set("Accept", "text/html")
+	if len(ownerTokens) > 0 {
+		request.AddCookie(&http.Cookie{Name: ownerTokenCookie, Value: ownerTokens[0]})
+	}
 	response := httptest.NewRecorder()
 	server.Router().ServeHTTP(response, request)
 	token := extractFormValue(response.Body.String(), "csrf_token")
@@ -296,8 +299,8 @@ func TestPreferenceAPISaveRejectsEmptyOrInvalidInput(t *testing.T) {
 			request.Header.Set("Content-Type", test.contentType)
 			response := httptest.NewRecorder()
 			server.Router().ServeHTTP(response, request)
-			if response.Code != http.StatusBadRequest {
-				t.Fatalf("save status = %d, want %d: %s", response.Code, http.StatusBadRequest, response.Body.String())
+			if response.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("save status = %d, want %d: %s", response.Code, http.StatusUnprocessableEntity, response.Body.String())
 			}
 			var payload map[string]any
 			if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
@@ -510,6 +513,7 @@ func TestPreferencesResetClearsPathScopedAndGuestCookies(t *testing.T) {
 	pageResponse := httptest.NewRecorder()
 	pageRequest := httptest.NewRequest(http.MethodGet, "/server/preferences", nil)
 	pageRequest.Header.Set("Accept", "text/html")
+	pageRequest.AddCookie(&http.Cookie{Name: ownerTokenCookie, Value: "owner-secret", Path: "/"})
 	server.Router().ServeHTTP(pageResponse, pageRequest)
 	csrf := extractFormValue(pageResponse.Body.String(), "csrf_token")
 	var csrfCookie *http.Cookie
@@ -572,7 +576,7 @@ func TestConsentDeclineExpiresPreferencesAndAuditsRealActorIP(t *testing.T) {
 	}
 	defer func() { _ = manager.Close() }()
 	server, _ := newTestServer(t)
-	token, csrfCookie := preferencesCSRFForTest(t, server)
+	token, csrfCookie := preferencesCSRFForTest(t, server, "owner-secret")
 	form := url.Values{"csrf_token": {token}, "choice": {"decline"}}
 	request := httptest.NewRequest(http.MethodPost, "/server/consent", strings.NewReader(form.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")

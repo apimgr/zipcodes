@@ -21,6 +21,37 @@ import (
 	updatepkg "github.com/apimgr/zipcodes/src/update"
 )
 
+func TestDecodeAtRestEncryptionKey(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   string
+		wantErr bool
+	}{
+		{name: "valid key", value: strings.Repeat("00", 32)},
+		{name: "invalid hex", value: strings.Repeat("0g", 32), wantErr: true},
+		{name: "short key", value: strings.Repeat("00", 31), wantErr: true},
+		{name: "long key", value: strings.Repeat("00", 33), wantErr: true},
+		{name: "empty key", wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			key, err := decodeAtRestEncryptionKey(test.value)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("decodeAtRestEncryptionKey() error = %v, wantErr %t", err, test.wantErr)
+			}
+			if test.wantErr {
+				if key != nil {
+					t.Fatalf("invalid encryption key returned %d bytes", len(key))
+				}
+				return
+			}
+			if len(key) != 32 {
+				t.Fatalf("decoded encryption key length = %d, want 32", len(key))
+			}
+		})
+	}
+}
+
 func TestResolvePIDFilePathPrecedence(t *testing.T) {
 	tests := []struct {
 		name, flagValue, envValue, defaultValue, want string
@@ -34,6 +65,25 @@ func TestResolvePIDFilePathPrecedence(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			if got := ResolvePIDFilePath(test.flagValue, test.envValue, test.defaultValue); got != test.want {
 				t.Fatalf("ResolvePIDFilePath() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestResolveDirectoryPathPrecedence(t *testing.T) {
+	tests := []struct {
+		name, flagValue, environmentValue, configValue, defaultValue, want string
+	}{
+		{name: "flag wins", flagValue: "/logs/flag", environmentValue: "/logs/env", configValue: "/logs/file", defaultValue: "/logs/default", want: "/logs/flag"},
+		{name: "environment wins", environmentValue: "/logs/env", configValue: "/logs/file", defaultValue: "/logs/default", want: "/logs/env"},
+		{name: "file wins", configValue: "/logs/file", defaultValue: "/logs/default", want: "/logs/file"},
+		{name: "default used when unset", defaultValue: "/logs/default", want: "/logs/default"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := ResolveDirectoryPath(test.flagValue, test.environmentValue, test.configValue, test.defaultValue)
+			if got != test.want {
+				t.Fatalf("ResolveDirectoryPath() = %q, want %q", got, test.want)
 			}
 		})
 	}
@@ -70,6 +120,51 @@ func TestAbsoluteBackupDirectoryUsesResolvedPath(t *testing.T) {
 	})
 	if err != nil || resolved != "/var/lib/zipcodes/backups" {
 		t.Fatalf("backup path resolution = (%q, %v)", resolved, err)
+	}
+}
+
+func TestResolveRuntimeAppPathResolvesSymlinkTargets(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "external", "data")
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "data")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	var output bytes.Buffer
+	previousWriter := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(previousWriter) })
+	resolved, err := resolveRuntimeAppPath(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved != target {
+		t.Fatalf("resolved path = %q, want %q", resolved, target)
+	}
+	if !strings.Contains(output.String(), "INFO: resolved app path "+link+" -> "+target) {
+		t.Fatalf("resolution was not logged: %q", output.String())
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("operator path was replaced: info=%v err=%v", info, err)
+	}
+}
+
+func TestResolveRuntimeAppPathRejectsSymlinkLoop(t *testing.T) {
+	root := t.TempDir()
+	first := filepath.Join(root, "first")
+	second := filepath.Join(root, "second")
+	if err := os.Symlink(second, first); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := os.Symlink(first, second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveRuntimeAppPath(first); err == nil {
+		t.Fatal("symlink loop resolved without an error")
 	}
 }
 
@@ -314,7 +409,7 @@ func TestCleanupBackupWriteProbeReportsCloseAndRemoveFailures(t *testing.T) {
 }
 
 func TestPrivateStartupDirectoryFailuresWarnAndContinue(t *testing.T) {
-	directories := []string{"/config/assets", "/config/ssl", "/data/security"}
+	directories := []string{"/data/assets", "/config/ssl", "/data/security"}
 	createErr := errors.New("permission denied")
 	var created []string
 	var warnings []string
@@ -594,10 +689,15 @@ func TestRuntimeDatabaseDriverUsesURLSchemeAndDefaults(t *testing.T) {
 	for _, test := range []struct {
 		name, configured, databaseURL, want string
 	}{
-		{name: "invalid configured driver defaults", configured: "postgres", want: "sqlite"},
+		{name: "PostgreSQL configured driver is retained", configured: "postgres", want: "postgres"},
+		{name: "invalid configured driver defaults", configured: "unsupported-driver", want: "sqlite"},
 		{name: "remote URL selects libsql", configured: "sqlite", databaseURL: "libsql://db.example.test", want: "libsql"},
 		{name: "file URL selects sqlite", configured: "libsql", databaseURL: "file:/var/lib/zipcodes/server.db", want: "sqlite"},
-		{name: "unknown URL scheme is not replaced", configured: "sqlite", databaseURL: "postgres://db.example.test", want: "sqlite"},
+		{name: "PostgreSQL URL selects postgres", configured: "sqlite", databaseURL: "postgres://db.example.test/zipcodes", want: "postgres"},
+		{name: "MySQL URL selects mysql", configured: "sqlite", databaseURL: "mysql://db.example.test/zipcodes", want: "mysql"},
+		{name: "MariaDB URL selects mysql", configured: "sqlite", databaseURL: "mariadb://db.example.test/zipcodes", want: "mysql"},
+		{name: "SQL Server URL selects sqlserver", configured: "sqlite", databaseURL: "sqlserver://db.example.test/zipcodes", want: "sqlserver"},
+		{name: "unknown URL scheme is not replaced", configured: "sqlite", databaseURL: "oracle://db.example.test/zipcodes", want: "sqlite"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if got := resolveRuntimeDatabaseDriver(test.configured, test.databaseURL); got != test.want {
@@ -630,7 +730,7 @@ func TestRegisterLogRotationTaskUsesUTCAndCannotBeDisabled(t *testing.T) {
 		t.Fatalf("log rotation task registration = %+v", tasks)
 	}
 	if tasks[0].NextRun.Location() != time.UTC || tasks[0].NextRun.Hour() != 0 || tasks[0].NextRun.Minute() != 0 {
-		t.Fatalf("log rotation task next run = %s, want midnight UTC independent of server.scheduler.timezone", tasks[0].NextRun)
+		t.Fatalf("log rotation task next run = %s, want midnight UTC independent of scheduler.timezone", tasks[0].NextRun)
 	}
 }
 
@@ -653,6 +753,26 @@ func TestRegisterDatabaseCheckTaskPersistsSuccessfulProbe(t *testing.T) {
 	}
 	if state.LastStatus != "success" || state.RunCount != 1 {
 		t.Fatalf("database check outcome = %q, %d", state.LastStatus, state.RunCount)
+	}
+}
+
+func TestRegisterCookieKeyRotationTaskPersistsConfiguredMandatorySchedule(t *testing.T) {
+	db, err := database.Initialize(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	cfg := config.DefaultConfig()
+	cfg.Server.Scheduler.Tasks["cookie_key_rotation"] = config.ScheduledTaskConfig{Enabled: false, Schedule: "15 4 * * *"}
+	scheduled := scheduler.New()
+	RegisterCookieKeyRotationTask(scheduled, db, cfg)
+	tasks := scheduled.GetTasks()
+	if len(tasks) != 1 || tasks[0].Name != "cookie_key_rotation" || !tasks[0].Enabled {
+		t.Fatalf("cookie key rotation registration = %+v", tasks)
+	}
+	state, exists, err := db.GetScheduledTask("cookie_key_rotation")
+	if err != nil || !exists || state.Schedule != "15 4 * * *" || !state.Enabled {
+		t.Fatalf("cookie key rotation state = %#v, exists=%t, err=%v", state, exists, err)
 	}
 }
 

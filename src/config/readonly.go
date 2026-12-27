@@ -35,6 +35,9 @@ func LoadReadOnly(path string) (*ServerConfig, error) {
 		if err != nil {
 			log.Printf("Warning: ignoring invalid config file %s", filepath.Base(path))
 		} else {
+			if err := migrateLegacyKeys(mainValues); err != nil {
+				return nil, fmt.Errorf("normalize configuration: %w", err)
+			}
 			normalizeLegacyWebConfig(mainValues)
 			mergeConfigMap(values, mainValues, defaultValues)
 		}

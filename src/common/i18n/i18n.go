@@ -2,9 +2,7 @@ package i18n
 
 import (
 	"context"
-	"crypto/sha256"
 	"embed"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -231,45 +229,6 @@ func preferenceCookieAllowed(r *http.Request) bool {
 		return false
 	}
 	return consent.Essential && consent.Preferences
-}
-
-func LocaleHandler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.Header().Set("Allow", "GET, HEAD")
-			http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
-			return
-		}
-		name := strings.TrimPrefix(r.URL.Path, "/locales/")
-		if !strings.HasPrefix(r.URL.Path, "/locales/") || !strings.HasSuffix(name, ".json") || strings.Contains(name, "/") {
-			http.NotFound(w, r)
-			return
-		}
-		code := strings.TrimSuffix(name, ".json")
-		if !IsSupported(code) {
-			http.NotFound(w, r)
-			return
-		}
-		data, err := localeFS.ReadFile("locales/" + code + ".json")
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		digest := sha256.Sum256(data)
-		etag := `"` + hex.EncodeToString(digest[:]) + `"`
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-		w.Header().Set("ETag", etag)
-		if r.Header.Get("If-None-Match") == etag {
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-		w.Header().Set("Content-Length", fmt.Sprint(len(data)))
-		w.WriteHeader(http.StatusOK)
-		if r.Method == http.MethodGet {
-			_, _ = w.Write(data)
-		}
-	})
 }
 
 func FromContext(ctx context.Context) string {

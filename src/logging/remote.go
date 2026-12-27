@@ -26,7 +26,6 @@ import (
 // RemoteConfig controls asynchronous log delivery. Zero values disable both
 // sinks and use bounded package defaults for enabled sinks.
 type RemoteConfig struct {
-	IncludeDebug    bool
 	QueueCapacity   int
 	ShutdownTimeout time.Duration
 	Secrets         []string
@@ -38,8 +37,10 @@ type RemoteConfig struct {
 // LokiConfig configures the Loki JSON push API.
 type LokiConfig struct {
 	Enabled        bool
+	IncludeDebug   bool
 	PushURL        string
 	TenantID       string
+	Environment    string
 	AuthType       string
 	BearerToken    string
 	Username       string
@@ -54,6 +55,7 @@ type LokiConfig struct {
 // SyslogConfig configures an RFC 5424 remote syslog destination.
 type SyslogConfig struct {
 	Enabled        bool
+	ForwardDebug   bool
 	Address        string
 	Transport      string
 	AppName        string
@@ -100,6 +102,7 @@ func boundedShutdownTimeout(timeout time.Duration) time.Duration {
 
 type remoteSink interface {
 	name() string
+	includeDebug() bool
 	enqueue(remoteEvent) bool
 	close(time.Duration)
 	dropped() uint64
@@ -132,12 +135,15 @@ func (m *Manager) configureRemote(cfg RemoteConfig) {
 }
 
 func (m *Manager) enqueueRemoteLocked(kind, line, level string) {
-	if len(m.remote) == 0 || !remoteKindEnabled(kind, m.remoteDebugEnabled) {
+	if len(m.remote) == 0 || !remoteKindEnabled(kind, true) {
 		return
 	}
 	line = redactRemoteLine(asciiText(controls.ReplaceAllString(flattenLine(line), "")), m.remoteSecrets)
 	event := remoteEvent{kind: kind, line: line, level: normalizeRemoteLevel(level), at: time.Now().UTC()}
 	for _, sink := range m.remote {
+		if strings.EqualFold(kind, "debug") && !sink.includeDebug() {
+			continue
+		}
 		sink.enqueue(event)
 	}
 }
@@ -281,6 +287,7 @@ func (m *Manager) remoteLokiStatus() LokiDeliveryStatus {
 
 type queuedSink struct {
 	nameValue string
+	debug     bool
 	queue     chan remoteEvent
 	pending   atomic.Int64
 	stop      chan struct{}
@@ -330,6 +337,8 @@ func (s *queuedSink) flushDropNotifications() {
 }
 
 func (s *queuedSink) name() string { return s.nameValue }
+
+func (s *queuedSink) includeDebug() bool { return s.debug }
 
 func (s *queuedSink) enqueue(event remoteEvent) bool {
 	select {
@@ -456,11 +465,18 @@ func newLokiSink(cfg LokiConfig, remote RemoteConfig, manager *Manager) (*lokiSi
 	if labels["service"] == "" {
 		labels["service"] = "zipcodes"
 	}
+	if environment := strings.TrimSpace(cfg.Environment); environment != "" {
+		if len(environment) > 128 || strings.ContainsAny(environment, "{}") || hasLabelSensitiveValue(environment) || net.ParseIP(environment) != nil || strings.Contains(environment, "/") || redactRemoteLine(environment, secrets) != environment {
+			return nil, errors.New("invalid or high-cardinality Loki environment label")
+		}
+		labels["environment"] = environment
+	}
 	queueCapacity := cfg.QueueCapacity
 	if queueCapacity <= 0 {
 		queueCapacity = remote.QueueCapacity
 	}
 	base := newQueuedSink("loki", queueCapacity, manager, remote.OnDrop)
+	base.debug = cfg.IncludeDebug
 	requestTimeout := cfg.RequestTimeout
 	if requestTimeout <= 0 {
 		requestTimeout = 10 * time.Second
@@ -726,6 +742,7 @@ func newSyslogSink(cfg SyslogConfig, remote RemoteConfig, manager *Manager) (*sy
 		capacity = remote.QueueCapacity
 	}
 	base := newQueuedSink("syslog", capacity, manager, remote.OnDrop)
+	base.debug = cfg.ForwardDebug
 	sink := &syslogSink{queuedSink: base, config: cfg, transport: transport, address: address, appName: appName, facility: facility, tlsConfig: tlsConfig}
 	go base.run(sink.send, 4, 150*time.Millisecond)
 	return sink, nil

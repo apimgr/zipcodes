@@ -1,6 +1,8 @@
 package database
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -33,6 +35,27 @@ func TestUpdateCheckStateUpsertsSuccessfulResults(t *testing.T) {
 	}
 	if got != second {
 		t.Fatalf("persisted update result = %#v, want %#v", got, second)
+	}
+}
+
+func TestUpdateCheckStateContextHonorsCancellation(t *testing.T) {
+	db, err := Initialize(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("close database: %v", err)
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	state := UpdateCheckState{Channel: "stable", CurrentVersion: "1.2.0", LatestVersion: "1.3.0", Available: true, CheckedAt: time.Unix(1_800_000_000, 0)}
+	if err := db.SaveUpdateCheckStateContext(ctx, state); !errors.Is(err, context.Canceled) {
+		t.Fatalf("SaveUpdateCheckStateContext() error = %v, want context.Canceled", err)
+	}
+	if _, exists, err := db.GetUpdateCheckState(); err != nil || exists {
+		t.Fatalf("canceled update check persisted state: exists %t, err %v", exists, err)
 	}
 }
 

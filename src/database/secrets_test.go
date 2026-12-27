@@ -88,6 +88,130 @@ func TestRotateAppSecretRejectsStalePreviousValueWithoutPartialWrites(t *testing
 	}
 }
 
+func TestRotateAppSecretRollsBackInjectedUpdateFailure(t *testing.T) {
+	db, err := Initialize(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	initial, err := db.InitializeProjectSecrets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.conn.ExecContext(context.Background(), `CREATE TRIGGER fail_csrf_secret_rotation BEFORE UPDATE ON app_secrets WHEN OLD.name='csrf_token_secret' BEGIN SELECT RAISE(ABORT, 'injected rotation failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RotateAppSecret(context.Background(), "csrf_token_secret", base64.StdEncoding.EncodeToString(initial["csrf_token_secret"]), base64.StdEncoding.EncodeToString(make([]byte, 32)), time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano)); err == nil {
+		t.Fatal("rotation succeeded despite injected database update failure")
+	}
+	current, found, err := db.GetAppSecret("csrf_token_secret")
+	if err != nil || !found || current != base64.StdEncoding.EncodeToString(initial["csrf_token_secret"]) {
+		t.Fatalf("failed rotation changed current secret: found=%t err=%v", found, err)
+	}
+	for _, name := range []string{"csrf_token_secret_previous", "csrf_token_secret_previous_until"} {
+		if _, found, err := db.GetAppSecret(name); err != nil || found {
+			t.Fatalf("failed rotation left %s: found=%t err=%v", name, found, err)
+		}
+	}
+}
+
+func TestRemoveExpiredPreviousSecretRequiresPairAndDeletesExpiredRows(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		previous   bool
+		until      bool
+		isExpired  bool
+		wantRemove bool
+		wantError  bool
+	}{
+		{name: "expired pair", previous: true, until: true, isExpired: true, wantRemove: true},
+		{name: "active pair", previous: true, until: true},
+		{name: "missing previous", until: true, isExpired: true, wantError: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			db, err := Initialize(":memory:")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+			if _, err := db.InitializeProjectSecrets(); err != nil {
+				t.Fatal(err)
+			}
+			if test.previous {
+				if err := db.SetAppSecret("csrf_token_secret_previous", "old"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.until {
+				expires := time.Now().UTC().Add(time.Hour)
+				if test.isExpired {
+					expires = expires.Add(-2 * time.Hour)
+				}
+				if err := db.SetAppSecret("csrf_token_secret_previous_until", expires.Format(time.RFC3339Nano)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			removed, err := db.RemoveExpiredPreviousSecret(context.Background(), "csrf_token_secret", time.Now().UTC())
+			if (err != nil) != test.wantError || removed != test.wantRemove {
+				t.Fatalf("RemoveExpiredPreviousSecret() = %t, %v; want %t, error=%t", removed, err, test.wantRemove, test.wantError)
+			}
+			_, previousFound, previousErr := db.GetAppSecret("csrf_token_secret_previous")
+			_, untilFound, untilErr := db.GetAppSecret("csrf_token_secret_previous_until")
+			wantFound := !test.wantRemove && test.previous
+			if previousErr != nil || untilErr != nil || previousFound != wantFound || untilFound != (!test.wantRemove && test.until) {
+				t.Fatalf("previous rows after cleanup: key=%t expiry=%t errors=%v/%v", previousFound, untilFound, previousErr, untilErr)
+			}
+		})
+	}
+}
+
+func TestSecretRotationRecoveryRecordsRollBackInjectedInsertFailure(t *testing.T) {
+	tests := []struct {
+		name       string
+		failureKey string
+		keys       []string
+		store      func(*DB) error
+	}{
+		{
+			name:       "installation secret",
+			failureKey: "installation_secret_rotation_pending",
+			keys:       []string{"installation_secret_previous", "installation_secret_previous_until", "installation_secret_rotation_pending"},
+			store: func(db *DB) error {
+				return db.StoreInstallationSecretRotationRecovery(context.Background(), "previous", "pending", time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano))
+			},
+		},
+		{
+			name:       "encryption key",
+			failureKey: "encryption_key_rotation_pending",
+			keys:       []string{"encryption_key_previous", "encryption_key_previous_until", "encryption_key_rotation_pending"},
+			store: func(db *DB) error {
+				return db.StoreEncryptionKeyRotationRecovery(context.Background(), "previous", "pending", time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano))
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			db, err := Initialize(":memory:")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+			statement := `CREATE TRIGGER fail_secret_recovery BEFORE INSERT ON app_secrets WHEN NEW.name='` + test.failureKey + `' BEGIN SELECT RAISE(ABORT, 'injected recovery failure'); END`
+			if _, err := db.conn.ExecContext(context.Background(), statement); err != nil {
+				t.Fatal(err)
+			}
+			if err := test.store(db); err == nil {
+				t.Fatal("recovery-state write succeeded despite injected database failure")
+			}
+			for _, key := range test.keys {
+				if _, found, err := db.GetAppSecret(key); err != nil || found {
+					t.Errorf("failed recovery left %s: found=%t err=%v", key, found, err)
+				}
+			}
+		})
+	}
+}
+
 func TestReencryptAtRestMigratesTokensAndSecurityReportData(t *testing.T) {
 	db, err := Initialize(":memory:")
 	if err != nil {
@@ -220,12 +344,12 @@ func TestIsEmptyIgnoresApplicationSecretsButIncludesApplicationRows(t *testing.T
 	if err != nil || !empty {
 		t.Fatalf("IsEmpty with only app secrets = %v, %v", empty, err)
 	}
-	if err := db.RecordAuditEvent("test", "restore-seed", "", "", "", nil, true); err != nil {
+	if _, err := db.conn.ExecContext(t.Context(), `INSERT INTO owners(id) VALUES(?)`, "restore-seed-owner"); err != nil {
 		t.Fatal(err)
 	}
 	empty, err = db.IsEmpty(t.Context())
 	if err != nil || empty {
-		t.Fatalf("IsEmpty with an audit record = %v, %v", empty, err)
+		t.Fatalf("IsEmpty with an application owner = %v, %v", empty, err)
 	}
 }
 

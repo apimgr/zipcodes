@@ -138,7 +138,8 @@ func startupMaintenanceHandler(cfg *config.ServerConfig, apiVersion, version, bu
 			} else {
 				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 				w.WriteHeader(http.StatusServiceUnavailable)
-				writeStartupMaintenanceText(w, cfg, i18n.FromContext(r.Context()), reason, version, buildDate, commit, since, attempts, maxAttempts, lastAttempt, nextAttempt)
+				message := i18n.T(i18n.FromContext(r.Context()), "errors.service_unavailable", nil)
+				writeStartupMaintenanceText(w, cfg, i18n.FromContext(r.Context()), message, version, buildDate, commit, since, attempts, maxAttempts, lastAttempt, nextAttempt)
 			}
 			return
 		}
@@ -180,7 +181,7 @@ func startupMaintenanceHandler(cfg *config.ServerConfig, apiVersion, version, bu
 		payload.Features.Zipcodes = true
 		payload.Checks = startupHealthChecks{Database: "error", Cache: "ok", Disk: "ok", Scheduler: "ok", Zipcodes: "ok"}
 		payload.Stats.ActiveConns = 1
-		payload.Maintenance = &startupMaintenanceInfo{Reason: "database_connection", Message: reason, Since: since.UTC().Format(time.RFC3339)}
+		payload.Maintenance = &startupMaintenanceInfo{Reason: "database_connection", Message: i18n.T(language, "errors.service_unavailable", nil), Since: since.UTC().Format(time.RFC3339)}
 		payload.Maintenance.SelfHealing.Enabled = maxAttempts == 0 || attempts < maxAttempts
 		payload.Maintenance.SelfHealing.Exhausted = maxAttempts > 0 && attempts >= maxAttempts
 		payload.Maintenance.SelfHealing.Attempts = attempts

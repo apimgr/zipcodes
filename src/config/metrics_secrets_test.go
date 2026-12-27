@@ -19,7 +19,7 @@ func TestLoadSecretsGeneratesIndependentMetricsTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tokens := []string{secrets.Server.Metrics.Auth.Tokens.Prometheus, secrets.Server.Metrics.Auth.Tokens.Grafana, secrets.Server.Metrics.Auth.Tokens.Loki}
+	tokens := []string{secrets.Metrics.Prometheus.Token, secrets.Metrics.Grafana.Token, secrets.Metrics.Loki.Token.Pull}
 	seen := make(map[string]bool, len(tokens))
 	for _, token := range tokens {
 		if len(token) != len("mtr_")+32 || token[:4] != "mtr_" || seen[token] {
@@ -38,17 +38,120 @@ func TestLoadSecretsGeneratesIndependentMetricsTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, expected := range []string{"\n  metrics:\n", "\n    auth:\n", "\n      tokens:\n", "\n        prometheus:"} {
-		if !strings.Contains(string(data), expected) {
-			t.Errorf("secrets YAML is missing canonical two-space nesting %q", expected)
+	values, err := decodeYAMLMap(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range [][]string{{"metrics", "prometheus", "token"}, {"metrics", "grafana", "token"}, {"metrics", "loki", "token", "pull"}} {
+		if value, ok := getPath(values, path); !ok || value == "" {
+			t.Errorf("secrets YAML is missing canonical key %v", path)
 		}
 	}
 	reloaded, err := loadSecrets(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reloaded.Server.Metrics.Auth.Tokens != secrets.Server.Metrics.Auth.Tokens {
+	if reloaded.Metrics != secrets.Metrics {
 		t.Fatal("metrics service tokens changed after reload")
+	}
+}
+
+func TestLoadSecretsKeepsSymlinkAndWritesResolvedTarget(t *testing.T) {
+	configDir := t.TempDir()
+	targetDir := t.TempDir()
+	path := filepath.Join(configDir, "secrets.yml")
+	target := filepath.Join(targetDir, "secrets.yml")
+	if err := os.WriteFile(target, []byte("server:\n  token: adm_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+
+	secrets, err := loadSecrets(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkInfo, err := os.Lstat(path)
+	if err != nil || linkInfo.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("secrets path info = %v, error = %v; want original symlink", linkInfo, err)
+	}
+	linkTarget, err := os.Readlink(path)
+	if err != nil || linkTarget != target {
+		t.Fatalf("secrets symlink target = %q, error = %v; want %q", linkTarget, err, target)
+	}
+	info, err := os.Stat(target)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("resolved secrets target mode = %v, error = %v; want 0600", info, err)
+	}
+	loaded, err := loadSecrets(path)
+	if err != nil || loaded.Server.Token != secrets.Server.Token {
+		t.Fatalf("secrets reloaded through symlink = %q, error = %v", loaded.Server.Token, err)
+	}
+}
+
+func TestLoadSecretsCreatesDanglingSymlinkTarget(t *testing.T) {
+	configDir := t.TempDir()
+	targetDir := t.TempDir()
+	path := filepath.Join(configDir, "secrets.yml")
+	target := filepath.Join(targetDir, "secrets.yml")
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+
+	if _, err := loadSecrets(path); err != nil {
+		t.Fatal(err)
+	}
+	linkInfo, err := os.Lstat(path)
+	if err != nil || linkInfo.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("secrets path info = %v, error = %v; want original dangling symlink", linkInfo, err)
+	}
+	if info, err := os.Stat(target); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("created secrets target mode = %v, error = %v; want 0600", info, err)
+	}
+}
+
+func TestAtRestKeyRotationKeepsSecretsSymlink(t *testing.T) {
+	configDir := t.TempDir()
+	targetDir := t.TempDir()
+	path := filepath.Join(configDir, "secrets.yml")
+	target := filepath.Join(targetDir, "secrets.yml")
+	if err := os.WriteFile(target, []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	secrets, err := loadSecrets(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldKey := []byte("0123456789abcdef0123456789abcdef")
+	newKey := []byte("abcdef0123456789abcdef0123456789")
+	secrets.Server.Security.EncryptionKey = hex.EncodeToString(oldKey)
+	if err := writeSecretsAtomic(path, secrets); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := StageAtRestEncryptionKey(path, newKey); err != nil {
+		t.Fatal(err)
+	}
+	stagedTarget := target + ".new"
+	if _, err := os.Stat(stagedTarget); err != nil {
+		t.Fatalf("staged secrets target is missing: %v", err)
+	}
+	if _, err := os.Lstat(path + ".new"); !os.IsNotExist(err) {
+		t.Fatalf("staged secrets were written beside the symlink: %v", err)
+	}
+	if err := ActivateStagedAtRestEncryptionKey(path); err != nil {
+		t.Fatal(err)
+	}
+	linkInfo, err := os.Lstat(path)
+	if err != nil || linkInfo.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("secrets path info after key rotation = %v, error = %v; want original symlink", linkInfo, err)
+	}
+	active, err := loadSecrets(path)
+	if err != nil || active.Server.Security.EncryptionKey != hex.EncodeToString(newKey) {
+		t.Fatalf("active key after symlink rotation = %q, error = %v", active.Server.Security.EncryptionKey, err)
 	}
 }
 
@@ -185,9 +288,107 @@ func TestLoadFileKeepsMalformedSecretsUnavailableWithoutScrubbingConfig(t *testi
 	}
 }
 
+func TestLoadSecretsKeepsUnreadableFileUnavailable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secrets.yml")
+	contents := []byte("server:\n  token: adm_0123456789abcdefghijklmnopqrstuv\n")
+	if err := os.WriteFile(path, contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var output bytes.Buffer
+	previousWriter := log.Writer()
+	previousFlags := log.Flags()
+	previousPrefix := log.Prefix()
+	log.SetOutput(&output)
+	log.SetFlags(0)
+	log.SetPrefix("")
+	t.Cleanup(func() {
+		log.SetOutput(previousWriter)
+		log.SetFlags(previousFlags)
+		log.SetPrefix(previousPrefix)
+	})
+
+	secrets, err := loadSecretsWithReader(path, func(string) ([]byte, error) {
+		return nil, os.ErrPermission
+	})
+	if err != nil {
+		t.Fatalf("loadSecretsWithReader() returned an error for an unreadable secrets file: %v", err)
+	}
+	if !secrets.Unavailable || secrets.Server.Token != "" || secrets.Server.Security.EncryptionKey != "" {
+		t.Fatalf("unreadable secrets state generated or exposed values: %+v", secrets)
+	}
+	actual, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(actual, contents) {
+		t.Fatalf("unreadable secrets file changed: %q", actual)
+	}
+	if got := strings.Count(output.String(), "ERROR: could not read secrets file "+path+"; secrets are unavailable:"); got != 1 {
+		t.Fatalf("unreadable secrets error count = %d, want one; log: %s", got, output.String())
+	}
+}
+
+func TestLoadFileSkipsUnreadableServerConfigAndUsesDropIns(t *testing.T) {
+	directory := t.TempDir()
+	serverPath := filepath.Join(directory, "server.yml")
+	if err := os.Mkdir(serverPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(serverPath, 0o700); err != nil && !os.IsNotExist(err) {
+			t.Errorf("restore unreadable config fixture permissions: %v", err)
+		}
+	})
+	dropInDirectory := filepath.Join(directory, "server.d")
+	if err := os.Mkdir(dropInDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dropInPath := filepath.Join(dropInDirectory, "10-server.yml")
+	if err := os.WriteFile(dropInPath, []byte("server:\n  port: \"64750\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	previousConfig, previousPath := current, configPath
+	mu.Unlock()
+	t.Cleanup(func() {
+		mu.Lock()
+		current, configPath = previousConfig, previousPath
+		mu.Unlock()
+	})
+
+	var output bytes.Buffer
+	previousWriter := log.Writer()
+	previousFlags := log.Flags()
+	previousPrefix := log.Prefix()
+	log.SetOutput(&output)
+	log.SetFlags(0)
+	log.SetPrefix("")
+	t.Cleanup(func() {
+		log.SetOutput(previousWriter)
+		log.SetFlags(previousFlags)
+		log.SetPrefix(previousPrefix)
+	})
+
+	cfg, err := LoadFile(serverPath)
+	if err != nil {
+		t.Fatalf("LoadFile() returned an error for an unreadable main layer: %v", err)
+	}
+	if cfg.Server.Port != "64750" {
+		t.Fatalf("drop-in port = %q, want 64750", cfg.Server.Port)
+	}
+	if !cfg.Runtime.ConfigurationDegraded {
+		t.Fatal("unreadable main configuration did not set degraded configuration health")
+	}
+	if got := strings.Count(output.String(), "ERROR: could not read configuration file "+serverPath+"; ignoring its layer:"); got != 1 {
+		t.Fatalf("unreadable config error count = %d, want one; log: %s", got, output.String())
+	}
+}
+
 func TestLoadSecretsInvalidValueFallsBackPerKey(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "secrets.yml")
-	contents := "server:\n  token: adm_0123456789abcdefghijklmnopqrstuv\n  metrics:\n    auth:\n      tokens:\n        prometheus: 123456\n"
+	contents := "server:\n  token: adm_0123456789abcdefghijklmnopqrstuv\nmetrics:\n  prometheus:\n    token: 123456\n"
 	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -211,11 +412,11 @@ func TestLoadSecretsInvalidValueFallsBackPerKey(t *testing.T) {
 	if secrets.Server.Token != "adm_0123456789abcdefghijklmnopqrstuv" {
 		t.Fatalf("valid token was discarded with another invalid key: %q", secrets.Server.Token)
 	}
-	if !strings.HasPrefix(secrets.Server.Metrics.Auth.Tokens.Prometheus, "mtr_") {
-		t.Fatalf("invalid metrics token was not reset and generated: %q", secrets.Server.Metrics.Auth.Tokens.Prometheus)
+	if !strings.HasPrefix(secrets.Metrics.Prometheus.Token, "mtr_") {
+		t.Fatalf("invalid metrics token was not reset and generated: %q", secrets.Metrics.Prometheus.Token)
 	}
 	warning := output.String()
-	if !strings.Contains(warning, "secrets.yml:6: server.metrics.auth.tokens.prometheus") {
+	if !strings.Contains(warning, "secrets.yml:5: metrics.prometheus.token") {
 		t.Fatalf("invalid secret warning lacks source provenance: %s", warning)
 	}
 	if strings.Contains(warning, "123456") {
@@ -260,6 +461,24 @@ func TestSecureSecretsPermissionsRejectsUnsecurableWritableFile(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("unsecurable group-writable secrets file was accepted")
+	}
+}
+
+func TestSecureSecretsPermissionsRejectsUnsecurableReadableFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secrets.yml")
+	if err := os.WriteFile(path, []byte("server: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := secureSecretsPermissions(path, func(string, os.FileMode) error {
+		return errors.New("read-only mount")
+	}, func(string) {
+		t.Fatal("unsecurable group/world-readable secrets file was accepted")
+	})
+	if err == nil {
+		t.Fatal("unsecurable group/world-readable secrets file was accepted")
 	}
 }
 
@@ -328,6 +547,73 @@ func TestRotateAtRestEncryptionKeyReencryptsDNSCredentialsAtomically(t *testing.
 	}
 }
 
+func TestStageAtRestEncryptionKeyActivatesOnlyAfterExplicitPromotion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secrets.yml")
+	oldKey := []byte("0123456789abcdef0123456789abcdef")
+	newKey := []byte("abcdef0123456789abcdef0123456789")
+	secrets, err := loadSecrets(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secrets.Server.Security.EncryptionKey = hex.EncodeToString(oldKey)
+	if err := writeSecretsAtomic(path, secrets); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := StageAtRestEncryptionKey(path, newKey); err != nil {
+		t.Fatal(err)
+	}
+	active, err := loadSecrets(path)
+	if err != nil || active.Server.Security.EncryptionKey != hex.EncodeToString(oldKey) {
+		t.Fatalf("staging changed active key: key=%q err=%v", active.Server.Security.EncryptionKey, err)
+	}
+	stagedPath := path + ".new"
+	info, err := os.Stat(stagedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("staged secrets mode = %v; want 0600", info.Mode().Perm())
+	}
+	staged, err := loadSecrets(stagedPath)
+	if err != nil || staged.Server.Security.EncryptionKey != hex.EncodeToString(newKey) {
+		t.Fatalf("staged key = %q, err=%v", staged.Server.Security.EncryptionKey, err)
+	}
+	if err := ActivateStagedAtRestEncryptionKey(path); err != nil {
+		t.Fatal(err)
+	}
+	active, err = loadSecrets(path)
+	if err != nil || active.Server.Security.EncryptionKey != hex.EncodeToString(newKey) {
+		t.Fatalf("activated key = %q, err=%v", active.Server.Security.EncryptionKey, err)
+	}
+	if _, err := os.Stat(stagedPath); !os.IsNotExist(err) {
+		t.Fatalf("staged file remains after activation: %v", err)
+	}
+}
+
+func TestStageAtRestEncryptionKeyRefusesExistingStage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secrets.yml")
+	if err := os.WriteFile(path, []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".new", []byte("staged\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := StageAtRestEncryptionKey(path, []byte("abcdef0123456789abcdef0123456789")); err == nil {
+		t.Fatal("staging overwrote an existing recovery file")
+	}
+}
+
+func TestStagedSecretsFileRequiresRegularPrivateMode(t *testing.T) {
+	if !stagedSecretsFileIsPrivate(0o600) {
+		t.Fatal("regular staged file with mode 0600 was rejected")
+	}
+	for _, mode := range []os.FileMode{0o400, 0o640, 0o644, os.ModeDir | 0o600, os.ModeSymlink | 0o600} {
+		if stagedSecretsFileIsPrivate(mode) {
+			t.Errorf("staged file mode %v was accepted", mode)
+		}
+	}
+}
+
 func TestRotateAtRestEncryptionKeyPreservesSecretsOnDNSDecryptFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "secrets.yml")
 	wrongKey := []byte("0123456789abcdef0123456789abcdef")
@@ -359,5 +645,26 @@ func TestRotateAtRestEncryptionKeyPreservesSecretsOnDNSDecryptFailure(t *testing
 	}
 	if !bytes.Equal(after, before) {
 		t.Fatal("failed key rotation changed secrets.yml")
+	}
+}
+
+func TestRotateAtRestEncryptionKeyPreservesUnparseableSecrets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secrets.yml")
+	contents := []byte("server:\n  token: [operator-value\n")
+	if err := os.WriteFile(path, contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RotateAtRestEncryptionKey(path, []byte("abcdef0123456789abcdef0123456789")); err == nil || !strings.Contains(err.Error(), "unparseable") {
+		t.Fatalf("rotation error = %v, want an unparseable secrets error", err)
+	}
+	if err := writeSecretsAtomic(path, SecretsConfig{}); err == nil || !strings.Contains(err.Error(), "unparseable") {
+		t.Fatalf("direct write error = %v, want an unparseable secrets error", err)
+	}
+	actual, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(actual, contents) {
+		t.Fatalf("failed rotation changed unparseable secrets.yml: %q", actual)
 	}
 }

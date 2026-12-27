@@ -75,8 +75,16 @@ func isTorRequest(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
-	_, ok := r.Context().Value(torRequestKey{}).(string)
-	return ok
+	address, ok := r.Context().Value(torRequestKey{}).(string)
+	return ok && strings.TrimSpace(address) != ""
+}
+
+func isI2PRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	address, ok := r.Context().Value(i2pRequestKey{}).(string)
+	return ok && strings.TrimSpace(address) != ""
 }
 
 func (s *Server) SetTorState(enabled bool, state, address string) {
@@ -190,4 +198,16 @@ func (s *Server) i2pHealthSnapshot() healthI2P {
 		address = ""
 	}
 	return healthI2P{Enabled: enabled, Running: running, State: state, Status: status, Hostname: address, Provider: provider}
+}
+
+func (s *Server) i2pCanonicalAddress() string {
+	if s == nil {
+		return ""
+	}
+	s.overlayMu.RLock()
+	defer s.overlayMu.RUnlock()
+	if !s.i2pEnabled || s.i2pState != "running" {
+		return ""
+	}
+	return s.i2pAddress
 }

@@ -2,6 +2,7 @@ const themeForm = document.querySelector('.theme-toggle-form');
 const pageStrings = document.documentElement.dataset;
 const recoveryKey = 'zipcodes_recovered';
 const initialSelectValues = new WeakMap();
+const idleSubmitContent = new WeakMap();
 document.querySelectorAll('select').forEach((control) => {
   initialSelectValues.set(control, [...control.options].map((option) => option.selected));
 });
@@ -248,9 +249,14 @@ toastContainer?.addEventListener('mouseout', (event) => {
 function publishOfflineVariant(registration) {
   const variant = document.querySelector('meta[name="offline-variant"]')?.content || '';
   if (!variant) return;
-  const message = { type: 'OFFLINE_VARIANT', variant };
+  const message = { type: 'OFFLINE_VARIANT', variant, url: location.href };
   navigator.serviceWorker.controller?.postMessage(message);
   registration?.active?.postMessage(message);
+}
+
+function publishNetworkStatus(registration) {
+  const message = { type: 'NETWORK_STATUS', online: navigator.onLine };
+  new Set([navigator.serviceWorker.controller, registration?.active]).forEach((worker) => worker?.postMessage(message));
 }
 
 if (themeForm) {
@@ -287,34 +293,34 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
-document.querySelectorAll('.site-banner-dismiss').forEach((form) => {
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const id = form.elements.id?.value;
-    if (!id) return form.submit();
-    const params = new URLSearchParams(new FormData(form));
-    try {
-      const response = await fetchWithVisitorFeedback(form.action, {
-        method: 'POST',
-        body: params,
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-      });
-      if (response.status === 429) {
-        setSubmitFormBusy(form, false);
-        return;
-      }
-      if (!response.ok) return form.submit();
-      const match = document.cookie.match(/(?:^|;\s*)dismissed_announcements=([^;]*)/);
-      const ids = match ? decodeURIComponent(match[1]).split(',').filter(Boolean) : [];
-      if (!ids.includes(id)) ids.push(id);
-      const secure = window.location.protocol === 'https:' ? '; Secure' : '';
-      document.cookie = `dismissed_announcements=${encodeURIComponent(ids.join(','))}; path=/; max-age=31536000; SameSite=Lax${secure}`;
-      form.closest('.site-banner')?.remove();
-    } catch (_) {
-      form.submit();
+document.addEventListener('submit', async (event) => {
+  const form = event.target.closest('.site-banner-dismiss');
+  if (!form) return;
+  event.preventDefault();
+  const id = form.elements.id?.value;
+  if (!id) return form.submit();
+  const params = new URLSearchParams(new FormData(form));
+  try {
+    const response = await fetchWithVisitorFeedback(form.action, {
+      method: 'POST',
+      body: params,
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+    });
+    if (response.status === 429) {
+      setSubmitFormBusy(form, false);
+      return;
     }
-  });
+    if (!response.ok) return form.submit();
+    const match = document.cookie.match(/(?:^|;\s*)dismissed_announcements=([^;]*)/);
+    const ids = match ? decodeURIComponent(match[1]).split(',').filter(Boolean) : [];
+    if (!ids.includes(id)) ids.push(id);
+    const secure = window.location.protocol === 'https:' ? '; Secure' : '';
+    document.cookie = `dismissed_announcements=${encodeURIComponent(ids.join(','))}; path=/; max-age=31536000; SameSite=Lax${secure}`;
+    form.closest('.site-banner')?.remove();
+  } catch (_) {
+    form.submit();
+  }
 });
 
 document.addEventListener('click', async (event) => {
@@ -511,6 +517,11 @@ if ('serviceWorker' in navigator) {
       window.clearTimeout(bootWatchdog);
       publishOfflineVariant(registration);
       navigator.serviceWorker.ready.then(publishOfflineVariant).catch(() => {});
+      publishNetworkStatus(registration);
+      navigator.serviceWorker.ready.then(publishNetworkStatus).catch(() => {});
+      window.addEventListener('online', () => publishNetworkStatus(registration));
+      window.addEventListener('offline', () => publishNetworkStatus(registration));
+      navigator.serviceWorker.addEventListener('controllerchange', () => publishNetworkStatus(registration));
       try {
         const offlineStrings = {
           lang: document.documentElement.lang || 'en',
@@ -559,7 +570,7 @@ function setSubmitFormBusy(form, busy) {
         form.append(mirror);
         button.removeAttribute('name');
       }
-      else button.dataset.idleHTML ??= button.innerHTML;
+      else idleSubmitContent.set(button, Array.from(button.childNodes, (node) => node.cloneNode(true)));
       button.dataset.idleWidth ??= `${button.getBoundingClientRect().width}px`;
       button.style.minWidth = button.dataset.idleWidth;
       button.setAttribute('aria-busy', 'true');
@@ -588,9 +599,9 @@ function setSubmitFormBusy(form, busy) {
       button.value = button.dataset.idleValue;
       delete button.dataset.idleValue;
       delete button.dataset.idleWidth;
-    } else if (button.dataset.idleHTML !== undefined) {
-      button.innerHTML = button.dataset.idleHTML;
-      delete button.dataset.idleHTML;
+    } else if (idleSubmitContent.has(button)) {
+      button.replaceChildren(...idleSubmitContent.get(button));
+      idleSubmitContent.delete(button);
       delete button.dataset.idleWidth;
     }
   });

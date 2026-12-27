@@ -263,37 +263,110 @@ func writeCLIOutput(output, stderr io.Writer, data []byte, pagerMode string, lan
 	if len(languages) > 0 {
 		language = languages[0]
 	}
+	return writeCLIOutputWithInput(os.Stdin, output, stderr, data, pagerMode, "plain", language)
+}
+
+func writeCLIOutputWithInput(input io.Reader, output, stderr io.Writer, data []byte, pagerMode, outputFormat, language string) error {
 	pagerMode = strings.ToLower(strings.TrimSpace(pagerMode))
 	if pagerMode != "auto" && pagerMode != "always" && pagerMode != "never" {
 		return errors.New(i18n.T(language, "client.messages.invalid_pager", nil))
 	}
-	file, isFile := output.(*os.File)
-	if pagerMode == "never" || !isFile || !term.IsTerminal(int(file.Fd())) {
+	outputFile, outputIsFile := output.(*os.File)
+	outputIsTerminal := outputIsFile && term.IsTerminal(int(outputFile.Fd()))
+	inputFile, inputIsFile := input.(*os.File)
+	inputIsTerminal := inputIsFile && term.IsTerminal(int(inputFile.Fd()))
+	if !outputIsTerminal || pagerMode == "never" {
 		_, err := output.Write(data)
 		return localizedOutputFailure(language, err)
 	}
 	if pagerMode == "auto" {
-		_, rows, err := term.GetSize(int(file.Fd()))
-		if err != nil || bytes.Count(data, []byte{'\n'}) <= rows-1 {
+		_, rows, err := term.GetSize(int(outputFile.Fd()))
+		if err != nil || !shouldPageCLIOutput(pagerMode, outputFormat, inputIsTerminal, outputIsTerminal, os.Getenv("TERM"), outputLineCount(data), rows) {
 			_, writeErr := output.Write(data)
 			return localizedOutputFailure(language, writeErr)
 		}
 	}
-	pager, err := exec.LookPath("less")
-	args := []string{"-R"}
-	if err != nil {
-		pager, err = exec.LookPath("more")
-		args = nil
-	}
-	if err != nil {
-		if pagerMode == "always" {
-			return errors.New(i18n.T(language, "client.messages.pager_missing", nil))
-		}
+	command, ok := resolvePagerCommand(os.Environ(), exec.LookPath)
+	if !ok {
 		_, writeErr := output.Write(data)
 		return localizedOutputFailure(language, writeErr)
 	}
-	command := exec.Command(pager, args...)
 	return runPagerCommand(command, data, output, stderr, language)
+}
+
+func shouldPageCLIOutput(mode, outputFormat string, inputTerminal, outputTerminal bool, terminal string, lines, rows int) bool {
+	if !outputTerminal || mode == "never" {
+		return false
+	}
+	if mode == "always" {
+		return true
+	}
+	if mode != "auto" || !inputTerminal || strings.EqualFold(strings.TrimSpace(terminal), "dumb") {
+		return false
+	}
+	format := strings.ToLower(strings.TrimSpace(outputFormat))
+	if format != "table" && format != "plain" {
+		return false
+	}
+	return rows > 0 && lines > rows
+}
+
+func outputLineCount(data []byte) int {
+	if len(data) == 0 {
+		return 0
+	}
+	lines := bytes.Count(data, []byte{'\n'})
+	if data[len(data)-1] != '\n' {
+		lines++
+	}
+	return lines
+}
+
+type pagerCommandLookup func(string) (string, error)
+
+func resolvePagerCommand(environ []string, lookPath pagerCommandLookup) (*exec.Cmd, bool) {
+	pager, pagerSet := environmentValue(environ, "PAGER")
+	var path string
+	var arguments []string
+	if pagerSet && strings.TrimSpace(pager) != "" {
+		fields := strings.Fields(pager)
+		if len(fields) == 0 {
+			return nil, false
+		}
+		var err error
+		path, err = lookPath(fields[0])
+		if err != nil {
+			return nil, false
+		}
+		arguments = fields[1:]
+	} else {
+		var err error
+		path, err = lookPath("less")
+		if err != nil {
+			path, err = lookPath("more")
+		}
+		if err != nil {
+			return nil, false
+		}
+	}
+	cmd := exec.Command(path, arguments...)
+	cmd.Env = append([]string(nil), environ...)
+	if filepath.Base(path) == "less" {
+		if _, set := environmentValue(environ, "LESS"); !set {
+			cmd.Env = append(cmd.Env, "LESS=FRX")
+		}
+	}
+	return cmd, true
+}
+
+func environmentValue(environ []string, name string) (string, bool) {
+	prefix := name + "="
+	for _, entry := range environ {
+		if strings.HasPrefix(entry, prefix) {
+			return strings.TrimPrefix(entry, prefix), true
+		}
+	}
+	return "", false
 }
 
 func runPagerCommand(command *exec.Cmd, data []byte, output, stderr io.Writer, language string) error {
@@ -301,9 +374,9 @@ func runPagerCommand(command *exec.Cmd, data []byte, output, stderr io.Writer, l
 	command.Stdout = output
 	command.Stderr = stderr
 	if err := command.Run(); err != nil {
-		return localizedClientError{
-			message: i18n.T(language, "client.messages.pager_failed", nil),
-			cause:   err,
+		if command.ProcessState == nil {
+			_, writeErr := output.Write(data)
+			return localizedOutputFailure(language, writeErr)
 		}
 	}
 	return nil

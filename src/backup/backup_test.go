@@ -206,7 +206,7 @@ func TestCreateVerifyAndRestore(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(configDir, "server.d", "local.yml"), []byte("enabled: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(configDir, "secrets.yml"), []byte("server:\n  token: operator-secret\n  database:\n    token: database-secret\n  backup:\n    encryption_password: backup-secret\n  security:\n    encryption_key: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(configDir, "secrets.yml"), []byte("server:\n  token: operator-secret\n  database:\n    token: database-secret\n  security:\n    encryption_key: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nbackup:\n  encryption:\n    password: backup-secret\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	filename, manifest, err := Create(context.Background(), Options{
@@ -286,9 +286,9 @@ func TestCreateVerifyAndRestore(t *testing.T) {
 	if err := yaml.Unmarshal(secretsYAML, &restoredDocument); err != nil {
 		t.Fatal(err)
 	}
-	server := yamlMappingValue(restoredDocument.Content[0], "server")
-	backupSettings := yamlMappingValue(server, "backup")
-	encryptedPassword := yamlMappingValue(backupSettings, "encryption_password")
+	backupSettings := yamlMappingValue(restoredDocument.Content[0], "backup")
+	encryptionSettings := yamlMappingValue(backupSettings, "encryption")
+	encryptedPassword := yamlMappingValue(encryptionSettings, "password")
 	if encryptedPassword == nil {
 		t.Fatal("restored secrets.yml has no scheduled-backup password")
 	}
@@ -373,6 +373,371 @@ func TestRemoteRestoreKeyMismatchKeepsLivePGPFilesAndApplicationSecrets(t *testi
 	contents, err := os.ReadFile(filepath.Join(restoreConfigDir, "server.yml"))
 	if err != nil || string(contents) != "server:\n  port: 8080\n" {
 		t.Fatalf("non-key archive file was not restored: %q, %v", contents, err)
+	}
+}
+
+func TestRestorePreservesTopLevelFileSymlinks(t *testing.T) {
+	root := backupTestDir(t)
+	sourceConfig := filepath.Join(root, "source-config")
+	sourceData := filepath.Join(root, "source-data")
+	backupDir := filepath.Join(root, "backups")
+	for _, directory := range []string{sourceConfig, sourceData, backupDir} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(sourceConfig, "server.yml"), []byte("server:\n  port: 8081\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sourceConfig, "secrets.yml"), []byte("server:\n  security:\n    encryption_key: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sourceDatabase := filepath.Join(sourceData, "server.db")
+	databaseContents := []byte("restored sqlite contents")
+	if err := os.WriteFile(sourceDatabase, databaseContents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive, _, err := Create(context.Background(), Options{
+		ProjectName: "zipcodes", BackupDir: backupDir, ConfigDir: sourceConfig,
+		DatabasePath:           sourceDatabase,
+		DatabaseIntegrityCheck: func(context.Context, []byte) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	restoreConfig := filepath.Join(root, "restore-config")
+	restoreData := filepath.Join(root, "restore-data")
+	external := filepath.Join(root, "external")
+	for _, directory := range []string{restoreConfig, restoreData, filepath.Join(restoreData, "db"), external} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	targetServer := filepath.Join(external, "server.yml")
+	targetSecrets := filepath.Join(external, "secrets.yml")
+	targetDatabase := filepath.Join(external, "server.db")
+	for path, contents := range map[string]string{
+		targetServer:   "server:\n  port: 9090\n",
+		targetSecrets:  "sentinel: old-secrets\n",
+		targetDatabase: "old database",
+	} {
+		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	serverLink := filepath.Join(restoreConfig, "server.yml")
+	secretsLink := filepath.Join(restoreConfig, "secrets.yml")
+	databaseLink := filepath.Join(restoreData, "db", "server.db")
+	for link, target := range map[string]string{
+		serverLink: targetServer, secretsLink: targetSecrets, databaseLink: targetDatabase,
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("symlink creation unavailable: %v", err)
+		}
+	}
+
+	if _, err := Restore(context.Background(), archive, RestoreOptions{
+		ConfigDir: restoreConfig, DataDir: restoreData, DatabasePath: databaseLink,
+		Authorization:          RestoreAuthorization{RunningAsRoot: true, Confirmed: true},
+		DatabaseIntegrityCheck: func(context.Context, []byte) error { return nil },
+		RestoreAppSecrets:      func(map[string]string) error { return nil },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{
+		serverLink: targetServer, secretsLink: targetSecrets, databaseLink: targetDatabase,
+	} {
+		info, err := os.Lstat(link)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("restored path %s info = %v, error = %v; want original symlink", link, info, err)
+		}
+		got, err := os.Readlink(link)
+		if err != nil || got != target {
+			t.Fatalf("restored symlink %s target = %q, error = %v; want %q", link, got, err, target)
+		}
+	}
+	serverContents, err := os.ReadFile(targetServer)
+	if err != nil || string(serverContents) != "server:\n  port: 8081\n" {
+		t.Fatalf("restored server.yml target = %q, error = %v", serverContents, err)
+	}
+	secretsContents, err := os.ReadFile(targetSecrets)
+	if err != nil || !strings.Contains(string(secretsContents), "encryption_key:") || strings.Contains(string(secretsContents), "old-secrets") {
+		t.Fatalf("restored secrets.yml target = %q, error = %v", secretsContents, err)
+	}
+	if got, err := os.ReadFile(targetDatabase); err != nil || !bytes.Equal(got, databaseContents) {
+		t.Fatalf("restored database target = %q, error = %v", got, err)
+	}
+}
+
+func TestRestoreCreatesDanglingTopLevelSymlinkTargets(t *testing.T) {
+	root := backupTestDir(t)
+	configDir := filepath.Join(root, "config")
+	dataDir := filepath.Join(root, "data")
+	external := filepath.Join(root, "external")
+	for _, directory := range []string{configDir, dataDir, filepath.Join(dataDir, "db"), external} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	serverLink := filepath.Join(configDir, "server.yml")
+	secretsLink := filepath.Join(configDir, "secrets.yml")
+	databaseLink := filepath.Join(dataDir, "db", "server.db")
+	serverTarget := filepath.Join(external, "server.yml")
+	secretsTarget := filepath.Join(external, "secrets.yml")
+	databaseTarget := filepath.Join(external, "server.db")
+	for link, target := range map[string]string{
+		serverLink: serverTarget, secretsLink: secretsTarget, databaseLink: databaseTarget,
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("symlink creation unavailable: %v", err)
+		}
+	}
+	files, err := mapRestoreTargets(map[string][]byte{
+		"server.yml":  []byte("server: {}\n"),
+		"secrets.yml": []byte("server: {}\n"),
+		"server.db":   []byte("database"),
+	}, RestoreOptions{ConfigDir: configDir, DataDir: dataDir, DatabasePath: databaseLink})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{serverTarget, secretsTarget, databaseTarget} {
+		if _, ok := files[target]; !ok {
+			t.Errorf("restore map does not use resolved target %s", target)
+		}
+	}
+	if err := installFilesAtomically(context.Background(), files); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{
+		serverLink: serverTarget, secretsLink: secretsTarget, databaseLink: databaseTarget,
+	} {
+		info, err := os.Lstat(link)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("dangling link %s info = %v, error = %v; want original symlink", link, info, err)
+		}
+		if _, err := os.Stat(target); err != nil {
+			t.Fatalf("dangling symlink target %s was not created: %v", target, err)
+		}
+	}
+}
+
+func TestRestoreRejectsNestedSymlinkTarget(t *testing.T) {
+	root := backupTestDir(t)
+	configDir := filepath.Join(root, "config")
+	dataDir := filepath.Join(root, "data")
+	external := filepath.Join(root, "external")
+	for _, directory := range []string{filepath.Join(dataDir, "assets"), configDir, external} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := filepath.Join(external, "logo.svg")
+	if err := os.WriteFile(target, []byte("live asset"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dataDir, "assets", "logo.svg")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	files, err := mapRestoreTargets(map[string][]byte{"assets/logo.svg": []byte("archived asset")}, RestoreOptions{ConfigDir: configDir, DataDir: dataDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := installFilesAtomically(context.Background(), files); err == nil {
+		t.Fatal("restore replaced a nested asset symlink")
+	}
+	info, err := os.Lstat(link)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("nested asset path info = %v, error = %v; want original symlink", info, err)
+	}
+	contents, err := os.ReadFile(target)
+	if err != nil || string(contents) != "live asset" {
+		t.Fatalf("nested symlink target changed: %q, %v", contents, err)
+	}
+}
+
+func TestCollectFilesIncludesBrandingAssetsWithoutDataFlag(t *testing.T) {
+	root := backupTestDir(t)
+	configDir := filepath.Join(root, "config")
+	dataDir := filepath.Join(root, "data")
+	assetsDir := filepath.Join(dataDir, "assets")
+	for _, directory := range []string{configDir, assetsDir} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(assetsDir, "logo.svg"), []byte("<svg/>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files, err := collectFiles(context.Background(), Options{ConfigDir: configDir, DataDir: dataDir, Limits: normalizedLimits(Limits{})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(files["assets/logo.svg"]); got != "<svg/>" {
+		t.Fatalf("branding asset backup content = %q", got)
+	}
+	if _, exists := files["data/assets/logo.svg"]; exists {
+		t.Fatal("branding assets were duplicated in the optional data tree")
+	}
+}
+
+func TestCollectFilesDataFlagExcludesAssetsAndDatabaseArtifacts(t *testing.T) {
+	root := backupTestDir(t)
+	configDir := filepath.Join(root, "config")
+	dataDir := filepath.Join(root, "data")
+	assetsDir := filepath.Join(dataDir, "assets")
+	databaseDir := filepath.Join(dataDir, "db")
+	for _, directory := range []string{configDir, assetsDir, databaseDir, filepath.Join(dataDir, "other")} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(assetsDir, "logo.svg"), []byte("<svg/>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "other", "payload.dat"), []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	databasePath := filepath.Join(databaseDir, "server.db")
+	if err := os.WriteFile(databasePath, []byte("database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(databasePath+"-wal", []byte("wal"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files, err := collectFiles(context.Background(), Options{ConfigDir: configDir, DataDir: dataDir, DatabasePath: databasePath, IncludeData: true, Limits: normalizedLimits(Limits{})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(files["data/other/payload.dat"]) != "data" || string(files["assets/logo.svg"]) != "<svg/>" {
+		t.Fatalf("data backup content missing: %#v", files)
+	}
+	for _, name := range []string{"data/assets/logo.svg", "data/db/server.db", "data/db/server.db-wal"} {
+		if _, exists := files[name]; exists {
+			t.Errorf("duplicate or database artifact %q included in data backup", name)
+		}
+	}
+}
+
+func TestCollectFilesReadsBrandingFileSymlinksWithoutChangingThem(t *testing.T) {
+	root := backupTestDir(t)
+	configDir := filepath.Join(root, "config")
+	assetsDir := filepath.Join(root, "data", "assets")
+	external := filepath.Join(root, "external.svg")
+	for _, directory := range []string{configDir, assetsDir} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(external, []byte("<svg/>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(assetsDir, "logo.svg")
+	if err := os.Symlink(external, link); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	files, err := collectFiles(context.Background(), Options{ConfigDir: configDir, DataDir: filepath.Dir(assetsDir), Limits: normalizedLimits(Limits{})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(files["assets/logo.svg"]); got != "<svg/>" {
+		t.Fatalf("symlinked branding asset backup content = %q", got)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("branding asset link info = %v, %v; want preserved symlink", info, err)
+	}
+}
+
+func TestCollectFilesReadsAppFileSymlinksWithoutChangingThem(t *testing.T) {
+	root := backupTestDir(t)
+	configDir := filepath.Join(root, "config")
+	dataDir := filepath.Join(root, "data")
+	databaseDir := filepath.Join(dataDir, "db")
+	for _, directory := range []string{configDir, databaseDir, filepath.Join(configDir, "server.d")} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	externalConfig := filepath.Join(root, "external-server.yml")
+	externalDropIn := filepath.Join(root, "external-dropin.yml")
+	externalDatabase := filepath.Join(root, "external.db")
+	for path, contents := range map[string]string{
+		externalConfig:   "server:\n  title: linked\n",
+		externalDropIn:   "server:\n  description: linked drop-in\n",
+		externalDatabase: "sqlite database bytes",
+	} {
+		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	links := map[string]string{
+		filepath.Join(configDir, "server.yml"):              externalConfig,
+		filepath.Join(configDir, "server.d", "10-link.yml"): externalDropIn,
+		filepath.Join(databaseDir, "server.db"):             externalDatabase,
+	}
+	for link, target := range links {
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("symlink creation unavailable: %v", err)
+		}
+	}
+	files, err := collectFiles(context.Background(), Options{ConfigDir: configDir, DataDir: dataDir, DatabasePath: filepath.Join(databaseDir, "server.db"), Limits: normalizedLimits(Limits{})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"server.yml":           "server:\n  title: linked\n",
+		"server.d/10-link.yml": "server:\n  description: linked drop-in\n",
+		"server.db":            "sqlite database bytes",
+	}
+	for name, contents := range want {
+		if got := string(files[name]); got != contents {
+			t.Errorf("backup %s = %q, want %q", name, got, contents)
+		}
+	}
+	for link := range links {
+		if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("backup changed symlink %s: info=%v error=%v", link, info, err)
+		}
+	}
+}
+
+func TestRestoreWritesThroughTopLevelBrandingAssetsLink(t *testing.T) {
+	root := backupTestDir(t)
+	configDir := filepath.Join(root, "config")
+	dataDir := filepath.Join(root, "data")
+	external := filepath.Join(root, "external-assets")
+	for _, directory := range []string{configDir, dataDir, external} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(dataDir, "assets")
+	if err := os.Symlink(external, link); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	files, err := mapRestoreTargets(map[string][]byte{"assets/logo.svg": []byte("restored image")}, RestoreOptions{ConfigDir: configDir, DataDir: dataDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := installFilesAtomically(context.Background(), files); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(filepath.Join(external, "logo.svg"))
+	if err != nil || string(contents) != "restored image" {
+		t.Fatalf("restored asset = %q, %v", contents, err)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("branding assets link info = %v, %v; want preserved symlink", info, err)
 	}
 }
 

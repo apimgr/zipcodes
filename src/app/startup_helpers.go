@@ -42,6 +42,25 @@ func schedulerNext(expression string, after time.Time, location *time.Location, 
 
 var RuntimeBuildEpoch = "0"
 
+func resolveRuntimeAppPath(path string) (string, error) {
+	resolved, err := paths.ResolveAppFileTarget(path)
+	if err != nil {
+		return "", err
+	}
+	if filepath.Clean(path) != filepath.Clean(resolved) {
+		log.Printf("INFO: resolved app path %s -> %s", path, resolved)
+	}
+	return resolved, nil
+}
+
+func decodeAtRestEncryptionKey(value string) ([]byte, error) {
+	key, err := hex.DecodeString(value)
+	if err != nil || len(key) != 32 {
+		return nil, errors.New("key must be a 32-byte hex value")
+	}
+	return key, nil
+}
+
 func RegisterLogRotationTask(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, manager *logging.Manager) {
 	const taskName = "log_rotation"
 	s.RemoveTask(taskName)
@@ -54,7 +73,7 @@ func RegisterLogRotationTask(s *scheduler.Scheduler, db *database.DB, cfg *confi
 	location := time.UTC
 	next, scheduleErr := scheduler.NextRun(task.Schedule, time.Now(), location)
 	if scheduleErr != nil {
-		log.Printf("Warning: invalid server.scheduler.tasks.%s.schedule %q; using 0 0 * * *", taskName, task.Schedule)
+		log.Printf("Warning: invalid scheduler.%s.schedule %q; using 0 0 * * *", taskName, task.Schedule)
 		task.Schedule = "0 0 * * *"
 		next, _ = scheduler.NextRun(task.Schedule, time.Now(), location)
 	}
@@ -92,10 +111,10 @@ func RegisterLogRotationTask(s *scheduler.Scheduler, db *database.DB, cfg *confi
 		}
 		finished := time.Now()
 		if db != nil {
-			if saveErr := db.SaveScheduledTaskWithSchedule(taskName, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); saveErr != nil {
+			if saveErr := db.SaveScheduledTaskWithScheduleContext(ctx, taskName, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); saveErr != nil {
 				logSchedulerf("WARN could not persist log rotation schedule: %v", saveErr)
 			}
-			if runErr := db.RecordScheduledTaskRun(taskName, started, finished, err); runErr != nil {
+			if runErr := db.RecordScheduledTaskRunContext(ctx, taskName, started, finished, err); runErr != nil {
 				logSchedulerf("WARN could not persist log rotation task history: %v", runErr)
 			}
 		}
@@ -141,10 +160,10 @@ func RegisterTokenCleanupTask(s *scheduler.Scheduler, db *database.DB, cfg *conf
 			ownersDeleted, runErr = db.PurgeIdleOwners(ctx, started.AddDate(0, 0, -current.Server.Tokens.IdlePurgeDays))
 		}
 		finished := time.Now()
-		if saveErr := db.SaveScheduledTaskWithSchedule(name, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); saveErr != nil && runErr == nil {
+		if saveErr := db.SaveScheduledTaskWithScheduleContext(ctx, name, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); saveErr != nil && runErr == nil {
 			runErr = fmt.Errorf("persist %s schedule: %w", name, saveErr)
 		}
-		if historyErr := db.RecordScheduledTaskRun(name, started, finished, runErr); historyErr != nil && runErr == nil {
+		if historyErr := db.RecordScheduledTaskRunContext(ctx, name, started, finished, runErr); historyErr != nil && runErr == nil {
 			runErr = fmt.Errorf("persist %s history: %w", name, historyErr)
 		}
 		if runErr == nil && (captchaDeleted > 0 || ownersDeleted > 0) {
@@ -179,6 +198,15 @@ func ResolvePIDFilePath(flagValue, envValue, defaultValue string) string {
 	return defaultValue
 }
 
+func ResolveDirectoryPath(flagValue, environmentValue, configValue, defaultValue string) string {
+	for _, value := range []string{flagValue, environmentValue, configValue, defaultValue} {
+		if value = strings.TrimSpace(value); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
 func writePIDFileOrWarn(path string, systemMode bool, write func(string, bool) error, warn func(string, ...any)) (bool, error) {
 	if err := write(path, systemMode); err != nil {
 		if errors.Is(err, paths.ErrAlreadyRunning) {
@@ -201,6 +229,9 @@ func cleanupBackupWriteProbe(name string, close func() error, remove func(string
 
 func createPrivateStartupDirectories(directories []string, create func(string, os.FileMode) error, warn func(string, ...any)) {
 	for _, directory := range directories {
+		if strings.TrimSpace(directory) == "" {
+			continue
+		}
 		if err := create(directory, 0o700); err != nil {
 			warn("WARN private startup directory %s is unavailable; dependent features may be degraded: %v", filepath.Base(directory), err)
 		}
@@ -215,7 +246,7 @@ func redactNotificationError(message string, cfg *config.ServerConfig) string {
 		cfg.Secrets.Server.Token,
 		cfg.Secrets.Server.Security.EncryptionKey,
 		cfg.Secrets.Server.Notifications.Email.SMTP.Password,
-		cfg.Secrets.Server.Backup.EncryptionPassword,
+		cfg.Secrets.Backup.Encryption.Password,
 		cfg.Secrets.Server.Database.Token,
 	}
 	for _, secret := range secrets {
@@ -377,25 +408,16 @@ func registerSecurityCleanupTask(s *scheduler.Scheduler, db *database.DB, cfg *c
 		}
 		deleted, cleanupErr := db.CleanupSecurityReports(ctx, time.Now().UTC().AddDate(0, 0, -retentionDays))
 		if cleanupErr == nil {
-			current := config.Get()
-			if current == nil || strings.TrimSpace(current.Secrets.Server.Security.EncryptionKey) == "" {
-				current = cfg
-			}
-			_, cleanupErr = recoverSecretRotation(ctx, current, db, configDir, time.Now().UTC())
-		}
-		if cleanupErr == nil {
-			rotationErr := rotateDueHMACSecrets(ctx, db, time.Now().UTC(), false)
-			csrfErr := refreshCSRFSecretKeysContext(ctx, db, time.Now().UTC())
-			cleanupErr = errors.Join(rotationErr, csrfErr)
+			cleanupErr = cleanupExpiredHMACPreviousSecrets(ctx, db, time.Now().UTC())
 		}
 		if cleanupErr == nil {
 			cleanupErr = cleanupRetiredPGPKey(configDir, time.Now().UTC())
 		}
 		finished := time.Now()
-		if err := db.SaveScheduledTaskWithSchedule(name, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); err != nil {
+		if err := db.SaveScheduledTaskWithScheduleContext(ctx, name, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); err != nil {
 			logSchedulerf("WARN could not persist security cleanup schedule: %v", err)
 		}
-		if err := db.RecordScheduledTaskRun(name, started, finished, cleanupErr); err != nil {
+		if err := db.RecordScheduledTaskRunContext(ctx, name, started, finished, cleanupErr); err != nil {
 			logSchedulerf("WARN could not persist security cleanup history: %v", err)
 		}
 		if cleanupErr != nil {
@@ -405,6 +427,54 @@ func registerSecurityCleanupTask(s *scheduler.Scheduler, db *database.DB, cfg *c
 			logSchedulerf("INFO security cleanup removed %d expired closed reports", deleted)
 		}
 		return nil
+	})
+}
+
+func registerCookieKeyRotationTask(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig) {
+	const name = "cookie_key_rotation"
+	if s == nil || db == nil || cfg == nil {
+		return
+	}
+	s.RemoveTask(name)
+	task := cfg.Server.Scheduler.Tasks[name]
+	if strings.TrimSpace(task.Schedule) == "" {
+		task.Schedule = "20 3 * * *"
+	}
+	interval := scheduledInterval(task.Schedule)
+	if interval <= 0 {
+		interval = 24 * time.Hour
+	}
+	location := schedulerLocation(cfg.Server.Scheduler.Timezone)
+	now := time.Now()
+	next := schedulerNext(task.Schedule, now, location, interval)
+	if state, exists, err := db.GetScheduledTask(name); err == nil && exists && state.Schedule == task.Schedule {
+		next = state.NextRun
+	}
+	if !next.After(now) && now.Sub(next) > parseConfigDuration(cfg.Server.Scheduler.CatchUpWindow, time.Hour) {
+		next = schedulerNext(task.Schedule, now, location, interval)
+	}
+	if err := db.SaveScheduledTaskWithSchedule(name, task.Schedule, next, true); err != nil {
+		logSchedulerf("WARN could not persist %s schedule: %v", name, err)
+	}
+	s.SetNextRunHandlerContext(name, func(ctx context.Context, nextRun time.Time) {
+		if err := db.SaveScheduledTaskWithScheduleContext(ctx, name, task.Schedule, nextRun, true); err != nil {
+			logSchedulerf("WARN could not persist %s next run: %v", name, err)
+		}
+	})
+	s.AddTaskScheduleContext(name, interval, next, func(after time.Time) time.Time {
+		return schedulerNext(task.Schedule, after, location, interval)
+	}, schedulerTaskTimeout(cfg, name), func(ctx context.Context) error {
+		now := time.Now().UTC()
+		if err := rotateDueCookieSigningKey(ctx, db, now); err != nil {
+			return err
+		}
+		if db.IsDegraded() {
+			return nil
+		}
+		if err := rotateDueHMACSecrets(ctx, db, now, false); err != nil {
+			return err
+		}
+		return refreshCSRFSecretKeysContext(ctx, db, now)
 	})
 }
 
@@ -440,10 +510,10 @@ func registerPGPKeyserverRetryTask(s *scheduler.Scheduler, db *database.DB, cfg 
 			runErr = fmt.Errorf("inspect project PGP key: %w", err)
 		}
 		finished := time.Now()
-		if err := db.SaveScheduledTaskWithSchedule(name, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); err != nil {
+		if err := db.SaveScheduledTaskWithScheduleContext(ctx, name, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); err != nil {
 			logSchedulerf("WARN could not persist keyserver retry schedule: %v", err)
 		}
-		if err := db.RecordScheduledTaskRun(name, started, finished, runErr); err != nil {
+		if err := db.RecordScheduledTaskRunContext(ctx, name, started, finished, runErr); err != nil {
 			logSchedulerf("WARN could not persist keyserver retry history: %v", err)
 		}
 		return runErr
@@ -495,7 +565,7 @@ func registerSSLRenewalTaskWithReset(s *scheduler.Scheduler, manager *sslmanager
 		schedule = defaultSchedule
 	}
 	if _, err := scheduler.NextRun(schedule, time.Now(), schedulerLocation(timezone)); err != nil {
-		log.Printf("Warning: invalid server.scheduler.tasks.ssl_renewal.schedule %q; using %s", schedule, defaultSchedule)
+		log.Printf("Warning: invalid scheduler.ssl_renewal.schedule %q; using %s", schedule, defaultSchedule)
 		schedule = defaultSchedule
 	}
 	interval := scheduledInterval(schedule)
@@ -560,10 +630,10 @@ func registerSSLRenewalTaskWithReset(s *scheduler.Scheduler, manager *sslmanager
 		}
 		finished := time.Now()
 		if db != nil {
-			if err := db.SaveScheduledTaskWithSchedule("ssl_renewal", schedule, schedulerNext(schedule, finished, location, interval), true); err != nil {
+			if err := db.SaveScheduledTaskWithScheduleContext(ctx, "ssl_renewal", schedule, schedulerNext(schedule, finished, location, interval), true); err != nil {
 				logSchedulerf("WARN persist SSL renewal schedule: %v", err)
 			}
-			if err := db.RecordScheduledTaskRun("ssl_renewal", started, finished, runErr); err != nil {
+			if err := db.RecordScheduledTaskRunContext(ctx, "ssl_renewal", started, finished, runErr); err != nil {
 				logSchedulerf("WARN persist SSL renewal task history: %v", err)
 			}
 		}
@@ -608,20 +678,30 @@ func torConfigFromConfig(cfg config.TorConfig) overlay.TorConfig {
 
 func initializeGeoIP(dataDir string) error {
 	geoipDir := filepath.Join(dataDir, "security", "geoip")
-	return initializeGeoIPAt(geoipDir, geoip.DatabasesExistInDirFor, geoip.DownloadSelectedDatabases, geoip.GetDatabasePathsInDir, geoip.Initialize)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return initializeGeoIPContextAt(ctx, geoipDir, geoip.DatabasesExistInDirFor, geoip.DownloadSelectedDatabasesContext, geoip.GetDatabasePathsInDir, geoip.Initialize)
 }
 
 func initializeGeoIPAt(geoipDir string, databasesExist func(string, bool, bool, bool) bool, download func(string, bool, bool, bool) (*geoip.DatabaseFiles, error), getPaths func(string) *geoip.DatabaseFiles, initialize func(string, string, string, string) error) error {
-	var initializationErrors []error
+	return initializeGeoIPContextAt(context.Background(), geoipDir, databasesExist,
+		func(ctx context.Context, directory string, city, country, asn bool) (*geoip.DatabaseFiles, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return download(directory, city, country, asn)
+		}, getPaths, initialize)
+}
+
+func initializeGeoIPContextAt(ctx context.Context, geoipDir string, databasesExist func(string, bool, bool, bool) bool, download func(context.Context, string, bool, bool, bool) (*geoip.DatabaseFiles, error), getPaths func(string) *geoip.DatabaseFiles, initialize func(string, string, string, string) error) error {
+	var downloadErr error
 	// Check if databases already exist
 	if !databasesExist(geoipDir, true, true, true) {
 		log.Println("GeoIP databases not found. Downloading from ip-location-db...")
 
 		// Download databases
-		dbFiles, err := download(geoipDir, true, true, true)
-		if err != nil {
-			return fmt.Errorf("failed to download databases: %w", err)
-		}
+		dbFiles, err := download(ctx, geoipDir, true, true, true)
+		downloadErr = err
 
 		if dbFiles != nil {
 			log.Printf("GeoIP database downloads completed:")
@@ -646,11 +726,14 @@ func initializeGeoIPAt(geoipDir string, databasesExist func(string, bool, bool, 
 	dbPaths := getPaths(geoipDir)
 
 	// Initialize GeoIP with all built-in database categories.
-	if err := initialize(dbPaths.CityIPv4DB, dbPaths.CityIPv6DB, dbPaths.CountryDB, dbPaths.ASNDB); err != nil {
-		initializationErrors = append(initializationErrors, fmt.Errorf("failed to initialize GeoIP: %w", err))
+	initializeErr := initialize(dbPaths.CityIPv4DB, dbPaths.CityIPv6DB, dbPaths.CountryDB, dbPaths.ASNDB)
+	if downloadErr != nil {
+		downloadErr = fmt.Errorf("failed to download databases: %w", downloadErr)
 	}
-
-	return errors.Join(initializationErrors...)
+	if initializeErr != nil {
+		initializeErr = fmt.Errorf("failed to initialize GeoIP: %w", initializeErr)
+	}
+	return errors.Join(downloadErr, initializeErr)
 }
 
 // checkServerStatus checks if the server is running and healthy
@@ -701,10 +784,10 @@ func registerUpdateTask(s *scheduler.Scheduler, cfg *config.ServerConfig, dataDi
 		defer func() {
 			finished := time.Now()
 			if db != nil {
-				if err := db.SaveScheduledTaskWithSchedule(taskName, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); err != nil {
+				if err := db.SaveScheduledTaskWithScheduleContext(parent, taskName, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); err != nil {
 					logSchedulerf("WARN could not persist update schedule: %v", err)
 				}
-				if err := db.RecordScheduledTaskRun(taskName, started, finished, taskErr); err != nil {
+				if err := db.RecordScheduledTaskRunContext(parent, taskName, started, finished, taskErr); err != nil {
 					logSchedulerf("WARN could not persist update task history: %v", err)
 				}
 			}
@@ -715,12 +798,12 @@ func registerUpdateTask(s *scheduler.Scheduler, cfg *config.ServerConfig, dataDi
 		defer cancel()
 		release, err := installer.Check(ctx, current.Branch, current.DeferDays, true, time.Now())
 		if err != nil {
-			taskErr = recordUpdateCheckAttempt(db, current.Branch, RuntimeVersion, nil, err, time.Now().UTC())
+			taskErr = recordUpdateCheckAttemptContext(ctx, db, current.Branch, RuntimeVersion, nil, err, time.Now().UTC())
 			logSchedulerf("ERROR update.failed: %v", err)
 			updatepkg.EmitEventContext(ctx, updatepkg.Event{Name: "update_failed", Reason: redactNotificationError(err.Error(), config.Get())})
 			return taskErr
 		}
-		if err := recordUpdateCheckAttempt(db, current.Branch, RuntimeVersion, release, nil, time.Now().UTC()); err != nil {
+		if err := recordUpdateCheckAttemptContext(ctx, db, current.Branch, RuntimeVersion, release, nil, time.Now().UTC()); err != nil {
 			taskErr = fmt.Errorf("persist successful update check: %w", err)
 			return taskErr
 		}
@@ -953,6 +1036,10 @@ func ToSSLManagerConfig(cfg *config.ServerConfig, configDir string, db *database
 
 func RegisterSecurityCleanupTask(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, configDir string) {
 	registerSecurityCleanupTask(s, db, cfg, configDir)
+}
+
+func RegisterCookieKeyRotationTask(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig) {
+	registerCookieKeyRotationTask(s, db, cfg)
 }
 
 func RegisterPGPKeyserverRetryTask(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, configDir string) {

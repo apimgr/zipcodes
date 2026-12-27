@@ -363,6 +363,7 @@ func TestSimpleAnalyticsNoscriptFollowsToastAndDialogsAndSkipsOverlay(t *testing
 	server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
 		cfg.Server.Tracking = config.AnalyticsTrackingConfig{Type: "simple"}
 	})
+	server.SetTorState(true, "healthy", "service.onion")
 	response := trackingRequest(t, server, "https://zipcodes.example.test/server/about", "", true)
 	markup := response.Body.String()
 	toast := strings.Index(markup, `id="toast-container"`)
@@ -375,11 +376,11 @@ func TestSimpleAnalyticsNoscriptFollowsToastAndDialogsAndSkipsOverlay(t *testing
 		t.Fatal("Simple Analytics generated an inline script body")
 	}
 
-	overlay := trackingRequest(t, server, "https://service.onion/server/about", "", true)
+	overlay := trackingRequest(t, server, "http://service.onion/server/about", "", true)
 	if strings.Contains(overlay.Body.String(), "simpleanalyticscdn.com") {
 		t.Fatal("Simple Analytics tags were rendered on an overlay host")
 	}
-	blockedScript := trackingRequest(t, server, "https://service.onion/server/tracking.js", "", true)
+	blockedScript := trackingRequest(t, server, "http://service.onion/server/tracking.js", "", true)
 	if blockedScript.Code != http.StatusNotFound {
 		t.Fatalf("overlay script status = %d, want 404", blockedScript.Code)
 	}

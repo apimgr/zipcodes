@@ -20,6 +20,50 @@ func (db *DB) IsRemote() bool {
 	return db != nil && db.conn != nil && db.conn.remote
 }
 
+// IsDegraded reports whether a remote database is currently represented by its synced local mirror.
+func (db *DB) IsDegraded() bool {
+	return db != nil && db.conn != nil && db.conn.isDegraded()
+}
+
+// IsSyncing reports whether the local mirror is in its final remote reconciliation phase.
+func (db *DB) IsSyncing() bool {
+	return db != nil && db.conn != nil && db.conn.isSyncing()
+}
+
+// SetMirrorRecoveredNotifier registers a callback for completed remote mirror recovery.
+func (db *DB) SetMirrorRecoveredNotifier(notify func(MirrorRecovery)) {
+	if db == nil || db.conn == nil {
+		return
+	}
+	db.conn.cacheMu.Lock()
+	db.conn.mirrorRecoveredNotify = notify
+	pending := db.conn.mirrorRecoveryPending
+	if pending != nil && notify != nil {
+		db.conn.mirrorRecoveryPending = nil
+	}
+	db.conn.cacheMu.Unlock()
+	if pending != nil && notify != nil {
+		notify(*pending)
+	}
+}
+
+// SetMirrorDegradedNotifier registers a callback for entering remote mirror fallback.
+func (db *DB) SetMirrorDegradedNotifier(notify func(MirrorDegradation)) {
+	if db == nil || db.conn == nil {
+		return
+	}
+	db.conn.cacheMu.Lock()
+	db.conn.mirrorDegradedNotify = notify
+	pending := db.conn.mirrorDegradationPending
+	if pending != nil && notify != nil {
+		db.conn.mirrorDegradationPending = nil
+	}
+	db.conn.cacheMu.Unlock()
+	if pending != nil && notify != nil {
+		notify(*pending)
+	}
+}
+
 // IsSQLiteFileEmpty checks the known application tables without creating or
 // migrating a database. A missing database file is considered empty.
 func IsSQLiteFileEmpty(path string) (bool, error) {
@@ -51,7 +95,7 @@ func IsSQLiteFileEmpty(path string) (bool, error) {
 		return false, fmt.Errorf("read SQLite database: %w", err)
 	}
 	for _, table := range databaseTableNames {
-		if table == "app_secrets" {
+		if emptyDatabaseIgnoredTable(table) {
 			continue
 		}
 		var exists int
@@ -72,7 +116,7 @@ func IsSQLiteFileEmpty(path string) (bool, error) {
 // IsEmpty reports whether every application table has no rows.
 func (db *DB) IsEmpty(ctx context.Context) (bool, error) {
 	for _, table := range databaseTableNames {
-		if table == "app_secrets" {
+		if emptyDatabaseIgnoredTable(table) {
 			continue
 		}
 		var exists int
@@ -87,6 +131,15 @@ func (db *DB) IsEmpty(ctx context.Context) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+func emptyDatabaseIgnoredTable(table string) bool {
+	switch table {
+	case "app_secrets", "audit_log", "audit_outbox", "rate_limits", "rate_limit_counters", "rate_limit_identity_groups", "rate_limit_identity_evictions", "rate_limit_identity_state":
+		return true
+	default:
+		return false
+	}
 }
 
 // SeedRemoteDatabaseFromSQLite copies an authenticated SQLite snapshot into an empty remote database.
@@ -138,7 +191,7 @@ func (db *DB) SeedRemoteDatabaseFromSQLite(ctx context.Context, snapshotPath str
 			}
 		}
 		for _, table := range databaseTableNames {
-			if table == "app_secrets" {
+			if table == "app_secrets" || table == "security_pgp_key_metadata" {
 				continue
 			}
 			if _, ok := sourceTables[table]; !ok {

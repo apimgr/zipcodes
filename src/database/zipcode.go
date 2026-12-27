@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -18,6 +20,10 @@ import (
 
 	"github.com/apimgr/zipcodes/src/common/i18n"
 	"github.com/apimgr/zipcodes/src/logging"
+	_ "github.com/jackc/pgx/v5/stdlib"
+	_ "github.com/microsoft/go-mssqldb"
+	mssqldriver "github.com/microsoft/go-mssqldb"
+	"github.com/microsoft/go-mssqldb/msdsn"
 	"github.com/tursodatabase/libsql-client-go/libsql"
 	_ "modernc.org/sqlite"
 )
@@ -253,7 +259,7 @@ func InitializeRemote(databaseURL, token string, maxOpen, maxIdle int, maxLifeti
 	defer cancel()
 	if err := conn.PingContext(ctx); err != nil {
 		_ = conn.Close()
-		return nil, fmt.Errorf("connect to remote libSQL database failed: %s", redactRemoteCredential(err.Error(), parsed, token))
+		return nil, fmt.Errorf("connect to remote libSQL database failed: %w", remoteConnectionFailure{cause: err, message: redactRemoteCredential(err.Error(), parsed, token), connection: isDatabaseConnectionError(err) || errors.Is(err, context.DeadlineExceeded)})
 	}
 	db := &DB{conn: &instrumentedSQLDB{DB: conn, writeDB: conn, remote: true}, rateTable: "rate_limits", hotTokens: make(map[string]int64), hotRates: make(map[string]RateLimitCounter), hotStop: make(chan struct{}), hotDone: make(chan struct{})}
 	if err := db.createSchema(); err != nil {
@@ -276,9 +282,351 @@ func InitializeRemote(databaseURL, token string, maxOpen, maxIdle int, maxLifeti
 	return db, nil
 }
 
+// InitializePostgres opens a pooled PostgreSQL primary and initializes its prefixed schema.
+func InitializePostgres(databaseURL string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration) (*DB, error) {
+	return InitializePostgresWithTLS(databaseURL, maxOpen, maxIdle, maxLifetime, maxIdleTime, RemoteTLSOptions{})
+}
+
+// InitializePostgresWithTLS opens a pooled PostgreSQL primary with configured TLS files.
+func InitializePostgresWithTLS(databaseURL string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration, tlsOptions RemoteTLSOptions) (*DB, error) {
+	parsed, err := url.Parse(databaseURL)
+	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") || parsed.Hostname() == "" || parsed.User == nil {
+		return nil, fmt.Errorf("PostgreSQL database URL must use postgres:// or postgresql:// and include a user")
+	}
+	conn, err := openPostgres(databaseURL, tlsOptions)
+	if err != nil {
+		return nil, fmt.Errorf("configure PostgreSQL connection: %w", err)
+	}
+	configureRemotePool(conn, maxOpen, maxIdle, maxLifetime, maxIdleTime)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := conn.PingContext(ctx); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("connect to PostgreSQL failed: %w", remoteConnectionFailure{cause: err, message: redactPostgresCredential(err.Error(), parsed), connection: isDatabaseConnectionError(err)})
+	}
+	db := newRemoteDB(conn, true)
+	db.conn.postgres = true
+	if err := db.createSchema(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("initialize PostgreSQL schema: %s", redactPostgresCredential(err.Error(), parsed))
+	}
+	if err := verifyInitializedDatabase(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("verify PostgreSQL schema: %s", redactPostgresCredential(err.Error(), parsed))
+	}
+	if _, err := db.DeleteExpiredIPBlocks(time.Now()); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("remove expired PostgreSQL IP blocks: %s", redactPostgresCredential(err.Error(), parsed))
+	}
+	if err := db.loadRateLimitEvents(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("load PostgreSQL rate-limit state: %s", redactPostgresCredential(err.Error(), parsed))
+	}
+	return db, nil
+}
+
+// OpenPostgresMirrorCandidate creates a lazy primary handle for recovery with an existing local mirror.
+func OpenPostgresMirrorCandidate(databaseURL string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration) (*DB, error) {
+	return OpenPostgresMirrorCandidateWithTLS(databaseURL, maxOpen, maxIdle, maxLifetime, maxIdleTime, RemoteTLSOptions{})
+}
+
+// OpenPostgresMirrorCandidateWithTLS creates a lazy PostgreSQL primary handle with configured TLS files.
+func OpenPostgresMirrorCandidateWithTLS(databaseURL string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration, tlsOptions RemoteTLSOptions) (*DB, error) {
+	parsed, err := url.Parse(databaseURL)
+	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") || parsed.Hostname() == "" || parsed.User == nil {
+		return nil, fmt.Errorf("PostgreSQL database URL must use postgres:// or postgresql:// and include a user")
+	}
+	conn, err := openPostgres(databaseURL, tlsOptions)
+	if err != nil {
+		return nil, fmt.Errorf("configure PostgreSQL connection: %s", redactPostgresCredential(err.Error(), parsed))
+	}
+	configureRemotePool(conn, maxOpen, maxIdle, maxLifetime, maxIdleTime)
+	db := newRemoteDB(conn, true)
+	db.conn.postgres = true
+	return db, nil
+}
+
+// InitializeMySQL opens a pooled MySQL or MariaDB primary and initializes its prefixed schema.
+func InitializeMySQL(databaseURL string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration) (*DB, error) {
+	return InitializeMySQLWithTLS(databaseURL, maxOpen, maxIdle, maxLifetime, maxIdleTime, RemoteTLSOptions{})
+}
+
+// InitializeMySQLWithTLS opens a pooled MySQL or MariaDB primary with configured TLS files.
+func InitializeMySQLWithTLS(databaseURL string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration, tlsOptions RemoteTLSOptions) (*DB, error) {
+	dsn, parsed, err := mysqlDSNFromURL(databaseURL, tlsOptions)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := sql.Open("mysql", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("configure MySQL connection: %s", redactPostgresCredential(err.Error(), parsed))
+	}
+	configureRemotePool(conn, maxOpen, maxIdle, maxLifetime, maxIdleTime)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := conn.PingContext(ctx); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("connect to MySQL failed: %w", remoteConnectionFailure{cause: err, message: redactPostgresCredential(err.Error(), parsed), connection: isDatabaseConnectionError(err) || errors.Is(err, context.DeadlineExceeded)})
+	}
+	db := newRemoteDB(conn, false)
+	db.conn.mysql = true
+	if err := db.createSchema(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("initialize MySQL schema: %s", redactPostgresCredential(err.Error(), parsed))
+	}
+	if err := verifyInitializedDatabase(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("verify MySQL schema: %s", redactPostgresCredential(err.Error(), parsed))
+	}
+	if _, err := db.DeleteExpiredIPBlocks(time.Now()); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("remove expired MySQL IP blocks: %s", redactPostgresCredential(err.Error(), parsed))
+	}
+	if err := db.loadRateLimitEvents(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("load MySQL rate-limit state: %s", redactPostgresCredential(err.Error(), parsed))
+	}
+	return db, nil
+}
+
+// OpenMySQLMirrorCandidate opens a lazy primary handle for recovery with an existing local mirror.
+func OpenMySQLMirrorCandidate(databaseURL string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration) (*DB, error) {
+	return OpenMySQLMirrorCandidateWithTLS(databaseURL, maxOpen, maxIdle, maxLifetime, maxIdleTime, RemoteTLSOptions{})
+}
+
+// OpenMySQLMirrorCandidateWithTLS creates a lazy MySQL primary handle with configured TLS files.
+func OpenMySQLMirrorCandidateWithTLS(databaseURL string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration, tlsOptions RemoteTLSOptions) (*DB, error) {
+	dsn, parsed, err := mysqlDSNFromURL(databaseURL, tlsOptions)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := sql.Open("mysql", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("configure MySQL connection: %s", redactPostgresCredential(err.Error(), parsed))
+	}
+	configureRemotePool(conn, maxOpen, maxIdle, maxLifetime, maxIdleTime)
+	db := newRemoteDB(conn, false)
+	db.conn.mysql = true
+	return db, nil
+}
+
+// InitializeMSSQL opens a pooled SQL Server primary and initializes its prefixed schema.
+func InitializeMSSQL(databaseURL string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration) (*DB, error) {
+	return InitializeMSSQLWithTLS(databaseURL, maxOpen, maxIdle, maxLifetime, maxIdleTime, RemoteTLSOptions{})
+}
+
+// InitializeMSSQLWithTLS opens a pooled SQL Server primary with configured TLS files.
+func InitializeMSSQLWithTLS(databaseURL string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration, tlsOptions RemoteTLSOptions) (*DB, error) {
+	connectionString, parsed, err := normalizeMSSQLConnectionString(databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := openMSSQL(connectionString, tlsOptions)
+	if err != nil {
+		return nil, fmt.Errorf("configure SQL Server connection: %s", redactMSSQLDriverError(err.Error(), connectionString, parsed))
+	}
+	configureRemotePool(conn, maxOpen, maxIdle, maxLifetime, maxIdleTime)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := conn.PingContext(ctx); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("connect to SQL Server failed: %w", remoteConnectionFailure{cause: err, message: redactMSSQLDriverError(err.Error(), connectionString, parsed), connection: isDatabaseConnectionError(err) || errors.Is(err, context.DeadlineExceeded)})
+	}
+	db := newRemoteDB(conn, false)
+	db.conn.mssql = true
+	if err := db.createSchema(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("initialize SQL Server schema: %s", redactMSSQLDriverError(err.Error(), connectionString, parsed))
+	}
+	if err := verifyInitializedDatabase(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("verify SQL Server schema: %s", redactMSSQLDriverError(err.Error(), connectionString, parsed))
+	}
+	if _, err := db.DeleteExpiredIPBlocks(time.Now()); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("remove expired SQL Server IP blocks: %s", redactMSSQLDriverError(err.Error(), connectionString, parsed))
+	}
+	if err := db.loadRateLimitEvents(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("load SQL Server rate-limit state: %s", redactMSSQLDriverError(err.Error(), connectionString, parsed))
+	}
+	return db, nil
+}
+
+// OpenMSSQLMirrorCandidate opens a lazy SQL Server handle for a previously synchronized local mirror.
+func OpenMSSQLMirrorCandidate(databaseURL string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration) (*DB, error) {
+	return OpenMSSQLMirrorCandidateWithTLS(databaseURL, maxOpen, maxIdle, maxLifetime, maxIdleTime, RemoteTLSOptions{})
+}
+
+// OpenMSSQLMirrorCandidateWithTLS creates a lazy SQL Server primary handle with configured TLS files.
+func OpenMSSQLMirrorCandidateWithTLS(databaseURL string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration, tlsOptions RemoteTLSOptions) (*DB, error) {
+	connectionString, _, err := normalizeMSSQLConnectionString(databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := openMSSQL(connectionString, tlsOptions)
+	if err != nil {
+		return nil, fmt.Errorf("configure SQL Server connection: %s", redactMSSQLDriverError(err.Error(), connectionString, nil))
+	}
+	configureRemotePool(conn, maxOpen, maxIdle, maxLifetime, maxIdleTime)
+	db := newRemoteDB(conn, false)
+	db.conn.mssql = true
+	return db, nil
+}
+
+func openPostgres(databaseURL string, configuredTLS ...RemoteTLSOptions) (*sql.DB, error) {
+	var tlsOptions RemoteTLSOptions
+	if len(configuredTLS) > 0 {
+		tlsOptions = configuredTLS[0]
+	}
+	url, err := postgresURLWithTLS(databaseURL, tlsOptions)
+	if err != nil {
+		return nil, err
+	}
+	return sql.Open("pgx", url)
+}
+
+func openMSSQL(connectionString string, tlsOptions RemoteTLSOptions) (*sql.DB, error) {
+	if strings.TrimSpace(tlsOptions.Mode) == "" && tlsOptions.CAFile == "" && tlsOptions.CertFile == "" && tlsOptions.KeyFile == "" {
+		return sql.Open("sqlserver", connectionString)
+	}
+	parsed, err := msdsn.Parse(connectionString)
+	if err != nil {
+		return nil, err
+	}
+	mode := strings.ToLower(strings.TrimSpace(tlsOptions.Mode))
+	if mode == "disable" && (tlsOptions.CAFile != "" || tlsOptions.CertFile != "" || tlsOptions.KeyFile != "") {
+		return nil, fmt.Errorf("database TLS files cannot be used when db.sslmode is disable")
+	}
+	switch mode {
+	case "disable":
+		parsed.Encryption = msdsn.EncryptionDisabled
+	case "prefer":
+		parsed.Encryption = msdsn.EncryptionOff
+		parsed.TrustServerCertificate = true
+	case "require":
+		parsed.Encryption = msdsn.EncryptionRequired
+		parsed.TrustServerCertificate = tlsOptions.CAFile == ""
+	case "":
+		if tlsOptions.CAFile != "" || tlsOptions.CertFile != "" || tlsOptions.KeyFile != "" {
+			parsed.Encryption = msdsn.EncryptionRequired
+			if tlsOptions.CAFile != "" {
+				parsed.TrustServerCertificate = false
+			}
+		}
+	case "verify-ca", "verify-full":
+		parsed.Encryption = msdsn.EncryptionRequired
+		parsed.TrustServerCertificate = false
+	default:
+		return nil, fmt.Errorf("unsupported database TLS mode %q", tlsOptions.Mode)
+	}
+	if mode == "disable" {
+		return sql.OpenDB(mssqldriver.NewConnectorConfig(parsed)), nil
+	}
+	tlsConfig, err := tlsOptions.tlsConfig()
+	if err != nil {
+		return nil, err
+	}
+	if tlsConfig != nil {
+		if mode == "verify-ca" {
+			tlsConfig.InsecureSkipVerify = true // #nosec G402 -- VerifyConnection enforces chain validation without hostname validation.
+			tlsConfig.VerifyConnection = func(state tls.ConnectionState) error { return verifyRemoteCertificateChain(state, tlsConfig.RootCAs) }
+		}
+		parsed.TLSConfig = tlsConfig
+	}
+	return sql.OpenDB(mssqldriver.NewConnectorConfig(parsed)), nil
+}
+
+func configureRemotePool(conn *sql.DB, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration) {
+	if maxOpen <= 0 {
+		maxOpen = 25
+	}
+	if maxIdle < 0 {
+		maxIdle = 5
+	}
+	if maxIdle > maxOpen {
+		maxIdle = maxOpen
+	}
+	conn.SetMaxOpenConns(maxOpen)
+	conn.SetMaxIdleConns(maxIdle)
+	conn.SetConnMaxLifetime(maxLifetime)
+	conn.SetConnMaxIdleTime(maxIdleTime)
+}
+
+func newRemoteDB(conn *sql.DB, postgres bool) *DB {
+	db := &DB{conn: &instrumentedSQLDB{DB: conn, writeDB: conn, remote: true, postgres: postgres}, rateTable: "rate_limits", hotTokens: make(map[string]int64), hotRates: make(map[string]RateLimitCounter), hotStop: make(chan struct{}), hotDone: make(chan struct{})}
+	go db.flushHotCountersLoop()
+	return db
+}
+
+func redactPostgresCredential(message string, parsed *url.URL) string {
+	if parsed != nil && parsed.User != nil {
+		message = strings.ReplaceAll(message, parsed.User.String()+"@", "xxxxx@")
+		if password, ok := parsed.User.Password(); ok && password != "" {
+			message = strings.ReplaceAll(message, password, "xxxxx")
+		}
+	}
+	return message
+}
+
+// OpenRemoteMirrorCandidate opens the configured remote handle without requiring an initial connection.
+// Callers must configure a previously synchronized local mirror before exposing the returned database.
+func OpenRemoteMirrorCandidate(databaseURL, token string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration) (*DB, error) {
+	parsed, err := url.Parse(databaseURL)
+	if err != nil || (parsed.Scheme != "libsql" && parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Hostname() == "" {
+		return nil, fmt.Errorf("remote database URL must use libsql://, https://, or an allowed private http:// host")
+	}
+	if parsed.Scheme == "http" {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := validatePrivateHTTPHost(ctx, parsed.Hostname()); err != nil {
+			return nil, err
+		}
+	}
+	if maxOpen <= 0 {
+		maxOpen = 25
+	}
+	if maxIdle < 0 {
+		maxIdle = 5
+	}
+	if maxIdle > maxOpen {
+		maxIdle = maxOpen
+	}
+	conn, err := openRemoteLibSQL(parsed.String(), token)
+	if err != nil {
+		return nil, fmt.Errorf("open remote libSQL database: %s", redactRemoteCredential(err.Error(), parsed, token))
+	}
+	conn.SetMaxOpenConns(maxOpen)
+	conn.SetMaxIdleConns(maxIdle)
+	conn.SetConnMaxLifetime(maxLifetime)
+	conn.SetConnMaxIdleTime(maxIdleTime)
+	db := &DB{conn: &instrumentedSQLDB{DB: conn, writeDB: conn, remote: true}, rateTable: "rate_limits", hotTokens: make(map[string]int64), hotRates: make(map[string]RateLimitCounter), hotStop: make(chan struct{}), hotDone: make(chan struct{})}
+	go db.flushHotCountersLoop()
+	return db, nil
+}
+
+// IsConnectionError reports whether an error is a classified remote connection failure.
+func IsConnectionError(err error) bool {
+	var remoteErr remoteConnectionFailure
+	if errors.As(err, &remoteErr) {
+		return remoteErr.connection
+	}
+	return isDatabaseConnectionError(err)
+}
+
+type remoteConnectionFailure struct {
+	cause      error
+	message    string
+	connection bool
+}
+
+func (err remoteConnectionFailure) Error() string { return err.message }
+
+func (err remoteConnectionFailure) Unwrap() error { return err.cause }
+
 func openRemoteLibSQL(databaseURL, token string) (*sql.DB, error) {
 	if strings.TrimSpace(token) == "" {
-		return nil, fmt.Errorf("remote libSQL auth token is required in server.database.token (secrets.yml)")
+		return nil, fmt.Errorf("remote libSQL auth token is required in db.token (secrets.yml)")
 	}
 	parsed, err := url.Parse(databaseURL)
 	if err != nil {
@@ -287,7 +635,7 @@ func openRemoteLibSQL(databaseURL, token string) (*sql.DB, error) {
 	for key := range parsed.Query() {
 		switch strings.ToLower(key) {
 		case "authtoken", "auth_token", "jwt":
-			return nil, fmt.Errorf("remote libSQL URL must not contain token query parameters; use server.database.token")
+			return nil, fmt.Errorf("remote libSQL URL must not contain token query parameters; use db.token")
 		case "tls":
 			return nil, fmt.Errorf("remote libSQL URL must not contain a tls query parameter")
 		}
@@ -542,6 +890,17 @@ func (db *DB) createSchema() error {
 		closed_at TEXT
 	);
 	CREATE INDEX IF NOT EXISTS idx_security_reports_status ON security_reports(status, created_at);
+
+	CREATE TABLE IF NOT EXISTS security_pgp_key_metadata (
+		id INTEGER PRIMARY KEY CHECK (id = 1),
+		fingerprint VARCHAR(40) NOT NULL,
+		created_at TIMESTAMP NOT NULL,
+		expires_at TIMESTAMP,
+		last_rotated_at TIMESTAMP,
+		keyservers_published TEXT NOT NULL DEFAULT '[]',
+		revoked BOOLEAN NOT NULL DEFAULT FALSE
+	);
+
 	CREATE TABLE IF NOT EXISTS security_thanks (
 		tracking_id TEXT PRIMARY KEY,
 		credit TEXT NOT NULL,
@@ -593,7 +952,25 @@ func (db *DB) createSchema() error {
 			continue
 		}
 		if _, err := db.conn.ExecContext(ctx, statement); err != nil {
+			if db.conn.mysql && mysqlDuplicateIndex(err) {
+				continue
+			}
 			return schemaMigrationError(statement, err)
+		}
+		if db.conn.mysql && strings.HasPrefix(strings.ToUpper(statement), "CREATE TABLE IF NOT EXISTS API_TOKENS") {
+			if err := db.ensureMySQLAPITokenIndexColumns(ctx); err != nil {
+				return fmt.Errorf("add MySQL API token index columns: %w", err)
+			}
+		}
+		if db.conn.mysql && strings.HasPrefix(strings.ToUpper(statement), "CREATE TABLE IF NOT EXISTS ZIPCODES") {
+			if err := db.ensureMySQLZipcodeIndexColumns(ctx); err != nil {
+				return fmt.Errorf("add MySQL ZIP index columns: %w", err)
+			}
+		}
+		if db.conn.mssql && strings.HasPrefix(strings.ToUpper(statement), "CREATE TABLE IF NOT EXISTS ZIPCODES") {
+			if err := db.ensureMSSQLZipcodeIndexColumns(ctx); err != nil {
+				return fmt.Errorf("add SQL Server ZIP index columns: %w", err)
+			}
 		}
 	}
 	if err := db.ensureRateLimitBucketColumns(ctx); err != nil {
@@ -603,14 +980,18 @@ func (db *DB) createSchema() error {
 		return fmt.Errorf("migrate rate-limit identity columns: %w", err)
 	}
 	if _, err := db.conn.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_rate_limit_identity_key ON `+db.rateLimitTable()+`(identity_key)`); err != nil {
-		return fmt.Errorf("create rate-limit identity index: %w", err)
+		if !db.conn.mysql || !mysqlDuplicateIndex(err) {
+			return fmt.Errorf("create rate-limit identity index: %w", err)
+		}
 	}
 	rateIndex := "idx_rate_limits_window"
 	if db.rateTable == "rate_limit_counters" {
 		rateIndex = "idx_rate_limit_counters_window"
 	}
 	if _, err := db.conn.ExecContext(ctx, fmt.Sprintf(`CREATE INDEX IF NOT EXISTS %s ON %s(window_start)`, rateIndex, db.rateTable)); err != nil {
-		return fmt.Errorf("create rate-limit window index: %w", err)
+		if !db.conn.mysql || !mysqlDuplicateIndex(err) {
+			return fmt.Errorf("create rate-limit window index: %w", err)
+		}
 	}
 	for _, statement := range []string{
 		`ALTER TABLE zipcodes ADD COLUMN state_full TEXT NOT NULL DEFAULT ''`,
@@ -619,7 +1000,7 @@ func (db *DB) createSchema() error {
 		`ALTER TABLE audit_log ADD COLUMN source TEXT`,
 		`ALTER TABLE security_reports ADD COLUMN researcher_language TEXT NOT NULL DEFAULT 'en'`,
 	} {
-		if _, err := db.conn.ExecContext(ctx, statement); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+		if _, err := db.conn.ExecContext(ctx, statement); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") && !isPostgresDuplicateColumn(err) && !mysqlDuplicateColumn(err) && !mssqlDuplicateColumn(err) {
 			return schemaMigrationError(statement, err)
 		}
 	}
@@ -630,6 +1011,51 @@ func (db *DB) createSchema() error {
 		return err
 	}
 	return db.migrateSchedulerTables(ctx)
+}
+
+func (db *DB) ensureMySQLAPITokenIndexColumns(ctx context.Context) error {
+	statements := []string{
+		`ALTER TABLE srv_api_tokens ADD COLUMN primary_owner_id VARCHAR(255) GENERATED ALWAYS AS (CASE WHEN kind = 'primary' AND revoked_at IS NULL THEN owner_id ELSE NULL END) STORED`,
+		`ALTER TABLE srv_api_tokens ADD COLUMN linked_owner_id VARCHAR(255) GENERATED ALWAYS AS (CASE WHEN kind = 'linked' THEN owner_id ELSE NULL END) STORED`,
+		`ALTER TABLE srv_api_tokens ADD COLUMN linked_name VARCHAR(255) GENERATED ALWAYS AS (CASE WHEN kind = 'linked' THEN name ELSE NULL END) STORED`,
+	}
+	for _, statement := range statements {
+		if _, err := db.conn.ExecContext(ctx, statement); err != nil && !mysqlDuplicateColumn(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (db *DB) ensureMySQLZipcodeIndexColumns(ctx context.Context) error {
+	statements := []string{
+		`ALTER TABLE srv_zipcodes ADD COLUMN latitude_numeric DECIMAL(20,8) GENERATED ALWAYS AS (CAST(latitude AS DECIMAL(20,8))) STORED`,
+		`ALTER TABLE srv_zipcodes ADD COLUMN longitude_numeric DECIMAL(20,8) GENERATED ALWAYS AS (CAST(longitude AS DECIMAL(20,8))) STORED`,
+	}
+	for _, statement := range statements {
+		if _, err := db.conn.ExecContext(ctx, statement); err != nil && !mysqlDuplicateColumn(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (db *DB) ensureMSSQLZipcodeIndexColumns(ctx context.Context) error {
+	statements := []string{
+		`IF COL_LENGTH(N'dbo.srv_zipcodes', N'latitude_numeric') IS NULL ALTER TABLE dbo.srv_zipcodes ADD latitude_numeric AS (TRY_CONVERT(DECIMAL(20,8), latitude)) PERSISTED`,
+		`IF COL_LENGTH(N'dbo.srv_zipcodes', N'longitude_numeric') IS NULL ALTER TABLE dbo.srv_zipcodes ADD longitude_numeric AS (TRY_CONVERT(DECIMAL(20,8), longitude)) PERSISTED`,
+	}
+	for _, statement := range statements {
+		if _, err := db.conn.ExecContext(ctx, statement); err != nil && !mssqlDuplicateColumn(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func mssqlDuplicateColumn(err error) bool {
+	var driverErr mssqldriver.Error
+	return errors.As(err, &driverErr) && driverErr.Number == 2705
 }
 
 func schemaMigrationError(statement string, err error) error {
@@ -703,7 +1129,11 @@ func (db *DB) migrateSchedulerTables(ctx context.Context) error {
 	}
 	renameColumn := func(table string, columns map[string]bool, oldName, newName string) error {
 		if columns[oldName] && !columns[newName] {
-			if _, err := db.conn.ExecContext(ctx, `ALTER TABLE `+table+` RENAME COLUMN `+oldName+` TO `+newName); err != nil {
+			statement := `ALTER TABLE ` + table + ` RENAME COLUMN ` + oldName + ` TO ` + newName
+			if db.conn.mssql {
+				statement = `EXEC sp_rename N'dbo.` + databaseObjectName(table, true) + "." + oldName + `', N'` + newName + `', 'COLUMN'`
+			}
+			if _, err := db.conn.ExecContext(ctx, statement); err != nil {
 				return fmt.Errorf("rename %s.%s to %s: %w", table, oldName, newName, err)
 			}
 			delete(columns, oldName)
@@ -768,7 +1198,7 @@ func (db *DB) migrateSchedulerTables(ctx context.Context) error {
 			_ = historyIDRows.Close()
 			return err
 		}
-		if name == "id" && primaryKey != 0 && strings.EqualFold(columnType, "TEXT") {
+		if name == "id" && primaryKey != 0 && (strings.EqualFold(columnType, "TEXT") || db.conn.mysql && strings.EqualFold(columnType, "varchar") || db.conn.mssql && strings.EqualFold(columnType, "nvarchar")) {
 			db.schedulerHistoryTextID = true
 		}
 		if name == "error" && notNull != 0 {
@@ -794,11 +1224,34 @@ func (db *DB) migrateSchedulerTables(ctx context.Context) error {
 		{"error", "TEXT"},
 		{"duration_ms", "INTEGER"},
 	} {
+		if db.conn.mssql && column.name == "id" {
+			column.definition = "BIGINT IDENTITY(1,1)"
+		}
 		if err := addColumn("scheduler_history", historyColumns, column.name, column.definition); err != nil {
 			return err
 		}
 	}
-	if _, err := db.conn.ExecContext(ctx, `UPDATE scheduler_history SET id=rowid WHERE id IS NULL`); err != nil {
+	if db.conn.postgres {
+		query := `WITH missing AS (SELECT ctid, row_number() OVER (ORDER BY started_at, task_id) + (SELECT COALESCE(MAX(id), 0) FROM scheduler_history) AS generated_id FROM scheduler_history WHERE id IS NULL) UPDATE scheduler_history AS history SET id=missing.generated_id FROM missing WHERE history.ctid=missing.ctid`
+		if db.schedulerHistoryTextID {
+			query = `UPDATE scheduler_history SET id='legacy-' || md5(ctid::text || clock_timestamp()::text) WHERE id IS NULL OR id=''`
+		}
+		if _, err := db.conn.ExecContext(ctx, query); err != nil {
+			return fmt.Errorf("populate scheduler history ids: %w", err)
+		}
+	} else if db.conn.mysql {
+		if db.schedulerHistoryTextID {
+			if _, err := db.conn.ExecContext(ctx, `UPDATE scheduler_history SET id=CONCAT('legacy-', UUID()) WHERE id IS NULL OR id=''`); err != nil {
+				return fmt.Errorf("populate scheduler history ids: %w", err)
+			}
+		}
+	} else if db.conn.mssql {
+		if db.schedulerHistoryTextID {
+			if _, err := db.conn.ExecContext(ctx, `UPDATE scheduler_history SET id=CONCAT('legacy-', CONVERT(varchar(36), NEWID())) WHERE id IS NULL OR id=''`); err != nil {
+				return fmt.Errorf("populate scheduler history ids: %w", err)
+			}
+		}
+	} else if _, err := db.conn.ExecContext(ctx, `UPDATE scheduler_history SET id=rowid WHERE id IS NULL`); err != nil {
 		return fmt.Errorf("populate scheduler history ids: %w", err)
 	}
 	if historyColumns["name"] {
@@ -844,7 +1297,7 @@ func (db *DB) migrateAPITokenIDs(ctx context.Context) error {
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	if idType == "TEXT" {
+	if idType == "TEXT" || (db.conn.mysql || db.conn.mssql) && idType == "VARCHAR" {
 		return nil
 	}
 	if idType == "" {
@@ -1005,10 +1458,11 @@ func (db *DB) LoadFromJSON(data []byte) error {
 	}
 
 	// Bound the complete static data import transaction.
-	loadCtx, loadCancel := context.WithTimeout(context.Background(), bulkDatabaseOperationTimeout)
+	const datasetLoadTimeout = 5 * time.Minute
+	loadCtx, loadCancel := context.WithTimeout(context.Background(), datasetLoadTimeout)
 	defer loadCancel()
-	loadCtx = withDatabaseQueryTimeout(loadCtx, bulkDatabaseOperationTimeout)
-	err := db.Transaction(loadCtx, bulkDatabaseOperationTimeout, func(tx *instrumentedTx) error {
+	loadCtx = withDatabaseQueryTimeout(loadCtx, datasetLoadTimeout)
+	err := db.Transaction(loadCtx, datasetLoadTimeout, func(tx *instrumentedTx) error {
 		if _, err := tx.Exec(`CREATE TEMP TABLE current_dataset_zipcodes (zip_code INTEGER PRIMARY KEY)`); err != nil {
 			return fmt.Errorf("failed to stage dataset revision: %w", err)
 		}
@@ -1296,6 +1750,26 @@ func (db *DB) Close() error {
 // Write runs the supplied database-only work in a retryable immediate transaction.
 func (db *DB) Write(ctx context.Context, fn func(*instrumentedTx) error) error {
 	return db.conn.Transaction(ctx, 10*time.Second, fn)
+}
+
+// SetRuntimeFailureNotifier reports database write failures that cannot be
+// served by a healthy local mirror.
+func (db *DB) SetRuntimeFailureNotifier(notify func(error)) {
+	if db != nil && db.conn != nil {
+		db.conn.setRuntimeFailureNotifier(notify)
+	}
+}
+
+// ProbeWrite checks that the configured database can commit a durable write probe.
+func (db *DB) ProbeWrite(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	value := time.Now().UTC().Format(time.RFC3339Nano)
+	return db.Write(ctx, func(tx *instrumentedTx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO dataset_metadata (key, value) VALUES ('maintenance_probe', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, value)
+		return err
+	})
 }
 
 // SecurityReport stores encrypted vulnerability report material and public-safe metadata.
@@ -1740,11 +2214,21 @@ func (db *DB) SaveScheduledTask(name string, interval time.Duration, nextRun tim
 }
 
 func (db *DB) SaveScheduledTaskWithSchedule(name, schedule string, nextRun time.Time, enabled bool) error {
+	return db.SaveScheduledTaskWithScheduleContext(context.Background(), name, schedule, nextRun, enabled)
+}
+
+// SaveScheduledTaskWithScheduleContext persists a schedule within a bounded caller context.
+func (db *DB) SaveScheduledTaskWithScheduleContext(parent context.Context, name, schedule string, nextRun time.Time, enabled bool) error {
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
 	enabledValue := 0
 	if enabled {
 		enabledValue = 1
 	}
-	_, err := db.conn.Exec(`INSERT INTO scheduler_tasks(id, name, schedule, next_run, enabled) VALUES(?, ?, ?, ?, ?)
+	_, err := db.conn.ExecContext(ctx, `INSERT INTO scheduler_tasks(id, name, schedule, next_run, enabled) VALUES(?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET name=excluded.name, schedule=excluded.schedule, next_run=excluded.next_run, enabled=excluded.enabled`, name, name, schedule, nextRun.Unix(), enabledValue)
 	return err
 }
@@ -1806,11 +2290,19 @@ func (db *DB) BeginScheduledTaskRunContext(parent context.Context, name, owner s
 
 // RecordScheduledTaskRun stores a bounded execution history record.
 func (db *DB) RecordScheduledTaskRun(name string, started, finished time.Time, runErr error) error {
+	return db.RecordScheduledTaskRunContext(context.Background(), name, started, finished, runErr)
+}
+
+// RecordScheduledTaskRunContext stores a bounded execution history record under the caller's context.
+func (db *DB) RecordScheduledTaskRunContext(parent context.Context, name string, started, finished time.Time, runErr error) error {
+	if parent == nil {
+		parent = context.Background()
+	}
 	status, message := "success", ""
 	if runErr != nil {
 		status, message = "failed", runErr.Error()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	duration := finished.Sub(started).Milliseconds()
 	wasRecorded := false
@@ -1858,11 +2350,14 @@ func (db *DB) RecordScheduledTaskRun(name string, started, finished time.Time, r
 		if err != nil {
 			return err
 		}
-		return stageAuditOutbox(ctx, tx, scheduledTaskAuditEvent(name, status, duration, runErr))
+		if runErr != nil {
+			return stageAuditOutbox(ctx, tx, scheduledTaskAuditEvent(name, status, duration, runErr))
+		}
+		return nil
 	}); err != nil {
 		return err
 	}
-	if !wasRecorded {
+	if !wasRecorded || runErr == nil {
 		return nil
 	}
 	return db.FlushAuditOutbox(ctx)
@@ -1902,11 +2397,14 @@ func (db *DB) CompleteScheduledTaskRun(name, owner string, started, finished tim
 		if err != nil {
 			return err
 		}
-		return stageAuditOutbox(ctx, tx, scheduledTaskAuditEvent(name, status, finished.Sub(started).Milliseconds(), runErr))
+		if runErr != nil {
+			return stageAuditOutbox(ctx, tx, scheduledTaskAuditEvent(name, status, finished.Sub(started).Milliseconds(), runErr))
+		}
+		return nil
 	}); err != nil {
 		return err
 	}
-	if !completed {
+	if !completed || runErr == nil {
 		return nil
 	}
 	return db.FlushAuditOutbox(ctx)

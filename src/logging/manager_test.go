@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestConfigureConsoleKeepsLogsAvailableWithoutFiles(t *testing.T) {
@@ -99,12 +100,110 @@ func TestRotateDueContextHonorsCancellation(t *testing.T) {
 }
 
 func TestSafeAuditDetailsRetainsTokenPrefixButRedactsTokenValues(t *testing.T) {
-	details := SafeAuditDetails(map[string]any{"token_prefix": "own_linked_", "token": "must-not-appear"})
+	details := SafeAuditDetails(map[string]any{
+		"token_prefix": "own_linked_", "token": "must-not-appear", "api_key": "key-must-not-appear",
+		"nested": map[string]any{"Encryption_Key": "nested-key-must-not-appear", "safe": "retained"},
+		"typed":  map[string]string{"signing_key": "typed-key-must-not-appear", "safe": "retained"},
+	})
 	if details["token_prefix"] != "own_linked_" {
 		t.Fatalf("safe token prefix = %#v, want retained prefix", details["token_prefix"])
 	}
-	if _, exists := details["token"]; exists {
-		t.Fatal("raw token field survived audit sanitization")
+	for _, key := range []string{"token", "api_key"} {
+		if _, exists := details[key]; exists {
+			t.Fatalf("sensitive %q field survived audit sanitization", key)
+		}
+	}
+	nested, ok := details["nested"].(map[string]any)
+	if !ok || nested["safe"] != "retained" {
+		t.Fatalf("safe nested field was not retained: %#v", details["nested"])
+	}
+	if _, exists := nested["Encryption_Key"]; exists {
+		t.Fatal("mixed-case nested key field survived audit sanitization")
+	}
+	typed, ok := details["typed"].(map[string]any)
+	if !ok || typed["safe"] != "retained" {
+		t.Fatalf("safe typed-map field was not retained: %#v", details["typed"])
+	}
+	if _, exists := typed["signing_key"]; exists {
+		t.Fatal("typed nested key field survived audit sanitization")
+	}
+}
+
+func TestSanitizeAuditUserAgentUsesUTF8SafeByteLimit(t *testing.T) {
+	input := strings.Repeat("a", 254) + "é" + "z\n"
+	got := sanitizeAuditUserAgent(input)
+	if len(got) != 256 || !strings.HasSuffix(got, "é") {
+		t.Fatalf("sanitized user agent length/suffix = %d/%q, want 256 bytes ending in é", len(got), got[len(got)-min(len(got), 8):])
+	}
+	if !utf8.ValidString(got) {
+		t.Fatalf("sanitized user agent is not valid UTF-8: %q", got)
+	}
+}
+
+func TestAuditRequestIdentityIsOmittedForSystemEvents(t *testing.T) {
+	directory := t.TempDir()
+	manager, err := Configure(directory, Config{Files: map[string]FileConfig{
+		"audit": {Filename: "audit.log", Format: "json", Enabled: true, IncludeUserAgent: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.WriteAudit(AuditEvent{Event: "server.started", Category: "server", ActorType: "system", ActorIP: "192.0.2.55", UserAgent: "must-not-be-written", Success: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(filepath.Join(directory, "audit.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entry struct {
+		Actor map[string]string `json:"actor"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(contents), &entry); err != nil {
+		t.Fatalf("decode system audit event: %v", err)
+	}
+	if entry.Actor["type"] != "system" || entry.Actor["ip"] != "" || entry.Actor["user_agent"] != "" || strings.Contains(string(contents), "192.0.2.55") || strings.Contains(string(contents), "must-not-be-written") {
+		t.Fatalf("system audit event contains request identity: %s", contents)
+	}
+}
+
+func TestFail2banSecurityLogFormatsAuthenticationAndRateLimitEvents(t *testing.T) {
+	directory := t.TempDir()
+	manager, err := Configure(directory, Config{Files: map[string]FileConfig{
+		"audit":    {Filename: "audit.log", Format: "json", Enabled: true},
+		"security": {Filename: "security.log", Format: "fail2ban", Enabled: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := []AuditEvent{
+		{Event: "rate_limit_hit", Category: "security", ActorType: "anonymous", ActorIP: "203.0.113.11", Details: map[string]any{"class": "auth_failures"}, Success: false},
+		{Event: "security.rate_limit_exceeded", Category: "security", ActorType: "anonymous", ActorIP: "203.0.113.12", Details: map[string]any{"limit": "write"}, Success: false},
+	}
+	for _, event := range events {
+		if err := manager.WriteAudit(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(filepath.Join(directory, "security.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"[security] Failed authentication attempt from 203.0.113.11",
+		"[security] Rate limit exceeded from 203.0.113.12",
+	} {
+		if !strings.Contains(string(contents), want) {
+			t.Errorf("Fail2ban security log omitted %q: %s", want, contents)
+		}
+	}
+	if strings.Contains(string(contents), `"event"`) {
+		t.Fatalf("Fail2ban security log retained opaque audit JSON: %s", contents)
 	}
 }
 
@@ -131,6 +230,73 @@ func TestVerifyAuditFileReportsIntactAndBrokenChains(t *testing.T) {
 	}
 	if entries, brokenLine, err := VerifyAuditFile(path); err != nil || entries != 1 || brokenLine != 1 {
 		t.Fatalf("VerifyAuditFile() broken = %d, %d, %v", entries, brokenLine, err)
+	}
+}
+
+func TestVerifyAuditFileReportsMalformedAnchorEvenWithZeroHash(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "audit.log")
+	entry, err := json.Marshal(map[string]string{"prev": strings.Repeat("0", 64)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(entry, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "audit.anchor"), []byte("malformed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if entries, brokenLine, err := VerifyAuditFile(path); err != nil || entries != 1 || brokenLine != 1 {
+		t.Fatalf("VerifyAuditFile() malformed anchor = %d, %d, %v; want 1, 1, nil", entries, brokenLine, err)
+	}
+}
+
+func TestConfigureSecuresExistingAuditAnchor(t *testing.T) {
+	directory := t.TempDir()
+	anchorPath := filepath.Join(directory, "audit.anchor")
+	if err := os.WriteFile(anchorPath, []byte(strings.Repeat("0", 64)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := Configure(directory, Config{Files: map[string]FileConfig{
+		"audit": {Filename: "audit.log", Format: "json", Enabled: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(anchorPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("audit anchor mode = %04o, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestConfigureRejectsNonRegularAuditAnchor(t *testing.T) {
+	directory := t.TempDir()
+	target := filepath.Join(directory, "target")
+	if err := os.WriteFile(target, []byte(strings.Repeat("0", 64)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(directory, "audit.anchor")); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := Configure(directory, Config{Files: map[string]FileConfig{
+		"audit": {Filename: "audit.log", Format: "json", Enabled: true},
+	}})
+	if err == nil {
+		_ = manager.Close()
+		t.Fatal("Configure accepted a symlinked audit anchor")
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o644 {
+		t.Fatalf("symlink target mode = %04o, want unchanged 0644", info.Mode().Perm())
 	}
 }
 
@@ -375,6 +541,77 @@ func TestAuditLogChainsAcrossRotation(t *testing.T) {
 	digest := sha256.Sum256([]byte(line))
 	if manager.auditPrev != hex.EncodeToString(digest[:]) {
 		t.Fatal("audit head does not hash the final entry")
+	}
+}
+
+func TestAuditLogChainsAcrossRotationUseConfiguredFilename(t *testing.T) {
+	directory := t.TempDir()
+	config := Config{Files: map[string]FileConfig{
+		"audit": {Filename: "events.jsonl", Format: "json", Rotate: "daily", Keep: "none", Enabled: true},
+	}}
+	manager, err := Configure(directory, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.WriteAudit(AuditEvent{Event: "server.started", Category: "server", Success: true}); err != nil {
+		t.Fatal(err)
+	}
+	writer := manager.files["audit"]
+	writer.mu.Lock()
+	writer.opened = writer.opened.AddDate(0, 0, -1)
+	writer.mu.Unlock()
+	if err := manager.WriteAudit(AuditEvent{Event: "server.stopped", Category: "server", Success: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	anchorPath := filepath.Join(directory, "events.anchor")
+	anchor, err := os.ReadFile(anchorPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(anchorPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("custom audit anchor permissions = %04o, want 0600", info.Mode().Perm())
+	}
+	if _, err := os.Stat(filepath.Join(directory, "audit.anchor")); !os.IsNotExist(err) {
+		t.Fatalf("default audit anchor exists for custom filename: %v", err)
+	}
+	currentPath := filepath.Join(directory, "events.jsonl")
+	contents, err := os.ReadFile(currentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entry struct {
+		Prev string `json:"prev"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(contents))), &entry); err != nil {
+		t.Fatal(err)
+	}
+	if entry.Prev != strings.TrimSpace(string(anchor)) {
+		t.Fatalf("next entry prev = %s; configured anchor = %s", entry.Prev, anchor)
+	}
+	count, brokenLine, err := VerifyAuditFile(currentPath)
+	if err != nil || count != 1 || brokenLine != 0 {
+		t.Fatalf("VerifyAuditFile(custom filename) = (%d, %d, %v), want (1, 0, nil)", count, brokenLine, err)
+	}
+
+	reopened, err := Configure(directory, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := reopened.Close(); err != nil {
+			t.Errorf("close reopened manager: %v", err)
+		}
+	})
+	if reopened.auditBrokenReason != "" {
+		t.Fatalf("custom audit chain failed verification after reopen: %s", reopened.auditBrokenReason)
 	}
 }
 

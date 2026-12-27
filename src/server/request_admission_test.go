@@ -108,8 +108,8 @@ func TestRequestAdmissionRejectionKeepsSecurityHeadersAndMetrics(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode saturated response: %v", err)
 	}
-	if body.Details["request_id"] != response.Header().Get("X-Request-ID") {
-		t.Fatalf("error request ID = %v, response header = %q", body.Details["request_id"], response.Header().Get("X-Request-ID"))
+	if body.Details["request_id"] != nil {
+		t.Fatalf("error details contain the response request ID: %#v", body.Details)
 	}
 	if got := testutil.ToFloat64(metrics.HTTPRequests.WithLabelValues("GET", "unmatched", "503")); got != before+1 {
 		t.Fatalf("saturated response metric = %v, want %v", got, before+1)

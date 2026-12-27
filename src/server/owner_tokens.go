@@ -1307,6 +1307,9 @@ func tokenTime(value *time.Time, lang string) string {
 }
 
 func (s *Server) verifyFormCSRF(r *http.Request) bool {
+	if csrfRequestBypassed(r, s.configSnapshot()) {
+		return true
+	}
 	if err := r.ParseForm(); err != nil {
 		return false
 	}
@@ -1315,7 +1318,7 @@ func (s *Server) verifyFormCSRF(r *http.Request) bool {
 	if submitted == "" {
 		submitted = r.Form.Get("csrf_token")
 	}
-	return err == nil && validCSRFValues(cookie.Value, submitted, time.Now())
+	return err == nil && validCSRFValues(cookie.Value, submitted, csrfOwnerToken(r), time.Now())
 }
 
 func (s *Server) handleCreatePrimaryTokenPage(w http.ResponseWriter, r *http.Request) {

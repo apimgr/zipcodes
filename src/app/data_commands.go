@@ -301,7 +301,7 @@ func configureDataAuditLogger(cfg *config.ServerConfig, logsDir string) (*loggin
 		Defaults: logging.FileConfig{Rotate: rotate, Keep: keep, Custom: cfg.Server.Logs.Defaults.Custom},
 		Files: map[string]logging.FileConfig{"audit": {
 			Filename: audit.Filename, Format: audit.Format, Rotate: rotate, Keep: keep,
-			Enabled: true, Compress: audit.Compress, Custom: cfg.Server.Logs.Defaults.Custom,
+			Enabled: true, Compress: config.EffectiveLogCompression(cfg.Server.Logs, audit), Custom: cfg.Server.Logs.Defaults.Custom,
 			Events: audit.Events, IncludeUserAgent: audit.IncludeUserAgent, Group: audit.Group,
 		}},
 	})

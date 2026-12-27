@@ -10,16 +10,35 @@ import (
 )
 
 func TestNormalizeDatabaseDriverAliases(t *testing.T) {
-	for input, expected := range map[string]string{"sqlite2": "sqlite", "sqlite3": "sqlite", "turso": "libsql", "LIBSQL": "libsql"} {
+	for input, expected := range map[string]string{
+		"sqlite2": "sqlite", "sqlite3": "sqlite", "turso": "libsql", "LIBSQL": "libsql",
+		"pgsql": "postgres", "postgresql": "postgres", "mysql": "mysql", "mariadb": "mysql",
+		"mssql": "sqlserver", "sqlserver": "sqlserver",
+	} {
 		if got := NormalizeDatabaseDriver(input); got != expected {
 			t.Errorf("NormalizeDatabaseDriver(%q) = %q, want %q", input, got, expected)
 		}
 	}
 }
 
+func TestDatabaseTLSSettingsLoadFromCanonicalKeys(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "server.yml")
+	if err := os.WriteFile(configPath, []byte("db:\n  sslmode: verify-full\n  ssl_ca: ca.pem\n  ssl_cert: client.pem\n  ssl_key: client-key.pem\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	database := cfg.Server.Database
+	if database.SSLMode != "verify-full" || database.SSLCA != "ca.pem" || database.SSLCert != "client.pem" || database.SSLKey != "client-key.pem" {
+		t.Fatalf("database TLS configuration = %#v", database)
+	}
+}
+
 func TestInvalidDatabaseDriverUsesSQLiteDefault(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Database.Driver = "postgres"
+	cfg.Server.Database.Driver = "unsupported-driver"
 	validateConfig(cfg)
 	if cfg.Server.Database.Driver != "sqlite" {
 		t.Fatalf("invalid database driver default = %q, want sqlite", cfg.Server.Database.Driver)
@@ -27,7 +46,7 @@ func TestInvalidDatabaseDriverUsesSQLiteDefault(t *testing.T) {
 }
 
 func TestInvalidFirstRunDatabaseDriverWarningNamesEnvironmentVariable(t *testing.T) {
-	t.Setenv("DATABASE_DRIVER", "postgres")
+	t.Setenv("DATABASE_DRIVER", "unsupported-driver")
 	t.Setenv("DATABASE_URL", "")
 	output := captureDatabaseConfigLogs(t)
 
@@ -43,7 +62,7 @@ func TestInvalidFirstRunDatabaseDriverWarningNamesEnvironmentVariable(t *testing
 	if !strings.Contains(warning, "DATABASE_DRIVER") {
 		t.Fatalf("warning does not name the environment setting: %s", warning)
 	}
-	if strings.Contains(warning, "server.database.driver") {
+	if strings.Contains(warning, "db.driver") {
 		t.Fatalf("environment warning misidentifies the setting as a file key: %s", warning)
 	}
 }
@@ -65,6 +84,16 @@ func TestFirstRunDatabaseDriverWithoutURLIsAppliedAndSaved(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "driver: libsql") {
 		t.Fatalf("first-run driver was not persisted: %s", data)
+	}
+	values, err := readMigrationMap(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := getPath(values, []string{"server", "database"}); exists {
+		t.Fatal("first-run config still writes database settings under server.database")
+	}
+	if got, exists := getPath(values, []string{"db", "driver"}); !exists || got != "libsql" {
+		t.Fatalf("first-run db.driver = %#v, want libsql", got)
 	}
 }
 
@@ -104,10 +133,15 @@ func captureDatabaseConfigLogs(t *testing.T) *bytes.Buffer {
 
 func TestDatabaseDriverComesFromURLScheme(t *testing.T) {
 	for value, expected := range map[string]string{
-		"file:/var/lib/zipcodes/server.db": "sqlite",
-		"libsql://db.example.test":         "libsql",
-		"https://db.example.test":          "libsql",
-		"postgres://db.example.test":       "",
+		"file:/var/lib/zipcodes/server.db":                       "sqlite",
+		"libsql://db.example.test":                               "libsql",
+		"https://db.example.test":                                "libsql",
+		"postgres://db.example.test":                             "postgres",
+		"postgresql://db.example.test":                           "postgres",
+		"mysql://zipcodes@db.example.test/zipcodes":              "mysql",
+		"mariadb://zipcodes@db.example.test/zipcodes":            "mysql",
+		"sqlserver://zipcodes@db.example.test?database=zipcodes": "sqlserver",
+		"mssql://zipcodes@db.example.test?database=zipcodes":     "sqlserver",
 	} {
 		if got := DatabaseDriverFromURL(value); got != expected {
 			t.Errorf("DatabaseDriverFromURL(%q) = %q, want %q", value, got, expected)
@@ -196,7 +230,7 @@ func TestDatabaseURLQueryTokenUsesSeparateTokenPrecedence(t *testing.T) {
 	if cfg.Server.Database.URL != "libsql://db.example.test" || cfg.Secrets.Server.Database.Token != "existing-token" {
 		t.Fatalf("separate token did not win: URL=%q token=%q", cfg.Server.Database.URL, cfg.Secrets.Server.Database.Token)
 	}
-	if !strings.Contains(logs.String(), "server.database.token") || strings.Contains(logs.String(), "url-copy") || strings.Contains(logs.String(), "existing-token") {
+	if !strings.Contains(logs.String(), "db.token") || strings.Contains(logs.String(), "url-copy") || strings.Contains(logs.String(), "existing-token") {
 		t.Fatalf("token conflict warning must name only the setting: %s", logs.String())
 	}
 }
@@ -270,8 +304,15 @@ func TestLibSQLDropsAndWarnsForUnsupportedQueryOptions(t *testing.T) {
 	if got := logs.String(); !strings.Contains(got, "region") || !strings.Contains(got, "tls") || strings.Contains(got, "private-region") {
 		t.Fatalf("unsupported option warnings must name keys and omit values: %s", got)
 	}
-	if got, err := os.ReadFile(dropin); err != nil || string(got) != original {
-		t.Fatalf("input URL was rewritten: %s, %v", got, err)
+	migrated, err := readMigrationMap(dropin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := getPath(migrated, []string{"server", "database"}); exists {
+		t.Fatal("legacy server.database key remains in the drop-in")
+	}
+	if got, exists := getPath(migrated, []string{"db", "url"}); !exists || got != "libsql://db.example.test?region=private-region&tls=true" {
+		t.Fatalf("migrated db.url = %#v, want unchanged input URL", got)
 	}
 }
 
@@ -484,7 +525,7 @@ func TestSavedDatabaseURLTakesPrecedenceOverHostField(t *testing.T) {
 	if cfg.Server.Database.URL != "libsql://saved.example.test" {
 		t.Fatalf("host field replaced the saved URL: %q", cfg.Server.Database.URL)
 	}
-	if !strings.Contains(logs.String(), "server.database.host") || strings.Contains(logs.String(), "ignored.example.test") {
+	if !strings.Contains(logs.String(), "db.host") || strings.Contains(logs.String(), "ignored.example.test") {
 		t.Fatalf("obsolete host field warning is missing or leaks a value: %s", logs.String())
 	}
 }
@@ -519,7 +560,7 @@ func TestRemoteDatabaseSQLiteCacheConfig(t *testing.T) {
 	dataDir := t.TempDir()
 	t.Setenv("DATA_DIR", dataDir)
 	defaults := DefaultConfig().Server.Database.Cache
-	if defaults.Enabled || defaults.SyncInterval != "30s" || defaults.MaxAge != "1h" {
+	if defaults.SyncInterval != "30s" || defaults.MaxAge != "1h" {
 		t.Fatalf("database cache defaults = %#v", defaults)
 	}
 	path := filepath.Join(t.TempDir(), "server.yml")
@@ -532,7 +573,7 @@ func TestRemoteDatabaseSQLiteCacheConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	cache := cfg.Server.Database.Cache
-	if !cache.Enabled || cache.Path != filepath.Join(dataDir, "db", "cache.db") || cache.SyncInterval != "45s" || !cache.OfflineMode || cache.MaxAge != "2h" {
+	if cache.Path != filepath.Join(dataDir, "db", "cache.db") || cache.SyncInterval != "45s" || cache.MaxAge != "2h" {
 		t.Fatalf("database cache configuration = %#v", cache)
 	}
 

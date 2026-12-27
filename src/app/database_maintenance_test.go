@@ -26,7 +26,8 @@ func TestStartupMaintenanceHealthContract(t *testing.T) {
 	next := last.Add(30 * time.Second)
 	serverConfig := config.DefaultConfig()
 	serverConfig.Server.Healthz.Root.Enabled = true
-	handler := startupMaintenanceHandler(serverConfig, "v1", "1.2.3", "2026-11-28T00:00:00Z", "abcdef0", "database unavailable", since, 2, 4, 30*time.Second, &last, &next)
+	const privateFailure = "driver error: password=secret /srv/private/server.db"
+	handler := startupMaintenanceHandler(serverConfig, "v1", "1.2.3", "2026-11-28T00:00:00Z", "abcdef0", privateFailure, since, 2, 4, 30*time.Second, &last, &next)
 	for _, path := range []string{"/healthz", "/api/v1/server/healthz"} {
 		recorder := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodGet, path, nil)
@@ -59,10 +60,20 @@ func TestStartupMaintenanceHealthContract(t *testing.T) {
 		if !ok || maintenance["reason"] != "database_connection" {
 			t.Fatalf("%s maintenance = %#v", path, response["maintenance"])
 		}
+		if maintenance["message"] != "The service is temporarily unavailable." || strings.Contains(recorder.Body.String(), privateFailure) || strings.Contains(recorder.Body.String(), "password=secret") {
+			t.Fatalf("%s exposed startup failure details: %#v", path, maintenance)
+		}
 		selfHealing := maintenance["self_healing"].(map[string]any)
 		if selfHealing["enabled"] != true || selfHealing["attempts"] != float64(2) || selfHealing["last_attempt"] == nil || selfHealing["next_attempt"] == nil {
 			t.Fatalf("%s self-healing = %#v", path, selfHealing)
 		}
+	}
+	textRecorder := httptest.NewRecorder()
+	textRequest := httptest.NewRequest(http.MethodGet, "/healthz.txt", nil)
+	textRequest.Header.Set("Accept", "text/plain")
+	handler.ServeHTTP(textRecorder, textRequest)
+	if textRecorder.Code != http.StatusServiceUnavailable || !strings.Contains(textRecorder.Body.String(), "The service is temporarily unavailable.") || strings.Contains(textRecorder.Body.String(), privateFailure) || strings.Contains(textRecorder.Body.String(), "password=secret") {
+		t.Fatalf("text health exposed startup failure details: status=%d body=%s", textRecorder.Code, textRecorder.Body.String())
 	}
 }
 
@@ -403,15 +414,15 @@ func TestStartupMaintenanceHealthContentNegotiation(t *testing.T) {
 
 func TestStartupMaintenanceAPIFormatsExposeSafeDatabaseMetadata(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Server.Database.Driver = "sqlite"
-	cfg.Server.Database.URL = "libsql://svc:private-secret@db.example.test"
+	cfg.Server.Database.Driver = "postgres"
+	cfg.Server.Database.URL = "postgres://svc:private-secret@db.example.test/zipcodes"
 	handler := startupMaintenanceHandler(cfg, "v1", "1.2.3", "2026-11-28T00:00:00Z", "abcdef0", "database unavailable", time.Now(), 1, 0, 30*time.Second, nil, nil)
 
 	for _, test := range []struct {
 		name, accept, contentType, engine, locality string
 	}{
-		{name: "json", accept: "application/json", contentType: "application/json; charset=utf-8", engine: `"db_type":"libsql"`, locality: `"db_locality":"remote"`},
-		{name: "text", accept: "text/plain", contentType: "text/plain; charset=utf-8", engine: "db_type: libsql", locality: "db_locality: remote"},
+		{name: "json", accept: "application/json", contentType: "application/json; charset=utf-8", engine: `"db_type":"postgres"`, locality: `"db_locality":"remote"`},
+		{name: "text", accept: "text/plain", contentType: "text/plain; charset=utf-8", engine: "db_type: postgres", locality: "db_locality: remote"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
@@ -426,7 +437,7 @@ func TestStartupMaintenanceAPIFormatsExposeSafeDatabaseMetadata(t *testing.T) {
 			if !strings.Contains(body, test.engine) || !strings.Contains(body, test.locality) {
 				t.Fatalf("database metadata missing from startup health: %s", body)
 			}
-			if strings.Contains(body, "private-secret") || strings.Contains(body, "db.example.test") || strings.Contains(body, "libsql://") {
+			if strings.Contains(body, "private-secret") || strings.Contains(body, "db.example.test") || strings.Contains(body, "postgres://") {
 				t.Fatalf("database connection details leaked in startup health: %s", body)
 			}
 			if test.name == "text" {

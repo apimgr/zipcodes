@@ -1,8 +1,8 @@
 package ssl
 
 import (
-	"bytes"
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -135,7 +135,7 @@ func certificateConfigChanged(left, right Config) bool {
 	return left.Enabled != right.Enabled || left.ProjectName != right.ProjectName || left.Cert != right.Cert || left.Key != right.Key || left.CertPath != right.CertPath || left.MinVersion != right.MinVersion ||
 		left.LetsEncrypt.Enabled != right.LetsEncrypt.Enabled || left.LetsEncrypt.Email != right.LetsEncrypt.Email || left.LetsEncrypt.Challenge != right.LetsEncrypt.Challenge ||
 		left.LetsEncrypt.Staging != right.LetsEncrypt.Staging || left.LetsEncrypt.DNSProvider != right.LetsEncrypt.DNSProvider ||
-		!sameCredentials(left.LetsEncrypt.DNSCredentials, right.LetsEncrypt.DNSCredentials) || !bytes.Equal(left.LetsEncrypt.EncryptionKey, right.LetsEncrypt.EncryptionKey)
+		!sameCredentials(left.LetsEncrypt.DNSCredentials, right.LetsEncrypt.DNSCredentials) || subtle.ConstantTimeCompare(left.LetsEncrypt.EncryptionKey, right.LetsEncrypt.EncryptionKey) != 1
 }
 
 // ReloadCertificates reloads the selected on-disk certificate after file changes.

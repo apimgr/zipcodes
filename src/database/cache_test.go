@@ -3,8 +3,11 @@ package database
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -19,6 +22,72 @@ func TestCacheTableSelectQueryNamesColumnsExplicitly(t *testing.T) {
 	want := `SELECT "id", "odd""name", "updated_at" FROM "srv_values" WHERE "updated_at" >= ?`
 	if query != want {
 		t.Fatalf("cache select query = %q, want %q", query, want)
+	}
+}
+
+func TestMirrorStartupClearsInterruptedReconciliationState(t *testing.T) {
+	cachePath := filepath.Join(t.TempDir(), "cache.db")
+	openMirror := func() (*sql.DB, *instrumentedSQLDB) {
+		sqlDB, err := sql.Open("sqlite", sqliteDSN(cachePath, false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sqlDB.SetMaxOpenConns(1)
+		return sqlDB, &instrumentedSQLDB{DB: sqlDB, writeDB: sqlDB, cacheWriteDB: sqlDB}
+	}
+	firstDB, firstMirror := openMirror()
+	if err := firstMirror.initializeMirrorJournal(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := firstDB.Exec(`CREATE TABLE zipcodes(id INTEGER PRIMARY KEY,value TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := firstDB.Exec(`INSERT INTO zipcodes(id,value) VALUES(1,'before')`); err != nil {
+		t.Fatal(err)
+	}
+	triggerTx, err := firstDB.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureMirrorJournalTriggers(context.Background(), triggerTx, []string{"zipcodes"}); err != nil {
+		_ = triggerTx.Rollback()
+		t.Fatal(err)
+	}
+	if err := triggerTx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := firstDB.Exec(`UPDATE mirror_control SET degraded=1,reconciling=1 WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := firstDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	restartedDB, restartedMirror := openMirror()
+	defer func() {
+		if err := restartedDB.Close(); err != nil {
+			t.Errorf("close restarted mirror database: %v", err)
+		}
+	}()
+	if err := restartedMirror.initializeMirrorJournal(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var degraded, reconciling int
+	if err := restartedDB.QueryRow(`SELECT degraded,reconciling FROM mirror_control WHERE id=1`).Scan(&degraded, &reconciling); err != nil {
+		t.Fatal(err)
+	}
+	if degraded != 1 || reconciling != 0 {
+		t.Fatalf("mirror state after interrupted-reconciliation recovery = degraded:%d reconciling:%d, want degraded:1 reconciling:0", degraded, reconciling)
+	}
+	if _, err := restartedDB.Exec(`UPDATE zipcodes SET value='after' WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	var journalCount int
+	if err := restartedDB.QueryRow(`SELECT COUNT(*) FROM mirror_journal WHERE table_name='zipcodes' AND op='update'`).Scan(&journalCount); err != nil {
+		t.Fatal(err)
+	}
+	if journalCount != 1 {
+		t.Fatalf("post-restart degraded write journal entries = %d, want 1", journalCount)
 	}
 }
 
@@ -38,12 +107,19 @@ func TestRemoteSQLiteCacheReconcilesAndSupportsOfflineReads(t *testing.T) {
 	if err := remoteDB.createSchema(); err != nil {
 		t.Fatal(err)
 	}
+	secretValue := strings.Repeat("A", 43) + "="
+	for _, name := range generatedSecretNames {
+		if _, err := remoteSQL.Exec(`INSERT INTO app_secrets(name,value,updated_at) VALUES(?,?,?)`, name, secretValue, time.Now().UTC().Format(time.RFC3339)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := remoteSQL.Exec(`INSERT INTO zipcodes(state, city, county, zip_code, latitude, longitude, state_full, timezone, area_codes) VALUES('CA', 'Old City', 'County', 90210, '34.09', '-118.41', 'California', 'America/Los_Angeles', '[]')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := remoteSQL.Exec(`INSERT INTO security_reports(tracking_id,id_window,severity,component,body_enc,body_alg,token_hash,updated_at) VALUES('sec_cache_1',1,'high','API',x'01','aes-256-gcm','hash-1','2026-01-01T00:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
+	remoteTables := make(map[string]bool, len(databaseTableNames))
 	for _, table := range databaseTableNames {
 		var exists int
 		if err := remoteSQL.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)`, table).Scan(&exists); err != nil {
@@ -52,13 +128,23 @@ func TestRemoteSQLiteCacheReconcilesAndSupportsOfflineReads(t *testing.T) {
 		if exists == 0 {
 			continue
 		}
+		remoteTables[table] = true
 		if _, err := remoteSQL.Exec(`ALTER TABLE "` + table + `" RENAME TO "srv_` + table + `"`); err != nil {
 			t.Fatalf("prefix remote table %s: %v", table, err)
 		}
 	}
+	for _, table := range []string{"rate_limits", "rate_limit_counters"} {
+		if remoteCacheTableIncluded(table) {
+			t.Fatalf("rate-limit table %s must not be included in the remote mirror", table)
+		}
+	}
 	remoteDB.conn.remote = true
 	cachePath := filepath.Join(t.TempDir(), "cache", "cache.db")
-	if err := remoteDB.ConfigureSQLiteCache(cachePath, time.Hour, time.Hour, true, 4, 2, 2*time.Minute, 30*time.Second); err != nil {
+	encryptionKey := make([]byte, 32)
+	for index := range encryptionKey {
+		encryptionKey[index] = byte(index + 1)
+	}
+	if err := remoteDB.ConfigureSQLiteCache(cachePath, time.Hour, time.Hour, encryptionKey, 4, 2, 2*time.Minute, 30*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	if remoteDB.conn.cacheDB == remoteDB.conn.cacheWriteDB {
@@ -89,9 +175,22 @@ func TestRemoteSQLiteCacheReconcilesAndSupportsOfflineReads(t *testing.T) {
 	if err := remoteDB.conn.cacheDB.QueryRow(`SELECT watermark FROM cache_meta WHERE table_name='security_reports'`).Scan(&watermark); err != nil || watermark != "2026-01-01T00:00:00Z" {
 		t.Fatalf("security report cache watermark=%q error=%v", watermark, err)
 	}
-	var excludedRows int
-	if err := remoteDB.conn.cacheDB.QueryRow(`SELECT COUNT(*) FROM cache_meta WHERE table_name IN ('app_secrets','audit_log','audit_outbox','rate_limits','ip_blocks','captcha_challenges','server_health_stats','server_health_request_hours')`).Scan(&excludedRows); err != nil || excludedRows != 0 {
-		t.Fatalf("excluded cache metadata rows=%d error=%v", excludedRows, err)
+	for _, table := range databaseTableNames {
+		var present int
+		if err := remoteDB.conn.cacheDB.QueryRow(`SELECT EXISTS(SELECT 1 FROM cache_meta WHERE table_name=?)`, table).Scan(&present); err != nil {
+			t.Fatal(err)
+		}
+		_, excluded := uncachedRemoteTables[table]
+		if excluded && present != 0 || !excluded && remoteTables[table] && present == 0 {
+			t.Fatalf("cache metadata for %s present=%v, excluded=%v", table, present != 0, excluded)
+		}
+	}
+	var mirroredSecret string
+	if err := remoteDB.conn.cacheDB.QueryRow(`SELECT value FROM app_secrets WHERE name='installation_secret'`).Scan(&mirroredSecret); err != nil || !strings.HasPrefix(mirroredSecret, "enc:v1:") {
+		t.Fatalf("mirrored app secret is not encrypted: encrypted=%v error=%v", strings.HasPrefix(mirroredSecret, "enc:v1:"), err)
+	}
+	if decrypted, err := decryptMirrorSecret(encryptionKey, mirroredSecret); err != nil || decrypted != secretValue {
+		t.Fatalf("mirrored app secret decrypt result=%q error=%v", decrypted, err)
 	}
 	got, err := remoteDB.SearchByZipCode(90210)
 	if err != nil || got == nil || got.City != "Old City" {
@@ -160,12 +259,213 @@ func TestRemoteSQLiteCacheReconcilesAndSupportsOfflineReads(t *testing.T) {
 	remoteDB.conn.cacheMu.Lock()
 	remoteDB.conn.cacheSyncedAt = time.Now().Add(-2 * time.Hour)
 	remoteDB.conn.cacheMu.Unlock()
+	if _, err := remoteDB.conn.cacheWriteDB.Exec(`UPDATE cache_meta SET synced_at=? WHERE table_name='zipcodes'`, time.Now().Add(-2*time.Hour).UnixNano()); err != nil {
+		t.Fatal(err)
+	}
 	if err := remoteSQL.Close(); err != nil {
 		t.Fatal(err)
 	}
+	degradedAuditCalls := 0
+	degradedNotificationCalls := 0
+	remoteDB.conn.mirrorDegradedAudit = func(context.Context) error {
+		degradedAuditCalls++
+		return nil
+	}
+	remoteDB.SetMirrorDegradedNotifier(func(degradation MirrorDegradation) {
+		degradedNotificationCalls++
+		if degradation.Since.IsZero() || degradation.Cause == nil {
+			t.Errorf("degradation notification details = %+v", degradation)
+		}
+	})
+	if _, err := remoteDB.conn.ExecContext(context.Background(), `UPDATE zipcodes SET city='Offline City' WHERE zip_code=90210`); err != nil {
+		t.Fatalf("remote write did not fall back to the mirror: %v", err)
+	}
+	if !remoteDB.IsDegraded() {
+		t.Fatal("remote SQL connection failure did not mark the usable mirror degraded")
+	}
+	if degradedAuditCalls != 1 || degradedNotificationCalls != 1 {
+		t.Fatalf("degraded transition audit calls=%d notification calls=%d, want one each", degradedAuditCalls, degradedNotificationCalls)
+	}
+	if err := remoteDB.RotateAppSecret(context.Background(), "installation_secret", secretValue, secretValue, time.Now().UTC().Add(time.Hour).Format(time.RFC3339)); err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("secret rotation while degraded returned %v, want refusal", err)
+	}
+	if remoteDB.conn.markDegraded() {
+		t.Fatal("already degraded mirror reported a second state transition")
+	}
+	if degradedAuditCalls != 1 || degradedNotificationCalls != 1 {
+		t.Fatalf("repeated degraded state emitted duplicate events: audit=%d notification=%d", degradedAuditCalls, degradedNotificationCalls)
+	}
 	got, err = remoteDB.SearchByZipCode(90210)
-	if err != nil || got == nil || got.City != "New City" {
+	if err != nil || got == nil || got.City != "Offline City" {
 		t.Fatalf("offline cached ZIP lookup = %#v, %v", got, err)
+	}
+	if value, found, err := remoteDB.GetAppSecret("installation_secret"); err != nil || !found || value != secretValue {
+		t.Fatalf("offline app secret = %q found=%v error=%v", value, found, err)
+	}
+	projectSecrets, err := remoteDB.InitializeProjectSecrets()
+	if err != nil || len(projectSecrets) != len(generatedSecretNames) {
+		t.Fatalf("initialize secrets from encrypted offline mirror: loaded=%d error=%v", len(projectSecrets), err)
+	}
+	for name, value := range projectSecrets {
+		if len(value) != 32 {
+			t.Errorf("offline project secret %s has %d bytes, want 32", name, len(value))
+		}
+	}
+	rollbackErr := errors.New("rollback mirror transaction")
+	if err := remoteDB.Transaction(context.Background(), time.Second, func(tx *instrumentedTx) error {
+		if _, err := tx.ExecContext(context.Background(), `UPDATE zipcodes SET city='Rolled Back' WHERE zip_code=90210`); err != nil {
+			return err
+		}
+		return rollbackErr
+	}); !errors.Is(err, rollbackErr) {
+		t.Fatalf("mirror transaction error = %v, want rollback error", err)
+	}
+	var journalCount int
+	if err := remoteDB.conn.cacheWriteDB.QueryRow(`SELECT COUNT(*) FROM mirror_journal`).Scan(&journalCount); err != nil || journalCount != 1 {
+		t.Fatalf("rolled back mirror write journal count=%d error=%v, want 1 retained entry", journalCount, err)
+	}
+	var sequence int64
+	var tableName, rowKey, operation, rowData, baseRow, writtenAt string
+	var baseUpdatedAt sql.NullString
+	if err := remoteDB.conn.cacheWriteDB.QueryRow(`SELECT seq,table_name,row_key,op,row_data,base_updated_at,base_row,written_at FROM mirror_journal`).Scan(&sequence, &tableName, &rowKey, &operation, &rowData, &baseUpdatedAt, &baseRow, &writtenAt); err != nil {
+		t.Fatal(err)
+	}
+	if sequence < 1 || tableName != "zipcodes" || rowKey != `[1]` || operation != "update" || !strings.Contains(rowData, `"city":"Offline City"`) || !strings.Contains(baseRow, `"city":"New City"`) || baseUpdatedAt.Valid || writtenAt == "" {
+		t.Fatalf("mirror journal row seq=%d table=%q key=%q op=%q data=%q base_updated_at=%v base_row=%q written_at=%q", sequence, tableName, rowKey, operation, rowData, baseUpdatedAt, baseRow, writtenAt)
+	}
+	if _, err := remoteDB.conn.ExecContext(context.Background(), `INSERT INTO zipcodes(state,city,county,zip_code,latitude,longitude,state_full,timezone,area_codes) VALUES('NY','Journal City','County',11111,'40','-73','New York','America/New_York','[]')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remoteDB.conn.ExecContext(context.Background(), `DELETE FROM zipcodes WHERE zip_code=11111`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remoteDB.conn.ExecContext(context.Background(), `UPDATE security_reports SET status='triaged' WHERE tracking_id='sec_cache_1'`); err != nil {
+		t.Fatal(err)
+	}
+	var insertData, deleteBase string
+	var insertBase, deleteData sql.NullString
+	if err := remoteDB.conn.cacheWriteDB.QueryRow(`SELECT row_data,base_row FROM mirror_journal WHERE seq=?`, sequence+1).Scan(&insertData, &insertBase); err != nil {
+		t.Fatal(err)
+	}
+	if err := remoteDB.conn.cacheWriteDB.QueryRow(`SELECT row_data,base_row FROM mirror_journal WHERE seq=?`, sequence+2).Scan(&deleteData, &deleteBase); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(insertData, `"city":"Journal City"`) || insertBase.Valid || deleteData.Valid || !strings.Contains(deleteBase, `"city":"Journal City"`) {
+		t.Fatalf("insert journal data/base=%q/%v, delete journal data/base=%v/%q", insertData, insertBase, deleteData, deleteBase)
+	}
+	var blobData string
+	if err := remoteDB.conn.cacheWriteDB.QueryRow(`SELECT row_data FROM mirror_journal WHERE seq=?`, sequence+3).Scan(&blobData); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(blobData, `"body_enc":"hex:01"`) {
+		t.Fatalf("journal JSON did not encode the encrypted report BLOB safely: %s", blobData)
+	}
+	if err := remoteDB.conn.syncCache(context.Background()); err == nil || !strings.Contains(err.Error(), "not ready for mirror journal replay") {
+		t.Fatalf("sync with a pending journal and unavailable remote returned %v, want remote readiness error", err)
+	}
+	reconnected, err := sql.Open("sqlite", sqliteDSN(remotePath, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconnected.SetMaxOpenConns(1)
+	remoteDB.conn.DB = reconnected
+	remoteDB.conn.writeDB = reconnected
+	entry, err := remoteDB.conn.nextMirrorJournalEntry(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cacheTx, err := remoteDB.conn.cacheWriteDB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema, err := readCacheTableSchema(context.Background(), cacheTx, entry.table)
+	_ = cacheTx.Rollback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := decodeMirrorRow(entry.baseRow, schema.columns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteTx, err := reconnected.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var journalKeys []any
+	if err := json.Unmarshal([]byte(entry.rowKey), &journalKeys); err != nil {
+		t.Fatal(err)
+	}
+	current, exists, err := readMirrorRemoteRow(context.Background(), remoteTx, "srv_"+entry.table, schema, journalKeys)
+	_ = remoteTx.Rollback()
+	if err != nil || !mirrorRowsEqual(current, exists, base, false) {
+		t.Fatalf("journal base row does not match remote before replay: exists=%v equal=%v err=%v", exists, mirrorRowsEqual(current, exists, base, false), err)
+	}
+	recoveredAuditCalls := 0
+	recoveredConflictCount := int64(-1)
+	var recoveredNotification MirrorRecovery
+	remoteDB.SetMirrorRecoveredNotifier(func(recovery MirrorRecovery) {
+		recoveredNotification = recovery
+	})
+	remoteDB.conn.mirrorRecoveredAudit = func(_ context.Context, conflicts int64) error {
+		recoveredAuditCalls++
+		recoveredConflictCount = conflicts
+		return nil
+	}
+	if _, err := reconnected.Exec(`INSERT INTO srv_zipcodes(state,city,county,zip_code,latitude,longitude,state_full,timezone,area_codes) VALUES('WA','Remote Only','County',22222,'47','-122','Washington','America/Los_Angeles','[]')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconnected.Exec(`DELETE FROM srv_zipcodes WHERE zip_code=90001`); err != nil {
+		t.Fatal(err)
+	}
+	if err := remoteDB.conn.syncCache(context.Background()); err != nil {
+		t.Fatalf("full mirror reconciliation failed: %v", err)
+	}
+	if remoteDB.IsDegraded() || remoteDB.IsSyncing() {
+		t.Fatalf("mirror state after reconciliation: degraded=%v syncing=%v", remoteDB.IsDegraded(), remoteDB.IsSyncing())
+	}
+	if recoveredAuditCalls != 1 {
+		t.Fatalf("recovery audit calls=%d, want 1", recoveredAuditCalls)
+	}
+	if recoveredConflictCount <= 0 {
+		t.Fatalf("recovery conflict count=%d, want conflicts from journal replay", recoveredConflictCount)
+	}
+	if recoveredNotification.Since.IsZero() || recoveredNotification.Replayed <= 0 || recoveredNotification.Conflicts != recoveredConflictCount || recoveredNotification.Duration < 0 {
+		t.Fatalf("recovery notification details=%+v, want outage time, replay count, conflict count, and duration", recoveredNotification)
+	}
+	if err := remoteDB.conn.cacheDB.QueryRow(`SELECT city FROM zipcodes WHERE zip_code=22222`).Scan(&cachedCity); err != nil || cachedCity != "Remote Only" {
+		t.Fatalf("full reconciliation did not pull remote-only row: city=%q error=%v", cachedCity, err)
+	}
+	if err := remoteDB.conn.cacheDB.QueryRow(`SELECT COUNT(*) FROM zipcodes WHERE zip_code=90001`).Scan(&journalCount); err != nil || journalCount != 0 {
+		t.Fatalf("full reconciliation retained remotely deleted ZIP row: count=%d error=%v", journalCount, err)
+	}
+	if err := reconnected.QueryRow(`SELECT city FROM srv_zipcodes WHERE zip_code=90210`).Scan(&cachedCity); err != nil || cachedCity != "Offline City" {
+		t.Fatalf("replayed remote ZIP city=%q error=%v", cachedCity, err)
+	}
+	if err := reconnected.QueryRow(`SELECT COUNT(*) FROM srv_zipcodes WHERE zip_code=11111`).Scan(&cachedReports); err != nil || cachedReports != 0 {
+		t.Fatalf("replayed insert/delete left ZIP rows=%d error=%v", cachedReports, err)
+	}
+	if err := reconnected.QueryRow(`SELECT status FROM srv_security_reports WHERE tracking_id='sec_cache_1'`).Scan(&cachedStatus); err != nil || cachedStatus != "triaged" {
+		t.Fatalf("replayed report status=%q error=%v", cachedStatus, err)
+	}
+	if err := remoteDB.conn.cacheWriteDB.QueryRow(`SELECT COUNT(*) FROM mirror_journal`).Scan(&journalCount); err != nil || journalCount != 0 {
+		t.Fatalf("replayed journal entries=%d error=%v, want 0", journalCount, err)
+	}
+}
+
+func TestMirrorRecoveryNotifierReceivesRecoveryCompletedDuringStartup(t *testing.T) {
+	since := time.Now().UTC().Add(-time.Minute)
+	db := &DB{conn: &instrumentedSQLDB{mirrorRecoveryPending: &MirrorRecovery{
+		Since: since, Duration: time.Minute, Replayed: 3, Conflicts: 1,
+	}}}
+	called := false
+	db.SetMirrorRecoveredNotifier(func(recovery MirrorRecovery) {
+		called = true
+		if !recovery.Since.Equal(since) || recovery.Duration != time.Minute || recovery.Replayed != 3 || recovery.Conflicts != 1 {
+			t.Errorf("startup recovery notification = %+v", recovery)
+		}
+	})
+	if !called {
+		t.Fatal("startup recovery notifier did not deliver the pending recovery")
 	}
 }
 

@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log"
 	"strings"
@@ -63,5 +64,29 @@ func TestRetryExhaustionIsLoggedOnlyAfterFinalRetry(t *testing.T) {
 	}
 	if count := strings.Count(output.String(), "exhausted retries"); count != 1 {
 		t.Fatalf("retry exhaustion log count = %d, output=%q; want exactly one", count, output.String())
+	}
+}
+
+func TestErrorHandlerRunsOnlyAfterRetryBudgetIsExhausted(t *testing.T) {
+	s := New()
+	notifications := 0
+	s.SetErrorHandler(func(string, error) { notifications++ })
+	s.AddTaskScheduleContext("retry-notification", time.Hour, time.Now().Add(time.Hour), nil, time.Second, func(context.Context) error {
+		return errors.New("temporary failure")
+	})
+	s.SetRetryPolicy("retry-notification", true, time.Millisecond)
+	for attempt := 1; attempt <= 3; attempt++ {
+		if err := s.RunNow("retry-notification"); err == nil {
+			t.Fatalf("attempt %d unexpectedly succeeded", attempt)
+		}
+		if notifications != 0 {
+			t.Fatalf("failure notifications after retry %d = %d, want 0", attempt, notifications)
+		}
+	}
+	if err := s.RunNow("retry-notification"); err == nil {
+		t.Fatal("final attempt unexpectedly succeeded")
+	}
+	if notifications != 1 {
+		t.Fatalf("failure notifications after retry exhaustion = %d, want 1", notifications)
 	}
 }

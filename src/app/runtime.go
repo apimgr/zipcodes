@@ -2,14 +2,15 @@ package app
 
 import (
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
 	"math/rand"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -54,10 +55,29 @@ func runtimeFatalExit(code int, format string, args ...any) {
 	panic(startupFailure{err: StartupError{Code: code, Err: fmt.Errorf(format, args...)}})
 }
 
+func secretStringEqual(left, right string) bool {
+	return subtle.ConstantTimeCompare([]byte(left), []byte(right)) == 1
+}
+
+func sameSecretLokiMetrics(left, right config.SecretRootLokiMetrics) bool {
+	return secretStringEqual(left.Token.Push, right.Token.Push) &&
+		secretStringEqual(left.Token.Pull, right.Token.Pull) &&
+		secretStringEqual(left.Username, right.Username) &&
+		secretStringEqual(left.Password, right.Password)
+}
+
+func sameSecretLokiLogging(left, right config.SecretLoggingConfig) bool {
+	leftAuth := left.Remote.Loki.Auth
+	rightAuth := right.Remote.Loki.Auth
+	return secretStringEqual(leftAuth.BearerToken, rightAuth.BearerToken) &&
+		secretStringEqual(leftAuth.Username, rightAuth.Username) &&
+		secretStringEqual(leftAuth.Password, rightAuth.Password)
+}
+
 func sslManagerReloadRequired(previous, next *config.ServerConfig) bool {
 	return !reflect.DeepEqual(previous.Server.SSL.LetsEncrypt, next.Server.SSL.LetsEncrypt) ||
 		previous.Server.Host != next.Server.Host ||
-		previous.Secrets.Server.Security.EncryptionKey != next.Secrets.Server.Security.EncryptionKey
+		!secretStringEqual(previous.Secrets.Server.Security.EncryptionKey, next.Secrets.Server.Security.EncryptionKey)
 }
 
 func sslManagerConfigForReload(previous, next *config.ServerConfig, configDir string, db *database.DB) sslmanager.Config {
@@ -155,8 +175,8 @@ func tlsListenerUsable(isTLS bool, tlsConfig *tls.Config) bool {
 func resolveRuntimeDatabaseDriver(configured, databaseURL string) string {
 	defaultDriver := config.DefaultConfig().Server.Database.Driver
 	driver := config.NormalizeDatabaseDriver(configured)
-	if driver != "sqlite" && driver != "libsql" {
-		log.Printf("Warning: invalid server.database.driver; using default %q", defaultDriver)
+	if driver != "sqlite" && driver != "libsql" && driver != "postgres" {
+		log.Printf("Warning: invalid db.driver; using default %q", defaultDriver)
 		driver = defaultDriver
 	}
 	if inferred := config.DatabaseDriverFromURL(databaseURL); inferred != "" && inferred != driver {
@@ -204,25 +224,97 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 			*dataDir = paths.GetDataDir(appName)
 		}
 	}
+	*configDir, err = resolveRuntimeAppPath(*configDir)
+	if err != nil {
+		runtimeFatalExit(78, "configuration directory %s cannot be resolved; fix its path: %v", runConfig.ConfigDir, err)
+	}
+	*dataDir, err = resolveRuntimeAppPath(*dataDir)
+	if err != nil {
+		runtimeFatalExit(70, "data directory %s cannot be resolved; fix its path: %v", runConfig.DataDir, err)
+	}
+	createdDirectories := make([]string, 0, 5)
+	if err := secureStartupPaths(*configDir, *dataDir); err != nil {
+		runtimeFatalExit(78, "private path enforcement failed; repair configuration and private-path permissions: %v", err)
+	}
+	configCreated, err := paths.EnsureDirWithCreated(*configDir)
+	if err != nil {
+		runtimeFatalExit(78, "configuration directory %s cannot be read or created; fix its path and permissions: %v", *configDir, err)
+	}
+	if configCreated {
+		createdDirectories = append(createdDirectories, *configDir)
+	}
+	dataCreated, err := paths.EnsureDirWithCreated(*dataDir)
+	if err != nil {
+		runtimeFatalExit(70, "Failed to create directory %s: %v", *dataDir, err)
+	}
+	if dataCreated {
+		createdDirectories = append(createdDirectories, *dataDir)
+	}
+	assetsDir, assetsPathErr := resolveRuntimeAppPath(filepath.Join(*dataDir, "assets"))
+	if assetsPathErr != nil {
+		log.Printf("WARN branding assets are unavailable because path %s cannot be resolved: %v", filepath.Join(*dataDir, "assets"), assetsPathErr)
+		assetsDir = ""
+	} else if info, statErr := os.Stat(assetsDir); statErr != nil || !info.IsDir() {
+		log.Printf("WARN branding assets are unavailable because path %s is not a directory", filepath.Join(*dataDir, "assets"))
+		assetsDir = ""
+	} else if migrationErr := migrateBrandingAssets(*configDir, assetsDir); migrationErr != nil {
+		log.Printf("WARN could not migrate legacy branding assets at %s: %v", assetsDir, migrationErr)
+	}
+	configPath := runConfig.ConfigPath
+	if configPath == "" {
+		configPath = filepath.Join(*configDir, "server.yml")
+	}
+	originalConfigPath := configPath
+	configPath, err = paths.ResolveAppFileTarget(configPath)
+	if err != nil {
+		runtimeFatalExit(78, "configuration file path %s cannot be resolved: %v", originalConfigPath, err)
+	}
+	if filepath.Clean(originalConfigPath) != filepath.Clean(configPath) {
+		log.Printf("INFO: resolved app path %s -> %s", originalConfigPath, configPath)
+	}
+	earlyStartup := config.LoadStartupSettings(configPath)
 	if *logsDir == "" {
-		*logsDir = os.Getenv("LOG_DIR")
-		if *logsDir == "" {
-			*logsDir = paths.GetLogsDir(appName)
+		configuredLogDir := earlyStartup.LogDir
+		if cfg != nil {
+			configuredLogDir = cfg.Server.Logs.Dir
 		}
+		*logsDir = ResolveDirectoryPath("", os.Getenv("LOG_DIR"), configuredLogDir, paths.GetLogsDir(appName))
 	}
 	if *cacheDir == "" {
 		*cacheDir = paths.GetCacheDir(appName)
 	}
-	if *backupDir == "" {
-		*backupDir = os.Getenv("BACKUP_DIR")
-		if *backupDir == "" {
+	if !runConfig.BackupDirExplicit {
+		if configured := strings.TrimSpace(os.Getenv("BACKUP_DIR")); configured != "" {
+			*backupDir = configured
+			runConfig.BackupDirExplicit = true
+		} else if strings.TrimSpace(earlyStartup.BackupDir) != "" {
+			*backupDir = strings.TrimSpace(earlyStartup.BackupDir)
+			runConfig.BackupDirExplicit = true
+		} else {
 			*backupDir = ResolveBackupDir(*dataDir)
+			if saved, stateErr := backup.ResolvePrimaryDirectory(*dataDir, *backupDir, false); stateErr == nil {
+				*backupDir = saved
+			} else {
+				log.Printf("WARN could not read backup directory state; using the platform default: %v", stateErr)
+			}
 		}
+	} else if *backupDir == "" {
+		*backupDir = ResolveBackupDir(*dataDir)
 	}
-	if resolvedBackupDir, err := absoluteBackupDirectory(*backupDir, filepath.Abs); err == nil {
+	if resolvedLogDir, resolveErr := resolveRuntimeAppPath(*logsDir); resolveErr == nil {
+		*logsDir = resolvedLogDir
+	} else {
+		log.Printf("WARN could not resolve log directory %q; logging to the configured path: %v", *logsDir, resolveErr)
+	}
+	if resolvedCacheDir, resolveErr := resolveRuntimeAppPath(*cacheDir); resolveErr == nil {
+		*cacheDir = resolvedCacheDir
+	} else {
+		log.Printf("WARN could not resolve cache directory %q; using the configured path: %v", *cacheDir, resolveErr)
+	}
+	if resolvedBackupDir, resolveErr := resolveRuntimeAppPath(*backupDir); resolveErr == nil {
 		*backupDir = resolvedBackupDir
 	} else {
-		log.Printf("WARN could not resolve backup directory %q; retaining it for this run: %v", *backupDir, err)
+		log.Printf("WARN could not resolve backup directory %q; retaining it for this run: %v", *backupDir, resolveErr)
 	}
 	var startupUpdateError error
 	installer := updatepkg.Installer{DataDir: *dataDir, ConfigDir: *configDir, CurrentVersion: runConfig.Version, BuildEpoch: runtimeBuildEpoch(), StartedElevated: startedElevated}
@@ -295,10 +387,6 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 		}
 	}
 
-	configPath := runConfig.ConfigPath
-	if configPath == "" {
-		configPath = filepath.Join(*configDir, "server.yml")
-	}
 	config.SetConfigFilePath(configPath)
 	if startedElevated && runtime.GOOS != "windows" {
 		if err := svcmgr.PrepareServiceAccount(); err != nil {
@@ -307,7 +395,10 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	}
 	// Ensure directories exist
 	databaseDir := paths.GetDatabaseDir(*dataDir)
-	createdDirectories := make([]string, 0, 5)
+	databaseDir, err = resolveRuntimeAppPath(databaseDir)
+	if err != nil {
+		runtimeFatalExit(70, "database directory %s cannot be resolved; fix its path: %v", paths.GetDatabaseDir(*dataDir), err)
+	}
 	ensureDirectory := func(path string) error {
 		created, err := paths.EnsureDirWithCreated(path)
 		if err != nil {
@@ -318,11 +409,6 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 		}
 		return nil
 	}
-	for _, dir := range []string{*configDir, *dataDir} {
-		if err := ensureDirectory(dir); err != nil {
-			runtimeFatalExit(70, "Failed to create directory %s: %v", dir, err)
-		}
-	}
 	if !pathWithin(databaseDir, *dataDir) {
 		if err := ensureDirectory(databaseDir); err != nil {
 			runtimeFatalExit(70, "Failed to create directory %s: %v", databaseDir, err)
@@ -332,12 +418,9 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	cacheDirectoryReady := cacheDirectoryErr == nil
 	logsDirectoryReady := ensureDirectory(*logsDir) == nil
 	backupDirectoryReady := ensureDirectory(*backupDir) == nil
-	if err := secureStartupPaths(*configDir, *dataDir); err != nil {
-		return fmt.Errorf("secure startup configuration paths: %w", err)
-	}
 	if startedElevated && runtime.GOOS != "windows" {
 		createPrivateStartupDirectories([]string{
-			filepath.Join(*configDir, "assets"), filepath.Join(*configDir, "ssl"), filepath.Join(*configDir, "tor"), filepath.Join(*configDir, "i2p"),
+			assetsDir, filepath.Join(*configDir, "ssl"), filepath.Join(*configDir, "tor"), filepath.Join(*configDir, "i2p"),
 			filepath.Join(*dataDir, "security"), filepath.Join(*dataDir, "tor", "site"), filepath.Join(*dataDir, "i2p", "site"),
 		}, os.MkdirAll, log.Printf)
 	}
@@ -367,6 +450,9 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 			}
 		}
 		managedPaths := []startupRepairPath{{path: *configDir}, {path: *dataDir}, {path: databaseDir}}
+		if assetsDir != "" {
+			managedPaths = append(managedPaths, startupRepairPath{path: assetsDir, private: true})
+		}
 		if cacheDirectoryReady {
 			managedPaths = append(managedPaths, startupRepairPath{path: *cacheDir})
 		}
@@ -626,8 +712,15 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	if strings.TrimSpace(cfg.Server.Contact.Admin.Email) == "" {
 		log.Printf("WARN server.contact.admin.email is empty; email notifications have no admin recipient")
 	}
+	if target, fallbackUsed, selectErr := backup.SelectBackupDirectory(ctx, *dataDir, *backupDir, paths.ProjectName); selectErr != nil {
+		log.Printf("ERROR backup directories %s and %s are unavailable: %v", *backupDir, filepath.Join(*dataDir, "backup"), selectErr)
+	} else if fallbackUsed {
+		log.Printf("WARN backup directory %s is unavailable; backups will use fallback %s", *backupDir, target)
+	} else if _, syncErr := syncFallbackBackups(ctx, *dataDir, *backupDir); syncErr != nil {
+		log.Printf("WARN could not sync fallback backups from %s to %s; local copies were retained: %v", filepath.Join(*dataDir, "backup"), *backupDir, syncErr)
+	}
 	setupToken = config.TakeFirstStartToken()
-	if cfg.Secrets.Server.Backup.EncryptionPassword == "" {
+	if cfg.Secrets.Backup.Encryption.Password == "" {
 		log.Print(backup.BackupEncryptionWarning())
 	}
 	notificationManager := notifications.New(BuildNotificationConfig(cfg, *configDir), NotificationLogAdapter{})
@@ -647,7 +740,7 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 		SendOperatorNotification(notificationManager, cfg, template, values, 5*time.Second)
 	}
 
-	// Initialize the configured local SQLite or remote libSQL database.
+	// Initialize the configured local SQLite or remote database.
 	databaseURL := cfg.Server.Database.URL
 	databaseDriver := resolveRuntimeDatabaseDriver(cfg.Server.Database.Driver, databaseURL)
 	if databaseURL == "" && databaseDriver == "sqlite" {
@@ -656,6 +749,31 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	dbPath := databaseURL
 	if databaseDriver == "libsql" {
 		dbPath = filepath.Join(databaseDir, "server.db")
+	}
+	if databaseDriver == "sqlite" && databaseURL != ":memory:" {
+		sqlitePath := databaseURL
+		fileURL := strings.HasPrefix(strings.ToLower(databaseURL), "file:")
+		if fileURL {
+			parsed, parseErr := url.Parse(databaseURL)
+			if parseErr != nil || parsed.Path == "" {
+				return fmt.Errorf("invalid SQLite file URL %q", databaseURL)
+			}
+			sqlitePath = parsed.Path
+		}
+		resolved, resolveErr := paths.ResolveAppFileTarget(sqlitePath)
+		if resolveErr != nil {
+			return fmt.Errorf("resolve SQLite database target %s: %w", sqlitePath, resolveErr)
+		}
+		log.Printf("INFO: resolved app path %s -> %s", sqlitePath, resolved)
+		dbPath = resolved
+		if fileURL {
+			parsed, _ := url.Parse(databaseURL)
+			parsed.Path = resolved
+			parsed.RawPath = ""
+			databaseURL = parsed.String()
+		} else {
+			databaseURL = resolved
+		}
 	}
 	maxLifetime, lifetimeErr := time.ParseDuration(cfg.Server.Database.Pool.MaxLifetime)
 	if lifetimeErr != nil {
@@ -696,7 +814,20 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	case "libsql":
 		log.Print("Database driver: remote libSQL")
 		initializeDatabase = func() (*database.DB, error) {
-			opened, err := database.InitializeRemote(databaseURL, cfg.Secrets.Server.Database.Token, cfg.Server.Database.Pool.MaxOpen, cfg.Server.Database.Pool.MaxIdle, maxLifetime, maxIdleTime)
+			opened, err := initializeRemoteDatabaseWithMirror(databaseURL, cfg, *dataDir, maxLifetime, maxIdleTime)
+			if err != nil {
+				return nil, err
+			}
+			if err := finishStartupDatabase(configPath, opened, runConfig.ZipcodeData, auditGeneratedSecrets); err != nil {
+				_ = opened.Close()
+				return nil, err
+			}
+			return opened, nil
+		}
+	case "postgres":
+		log.Print("Database driver: remote PostgreSQL")
+		initializeDatabase = func() (*database.DB, error) {
+			opened, err := initializePostgresDatabaseWithMirror(databaseURL, cfg, *dataDir, maxLifetime, maxIdleTime)
 			if err != nil {
 				return nil, err
 			}
@@ -713,6 +844,47 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	}
 	log.Println("Loading zipcode data from embedded JSON...")
 	db, err = initializeDatabase()
+	if err == nil && db != nil {
+		db.SetMirrorDegradedNotifier(func(degradation database.MirrorDegradation) {
+			cause := "remote database is unreachable"
+			if degradation.Cause != nil {
+				cause = RedactNotificationError(degradation.Cause.Error(), cfg)
+			}
+			message := fmt.Sprintf("Database degraded: the remote database is unreachable (%s); running from the local SQLite mirror. Fix the remote database now: writes are kept locally and synced when it returns.", cause)
+			report := func() {
+				log.Printf("ERROR %s", message)
+				_, _ = fmt.Fprintln(os.Stderr, "ERROR "+message)
+			}
+			report()
+			SendOperatorNotification(notificationManager, cfg, "database_error", map[string]string{
+				"since": degradation.Since.UTC().Format(time.RFC3339),
+				"error": cause,
+			}, 5*time.Second)
+			go func() {
+				ticker := time.NewTicker(15 * time.Minute)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case <-ticker.C:
+						if !db.IsDegraded() {
+							return
+						}
+						report()
+					}
+				}
+			}()
+		})
+		db.SetMirrorRecoveredNotifier(func(recovery database.MirrorRecovery) {
+			SendOperatorNotification(notificationManager, cfg, "database_recovered", map[string]string{
+				"since":     recovery.Since.UTC().Format(time.RFC3339),
+				"duration":  recovery.Duration.Round(time.Second).String(),
+				"replayed":  strconv.FormatInt(recovery.Replayed, 10),
+				"conflicts": strconv.FormatInt(recovery.Conflicts, 10),
+			}, 5*time.Second)
+		})
+	}
 	enteredMaintenance := err != nil
 	if err != nil {
 		if priorMaintenanceMarker == nil {
@@ -773,31 +945,44 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 		logSchedulerf("DEBUG recovered %d interrupted scheduler task(s)", len(interruptedTasks))
 	}
 	if db.IsRemote() {
-		configureOptionalRemoteDatabaseCache(db, cfg, *dataDir)
 		if cachePath := db.CachePath(); cachePath != "" {
 			dbPath = cachePath
 		}
 	}
 	pgpSecurityDir := filepath.Join(*configDir, "security")
-	unlockPGP, err := projectsecurity.LockProjectPGP(pgpSecurityDir)
-	if err != nil {
-		runtimeFatalExit(70, "Failed to lock project PGP state: %v", err)
+	securitySecretsDegraded := false
+	markSecuritySecretsDegraded := func(message string, err error) {
+		securitySecretsDegraded = true
+		log.Printf("ERROR %s; affected security features remain unavailable: %v", message, err)
 	}
-	previousInstallationSecret, rotationErr := recoverSecretRotation(context.Background(), cfg, db, *configDir, time.Now().UTC())
-	if rotationErr != nil {
-		unlockPGP()
-		runtimeFatalExit(70, "Failed to recover project secret rotation: %v", rotationErr)
+	pgpReady := true
+	unlockPGP := func() {}
+	if release, lockErr := projectsecurity.LockProjectPGP(pgpSecurityDir); lockErr != nil {
+		pgpReady = false
+		markSecuritySecretsDegraded("could not lock project PGP state", lockErr)
+	} else {
+		unlockPGP = release
+	}
+	var previousInstallationSecret []byte
+	if pgpReady {
+		var rotationErr error
+		previousInstallationSecret, rotationErr = recoverSecretRotation(context.Background(), cfg, db, *configDir, time.Now().UTC())
+		if rotationErr != nil {
+			pgpReady = false
+			markSecuritySecretsDegraded("could not recover project secret rotation", rotationErr)
+		}
 	}
 	var previousInstallationSecretUntil time.Time
-	if len(previousInstallationSecret) > 0 {
+	if pgpReady && len(previousInstallationSecret) > 0 {
 		if until, found, untilErr := db.GetAppSecret("installation_secret_previous_until"); untilErr != nil {
-			unlockPGP()
-			runtimeFatalExit(70, "Failed to read previous installation-secret expiry: %v", untilErr)
+			pgpReady = false
+			markSecuritySecretsDegraded("could not read previous installation-secret expiry", untilErr)
 		} else if found {
-			previousInstallationSecretUntil, rotationErr = time.Parse(time.RFC3339Nano, until)
-			if rotationErr != nil {
-				unlockPGP()
-				runtimeFatalExit(70, "Previous installation-secret expiry is invalid: %v", rotationErr)
+			var expiryErr error
+			previousInstallationSecretUntil, expiryErr = time.Parse(time.RFC3339Nano, until)
+			if expiryErr != nil {
+				pgpReady = false
+				markSecuritySecretsDegraded("previous installation-secret expiry is invalid", expiryErr)
 			}
 		}
 	}
@@ -808,24 +993,33 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 			break
 		}
 	}
-	rotationErr = rotateDueHMACSecrets(context.Background(), db, time.Now().UTC(), forceCSRFSecretRotation)
+	rotationErr := rotateDueHMACSecrets(context.Background(), db, time.Now().UTC(), forceCSRFSecretRotation)
 	projectSecrets, err := db.InitializeProjectSecrets()
 	if err != nil {
-		unlockPGP()
-		runtimeFatalExit(70, "Failed to reload project HMAC secrets: %v", err)
+		projectSecrets = make(map[string][]byte)
+		pgpReady = false
+		markSecuritySecretsDegraded("could not load project HMAC secrets", err)
 	}
-	csrfErr := refreshCSRFSecretKeys(db, time.Now().UTC())
+	if projectSecrets == nil {
+		projectSecrets = make(map[string][]byte)
+	}
+	csrfErr := refreshRuntimeCSRFSecretKeys(db, time.Now().UTC())
 	if rotationErr != nil {
-		unlockPGP()
-		runtimeFatalExit(70, "Failed to rotate due project HMAC secrets: %v", rotationErr)
+		markSecuritySecretsDegraded("could not rotate due project HMAC secrets", rotationErr)
 	}
 	if csrfErr != nil {
-		unlockPGP()
-		runtimeFatalExit(70, "Failed to configure CSRF secrets: %v", csrfErr)
+		markSecuritySecretsDegraded("could not configure CSRF secrets", csrfErr)
 	}
-	if err := RecoverProjectPGPRotation(context.Background(), cfg, pgpSecurityDir, db, projectSecrets["installation_secret"]); err != nil {
-		unlockPGP()
-		runtimeFatalExit(70, "Failed to recover project PGP state: %v", err)
+	if pgpReady {
+		if err := RecoverProjectPGPRotation(context.Background(), cfg, pgpSecurityDir, db, projectSecrets["installation_secret"]); err != nil {
+			pgpReady = false
+			markSecuritySecretsDegraded("could not recover project PGP state", err)
+		}
+	}
+	if !pgpReady {
+		projectSecrets["installation_secret"] = nil
+		previousInstallationSecret = nil
+		previousInstallationSecretUntil = time.Time{}
 	}
 	unlockPGP()
 	if startupUpdateError != nil {
@@ -917,28 +1111,29 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	sslManager, tlsConfig, _ := prepareRuntimeTLS(cfg, *configDir, db, sslDomains, httpsRequested)
 
 	// Create HTTP server
-	srv := server.New(db, cfg, *address, *port, runConfig.Version, runConfig.BuildDate, runConfig.CommitID, runConfig.ZipcodeData)
+	srv := server.NewWithPaths(db, cfg, *address, *port, runConfig.Version, runConfig.BuildDate, runConfig.CommitID, runConfig.ZipcodeData, *dataDir, *configDir, assetsDir)
+	startRuntimeDatabaseRecovery(ctx, cfg, db, srv, notifyStartupMaintenance)
 	srv.SetAbuseAlertHandler(func(address, details string) {
 		current := config.Get()
 		if strings.HasPrefix(details, "IP blocked:") {
-			SendOperatorNotification(notificationManager, current, "security_alert", map[string]string{"event": "IP blocked", "ip": address, "details": strings.TrimSpace(strings.TrimPrefix(details, "IP blocked:"))}, 5*time.Second)
+			SendOperatorNotification(notificationManager, current, "security_alert", map[string]string{"event": "Request flood detected (IP blocked)", "ip": address, "details": strings.TrimSpace(strings.TrimPrefix(details, "IP blocked:"))}, 5*time.Second)
 			return
 		}
-		if current.Server.Security.AbuseDetection.AutoAlert {
-			event := "Request flood detected"
-			if strings.HasPrefix(details, "token-scoped API abuse") {
-				event = "Token-scoped API abuse detected"
-			}
-			SendOperatorNotification(notificationManager, current, "security_alert", map[string]string{"event": event, "ip": address, "details": details}, 5*time.Second)
+		event := "Request flood detected"
+		if strings.HasPrefix(details, "token-scoped API abuse") {
+			event = "Token-scoped API abuse detected"
 		}
+		SendOperatorNotification(notificationManager, current, "security_alert", map[string]string{"event": event, "ip": address, "details": details}, 5*time.Second)
 	})
 	srv.SetDebug(mode.IsDebugEnabled())
 	srv.SetDataDir(*dataDir)
 	srv.SetConfigDir(*configDir)
-	encryptionKey, err := hex.DecodeString(cfg.Secrets.Server.Security.EncryptionKey)
-	if err != nil || len(encryptionKey) != 32 {
-		runtimeFatalExit(70, "Failed to load the at-rest encryption key")
+	encryptionKey, encryptionKeyErr := decodeAtRestEncryptionKey(cfg.Secrets.Server.Security.EncryptionKey)
+	if encryptionKeyErr != nil {
+		encryptionKey = nil
+		markSecuritySecretsDegraded("could not load the at-rest encryption key", encryptionKeyErr)
 	}
+	srv.SetSecuritySecretsDegraded(securitySecretsDegraded)
 	simpleCaptcha, captchaIssuer := server.NewSimpleContactCaptcha(db)
 	captchaProvider := strings.ToLower(strings.TrimSpace(cfg.Server.Pages.Contact.Captcha))
 	if captchaProvider == "" {
@@ -965,6 +1160,9 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	contactWorkflow := &server.ContactWorkflow{
 		DB: db, InstallationSecret: projectSecrets["installation_secret"], PreviousInstallationSecret: previousInstallationSecret, PreviousInstallationSecretUntil: previousInstallationSecretUntil, EncryptionKey: encryptionKey,
 		PGPPublicKey: func() []byte {
+			if !pgpReady {
+				return nil
+			}
 			key, readErr := os.ReadFile(filepath.Join(*configDir, "security", "pgp.pub.asc"))
 			if readErr != nil {
 				return nil
@@ -1022,6 +1220,9 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 		if err := db.CompleteScheduledTaskRun(name, schedulerOwner, started, finished, runErr); err != nil {
 			logSchedulerf("WARN could not finalize %s run state: %v", name, err)
 		}
+		if runErr == nil {
+			schedulerNotifications.taskRecovered(name)
+		}
 	})
 	geoipScheduler.SetShutdownTimeoutHandler(func(names []string) error {
 		if len(names) == 0 {
@@ -1035,7 +1236,7 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 			return
 		}
 		notification := schedulerFailureNotification(taskName, current)
-		if notification == "" {
+		if notification == "" || !schedulerNotifications.taskFailureNotificationDue(taskName, time.Now()) {
 			return
 		}
 		nextRun := "unknown"
@@ -1046,6 +1247,11 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 			}
 		}
 		errorText := RedactNotificationError(taskErr.Error(), current)
+		notificationCtx := schedulerFailureNotificationContext(taskCtx)
+		if notification == "backup_failed" {
+			SendOperatorNotificationContext(notificationCtx, notificationManager, current, "backup_failed", map[string]string{"filename": "unknown", "error": errorText}, 5*time.Second)
+			return
+		}
 		if notification == "ssl_renewal_failed" {
 			expiresIn, expiryDate, certificateDomain := "unknown", "unknown", current.Server.Host
 			if certificateDomain == "" {
@@ -1058,10 +1264,10 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 					certificateDomain = certificate.Domain
 				}
 			}
-			SendOperatorNotificationContext(taskCtx, notificationManager, current, "ssl_renewal_failed", map[string]string{"error": errorText, "expires_in": expiresIn, "expiry_date": expiryDate, "next_retry": nextRun, "certificate_domain": certificateDomain}, 5*time.Second)
+			SendOperatorNotificationContext(notificationCtx, notificationManager, current, "ssl_renewal_failed", map[string]string{"error": errorText, "expires_in": expiresIn, "expiry_date": expiryDate, "next_retry": nextRun, "certificate_domain": certificateDomain}, 5*time.Second)
 			return
 		}
-		SendOperatorNotificationContext(taskCtx, notificationManager, current, "scheduler_error", map[string]string{"task_name": taskName, "error": errorText, "next_run": nextRun}, 5*time.Second)
+		SendOperatorNotificationContext(notificationCtx, notificationManager, current, "scheduler_error", map[string]string{"task_name": taskName, "error": errorText, "next_run": nextRun}, 5*time.Second)
 	})
 	runtimeCache, cacheErr := cache.New(cfg.Server.Cache, cfg.Secrets.Server.Cache.URL, *configDir)
 	if cacheErr != nil {
@@ -1121,13 +1327,18 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		err := srv.SelfHealthCheck()
+		current := config.Get()
+		if current == nil {
+			current = cfg
+		}
+		err := selfHealthCheck(ctx, httpServers, serverTLS, current.Server.BaseURL, current.Server.APIVersion)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return err
 	})
 	RegisterSecurityCleanupTask(geoipScheduler, db, cfg, *configDir)
+	RegisterCookieKeyRotationTask(geoipScheduler, db, cfg)
 	RegisterPGPKeyserverRetryTask(geoipScheduler, db, cfg, *configDir)
 	blocklists := RegisterSecurityDataTasks(geoipScheduler, db, cfg, *dataDir, srv, runtimeCache)
 	warmCtx, cancelWarm := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1589,13 +1800,13 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	processSignals := make(chan os.Signal, 32)
 	stopProcessSignals := processsignal.Notify(processSignals)
 	defer stopProcessSignals()
-	reloadManager := config.NewConfigReloadManager(configPath, cfg, func(previous, next *config.ServerConfig, changedKeys []string) {
+	reloadManager := config.NewConfigReloadManagerWithAssets(configPath, assetsDir, cfg, func(previous, next *config.ServerConfig, changedKeys []string) {
 		if len(changedKeys) > 0 {
 			if err := db.RecordAuditEvent("config", "config.updated", "", "config", "server.yml", map[string]any{"changed_keys": changedKeys}, true); err != nil {
 				log.Printf("WARN could not record configuration audit event: %v", err)
 			}
 		}
-		if !reflect.DeepEqual(previous.Secrets.Server.Notifications.Email.SMTP, next.Secrets.Server.Notifications.Email.SMTP) {
+		if !secretStringEqual(previous.Secrets.Server.Notifications.Email.SMTP.Password, next.Secrets.Server.Notifications.Email.SMTP.Password) {
 			if err := db.RecordAuditEvent("config", "config.smtp_updated", "", "config", "server.smtp", nil, true); err != nil {
 				log.Printf("WARN could not record SMTP configuration audit event: %v", err)
 			}
@@ -1605,7 +1816,7 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 				log.Printf("WARN could not record branding configuration audit event: %v", err)
 			}
 		}
-		if persistentLoggingAvailable && (!reflect.DeepEqual(previous.Server.Logs, next.Server.Logs) || !reflect.DeepEqual(previous.Secrets.Server.Logs, next.Secrets.Server.Logs)) {
+		if persistentLoggingAvailable && (!reflect.DeepEqual(previous.Server.Logs, next.Server.Logs) || !sameSecretLokiMetrics(previous.Secrets.Metrics.Loki, next.Secrets.Metrics.Loki) || !sameSecretLokiLogging(previous.Secrets.Server.Logs, next.Secrets.Server.Logs)) {
 			updatedLogs, err := configureLogging(*logsDir, next, runConfig, *configDir)
 			if err != nil {
 				log.Printf("WARN could not apply logging configuration: %v", err)
@@ -1635,7 +1846,11 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				err := srv.SelfHealthCheck()
+				current := config.Get()
+				if current == nil {
+					current = next
+				}
+				err := selfHealthCheck(ctx, httpServers, serverTLS, current.Server.BaseURL, current.Server.APIVersion)
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
@@ -1656,17 +1871,20 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 				RegisterOverlayHealthTask(geoipScheduler, db, next, "i2p_health", "@every 10m", i2pHealthCheck, timezoneChanged)
 			}
 		}
-		if !reflect.DeepEqual(previous.Server.Notifications, next.Server.Notifications) || previous.Secrets.Server.Notifications.Email.SMTP.Password != next.Secrets.Server.Notifications.Email.SMTP.Password || !reflect.DeepEqual(previous.Server.Contact, next.Server.Contact) {
+		if !reflect.DeepEqual(previous.Server.Notifications, next.Server.Notifications) || !secretStringEqual(previous.Secrets.Server.Notifications.Email.SMTP.Password, next.Secrets.Server.Notifications.Email.SMTP.Password) || !reflect.DeepEqual(previous.Server.Contact, next.Server.Contact) {
 			ReloadNotifications(notificationManager, next, *configDir)
 		}
 		ConfigureUpdateNotifications(notificationManager, next, *dataDir)
-		if !reflect.DeepEqual(previous.Server.Scheduler, next.Server.Scheduler) || previous.Secrets.Server.Backup.EncryptionPassword != next.Secrets.Server.Backup.EncryptionPassword || previous.Server.Compliance != next.Server.Compliance {
+		if !reflect.DeepEqual(previous.Server.Scheduler, next.Server.Scheduler) || !secretStringEqual(previous.Secrets.Backup.Encryption.Password, next.Secrets.Backup.Encryption.Password) || previous.Server.Compliance != next.Server.Compliance {
 			backupScheduleMu.Lock()
 			RegisterBackupTasks(geoipScheduler, db, next, *configDir, *dataDir, *backupDir, dbPath, notificationManager)
 			backupScheduleMu.Unlock()
 		}
 		if previous.Server.Scheduler.Timezone != next.Server.Scheduler.Timezone || previous.Server.Security.Reports.RetentionDays != next.Server.Security.Reports.RetentionDays || previous.Server.Scheduler.Tasks["security_cleanup"] != next.Server.Scheduler.Tasks["security_cleanup"] {
 			RegisterSecurityCleanupTask(geoipScheduler, db, next, *configDir)
+		}
+		if schedulerTaskReloadRequired(previous, next, "cookie_key_rotation") {
+			RegisterCookieKeyRotationTask(geoipScheduler, db, next)
 		}
 		if strings.Join(previous.Web.Security.Keyservers, "\x00") != strings.Join(next.Web.Security.Keyservers, "\x00") || schedulerTaskReloadRequired(previous, next, "keyserver_retry") {
 			RegisterPGPKeyserverRetryTask(geoipScheduler, db, next, *configDir)
@@ -1911,7 +2129,7 @@ func configureLogging(directory string, cfg *config.ServerConfig, runConfig RunC
 	if defaultKeep == "" {
 		defaultKeep = "none"
 	}
-	defaultFile := func(file config.LogFileConfig, defaultFormat string, enabled bool) logging.FileConfig {
+	defaultFile := func(file config.LogFileConfig, defaultFormat string, enabled bool, auditCompressionOverride bool) logging.FileConfig {
 		format := file.Format
 		if format == "" {
 			format = defaultFormat
@@ -1924,20 +2142,24 @@ func configureLogging(directory string, cfg *config.ServerConfig, runConfig RunC
 		if keep == "" {
 			keep = defaultKeep
 		}
+		compress := serverLogs.Compress
+		if auditCompressionOverride {
+			compress = config.EffectiveLogCompression(serverLogs, file)
+		}
 		return logging.FileConfig{
 			Filename: file.Filename, Format: format, Rotate: rotate, Keep: keep,
-			Enabled: enabled, Compress: file.Compress, Custom: serverLogs.Defaults.Custom,
+			Enabled: enabled, Compress: compress, Custom: serverLogs.Defaults.Custom,
 			Events: file.Events, IncludeUserAgent: file.IncludeUserAgent, Group: file.Group,
 		}
 	}
 	level := configuredLogLevel(cfg, runConfig)
 	files := map[string]logging.FileConfig{
-		"access":   defaultFile(serverLogs.Access, "apache", true),
-		"server":   defaultFile(serverLogs.Server, "text", true),
-		"error":    defaultFile(serverLogs.Error, "text", true),
-		"audit":    defaultFile(serverLogs.Audit, "json", serverLogs.Audit.Enabled),
-		"security": defaultFile(serverLogs.Security, "fail2ban", true),
-		"debug":    defaultFile(serverLogs.Debug, "text", serverLogs.Debug.Enabled),
+		"access":   defaultFile(serverLogs.Access, "apache", true, false),
+		"server":   defaultFile(serverLogs.Server, "text", true, false),
+		"error":    defaultFile(serverLogs.Error, "text", true, false),
+		"audit":    defaultFile(serverLogs.Audit, "json", serverLogs.Audit.Enabled, true),
+		"security": defaultFile(serverLogs.Security, "fail2ban", true, false),
+		"debug":    defaultFile(serverLogs.Debug, "text", serverLogs.Debug.Enabled, false),
 	}
 	return logging.Configure(directory, logging.Config{Level: level, SystemMode: paths.IsSystemMode(), Defaults: logging.FileConfig{Rotate: defaultRotate, Keep: defaultKeep, Custom: serverLogs.Defaults.Custom}, Files: files, Remote: remoteLoggingConfig(cfg, configDir)})
 }

@@ -1,7 +1,10 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/apimgr/zipcodes/src/config"
 )
@@ -14,12 +17,13 @@ func TestSchedulerFailureNotificationSuppressesDuplicateEvents(t *testing.T) {
 		want  string
 	}{
 		{
-			name: "backup event suppresses generic scheduler email",
+			name: "backup event replaces generic scheduler email",
 			task: "backup_daily",
 			setup: func(cfg *config.ServerConfig) {
 				cfg.Server.Notifications.Email.Events.BackupFailed = true
 				cfg.Server.Notifications.Email.Events.SchedulerError = true
 			},
+			want: "backup_failed",
 		},
 		{
 			name: "backup without dedicated event uses generic scheduler email",
@@ -79,4 +83,36 @@ func TestSchedulerFailureNotificationSuppressesDuplicateEvents(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSchedulerFailureNotificationContextDetachesOnlyExpiredDeadline(t *testing.T) {
+	type contextKey struct{}
+
+	t.Run("expired deadline", func(t *testing.T) {
+		parent, cancel := context.WithTimeout(context.WithValue(context.Background(), contextKey{}, "kept"), time.Millisecond)
+		defer cancel()
+		<-parent.Done()
+
+		got := schedulerFailureNotificationContext(parent)
+		if got.Err() != nil {
+			t.Fatalf("notification context error = %v, want a live bounded child context", got.Err())
+		}
+		if _, ok := got.Deadline(); ok {
+			t.Fatal("notification context retained the expired run deadline")
+		}
+		if got.Value(contextKey{}) != "kept" {
+			t.Fatal("notification context lost run context values")
+		}
+	})
+
+	t.Run("task failure before deadline", func(t *testing.T) {
+		parent, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if got := schedulerFailureNotificationContext(parent); got != parent {
+			t.Fatal("live task context was detached before its deadline")
+		}
+		if errors.Is(parent.Err(), context.DeadlineExceeded) {
+			t.Fatal("test task context expired unexpectedly")
+		}
+	})
 }

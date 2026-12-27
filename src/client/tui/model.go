@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	clientcommand "github.com/apimgr/zipcodes/src/client/command"
 	"github.com/apimgr/zipcodes/src/common/i18n"
 	outpututil "github.com/apimgr/zipcodes/src/common/output"
 	"github.com/apimgr/zipcodes/src/common/terminal"
@@ -390,7 +391,7 @@ func (model *Model) openMenuItem(index int) {
 	model.screen = screenCommand
 }
 
-var commandNames = []string{"lookup", "search", "nearby", "city", "state", "autocomplete", "stats", "random", "dataset"}
+var commandNames = clientcommand.Names()
 
 func (model Model) updateCommand(message tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch message.String() {

@@ -62,7 +62,7 @@ func TestRequestTimeZoneFallsBackForInvalidTZ(t *testing.T) {
 }
 
 var placeholderPattern = regexp.MustCompile(`\{([a-zA-Z][a-zA-Z0-9_]*)\}`)
-var templateTranslationKeyPattern = regexp.MustCompile(`\{\{\s*t\s+[^\n]*?"([a-zA-Z][a-zA-Z0-9_.-]*)"\s*\}\}`)
+var templateTranslationKeyPattern = regexp.MustCompile(`\{\{\s*t\s+[^}]*?"([a-zA-Z][a-zA-Z0-9_.-]*)"\s*\}\}`)
 var javascriptTranslationKeyPattern = regexp.MustCompile(`(?:i18n\.(?:T|t)|translate|(?:^|[^A-Za-z0-9_$.])t)\(\s*["']([a-zA-Z][a-zA-Z0-9_.-]*)["']`)
 
 func TestLocalesFS(t *testing.T) {
@@ -215,6 +215,10 @@ func TestTranslationReferencePatterns(t *testing.T) {
 	templateMatches := templateTranslationKeyPattern.FindAllStringSubmatch(`{{t .Lang "web.shell.home"}}`, -1)
 	if len(templateMatches) != 1 || templateMatches[0][1] != "web.shell.home" {
 		t.Fatalf("template translation references = %v", templateMatches)
+	}
+	templateMatches = templateTranslationKeyPattern.FindAllStringSubmatch("{{t .Lang\n  \"web.shell.home\"}}", -1)
+	if len(templateMatches) != 1 || templateMatches[0][1] != "web.shell.home" {
+		t.Fatalf("multiline template translation references = %v", templateMatches)
 	}
 	javascriptMatches := javascriptTranslationKeyPattern.FindAllStringSubmatch(`i18n.T("web.shell.home")`, -1)
 	if len(javascriptMatches) != 1 || javascriptMatches[0][1] != "web.shell.home" {
@@ -449,31 +453,6 @@ func TestLocaleJSONIsValid(t *testing.T) {
 		var value map[string]any
 		if err := json.Unmarshal(data, &value); err != nil {
 			t.Errorf("%s: %v", item.Code, err)
-		}
-	}
-}
-
-func TestLocaleHandlerServesOnlyRegisteredLocales(t *testing.T) {
-	handler := LocaleHandler()
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/locales/ar.json", nil))
-	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/json; charset=utf-8" || !strings.Contains(response.Body.String(), `"direction": "rtl"`) {
-		t.Fatalf("locale response = %d %q", response.Code, response.Body.String())
-	}
-
-	request := httptest.NewRequest(http.MethodGet, "/locales/ar.json", nil)
-	request.Header.Set("If-None-Match", response.Header().Get("ETag"))
-	conditional := httptest.NewRecorder()
-	handler.ServeHTTP(conditional, request)
-	if conditional.Code != http.StatusNotModified {
-		t.Fatalf("conditional locale status = %d", conditional.Code)
-	}
-
-	for _, path := range []string{"/locales/ko.json", "/locales/../en.json", "/en.json"} {
-		missing := httptest.NewRecorder()
-		handler.ServeHTTP(missing, httptest.NewRequest(http.MethodGet, path, nil))
-		if missing.Code != http.StatusNotFound {
-			t.Errorf("locale path %q status = %d, want 404", path, missing.Code)
 		}
 	}
 }

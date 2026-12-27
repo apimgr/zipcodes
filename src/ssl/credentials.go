@@ -4,15 +4,19 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/apimgr/zipcodes/src/paths"
 )
 
 type envValue struct {
@@ -117,7 +121,8 @@ func sameCredentials(left, right map[string]string) bool {
 		return false
 	}
 	for name, value := range left {
-		if right[name] != value {
+		other, exists := right[name]
+		if !exists || subtle.ConstantTimeCompare([]byte(value), []byte(other)) != 1 {
 			return false
 		}
 	}
@@ -148,24 +153,26 @@ func resolveProviderFileCredentials(provider string, environment map[string]stri
 		if sslDir == "" || filepath.IsAbs(value) || filepath.Clean(value) != value || value == "." || strings.HasPrefix(value, ".."+string(os.PathSeparator)) || value == ".." {
 			return nil, fmt.Errorf("%s must name a file inside {config_dir}/ssl", name)
 		}
-		root, err := filepath.EvalSymlinks(sslDir)
+		root, err := paths.ResolveAppFileTarget(sslDir)
 		if err != nil {
 			return nil, fmt.Errorf("%s must name a file inside {config_dir}/ssl", name)
+		}
+		if filepath.Clean(sslDir) != filepath.Clean(root) {
+			log.Printf("INFO: resolved app path %s -> %s", sslDir, root)
 		}
 		path := filepath.Join(root, value)
-		resolved, err := filepath.EvalSymlinks(path)
+		resolved, err := paths.ResolveAppFileTarget(path)
 		if err != nil {
 			return nil, fmt.Errorf("%s file is unavailable inside {config_dir}/ssl", name)
 		}
-		relative, err := filepath.Rel(filepath.Clean(root), filepath.Clean(resolved))
-		if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(os.PathSeparator)) {
-			return nil, fmt.Errorf("%s must name a file inside {config_dir}/ssl", name)
+		if filepath.Clean(path) != filepath.Clean(resolved) {
+			log.Printf("INFO: resolved app path %s -> %s", path, resolved)
 		}
-		info, err := os.Lstat(path)
+		info, err := os.Stat(resolved)
 		if err != nil {
 			return nil, fmt.Errorf("%s file is unavailable inside {config_dir}/ssl", name)
 		}
-		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0o077 != 0 {
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
 			return nil, fmt.Errorf("%s file must be a regular owner-only file inside {config_dir}/ssl", name)
 		}
 		environment[name] = resolved

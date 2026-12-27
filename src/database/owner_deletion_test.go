@@ -111,8 +111,12 @@ func TestOwnerDeletionUsesDurableAuditOutbox(t *testing.T) {
 	if len(events) != 1 || events[0]["event"] != "compliance.data_deletion_completed" {
 		t.Fatalf("authoritative audit events = %#v", events)
 	}
+	actor, _ := events[0]["actor"].(map[string]any)
+	if _, exists := actor["ip"]; exists {
+		t.Fatalf("local CLI audit event contains actor IP: %#v", actor)
+	}
 	var mirrored int
-	if err := db.conn.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM audit_log WHERE action='compliance.data_deletion_completed'`).Scan(&mirrored); err != nil || mirrored != 1 {
+	if err := db.conn.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM audit_log WHERE action='compliance.data_deletion_completed' AND actor_ip IS NULL`).Scan(&mirrored); err != nil || mirrored != 1 {
 		t.Fatalf("database audit mirror rows = %d, %v; want 1", mirrored, err)
 	}
 	details, _ := events[0]["details"].(map[string]any)
@@ -219,8 +223,8 @@ func TestScheduledRunAuditUsesDurableOutbox(t *testing.T) {
 		}
 	}
 	console := logging.ConfigureConsole(logging.Config{Level: "info"})
-	if err := db.RecordScheduledTaskRun("recorded", now, now.Add(time.Second), nil); !errors.Is(err, logging.ErrAuditUnavailable) {
-		t.Fatalf("RecordScheduledTaskRun() error = %v, want unavailable audit sink", err)
+	if err := db.RecordScheduledTaskRun("recorded", now, now.Add(time.Second), nil); err != nil {
+		t.Fatalf("RecordScheduledTaskRun() error = %v, want successful task log without audit sink", err)
 	}
 	acquired, err := db.BeginScheduledTaskRun("leased", "node:test:1", now.Add(time.Minute), time.Hour)
 	if err != nil || !acquired {
@@ -233,8 +237,8 @@ func TestScheduledRunAuditUsesDurableOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	var pending int
-	if err := db.conn.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM audit_outbox`).Scan(&pending); err != nil || pending != 2 {
-		t.Fatalf("pending scheduler audit rows = %d, %v; want 2", pending, err)
+	if err := db.conn.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM audit_outbox`).Scan(&pending); err != nil || pending != 1 {
+		t.Fatalf("pending scheduler audit rows = %d, %v; want one failed-task event", pending, err)
 	}
 	logDir := t.TempDir()
 	manager, err := logging.Configure(logDir, logging.Config{Files: map[string]logging.FileConfig{
@@ -253,8 +257,8 @@ func TestScheduledRunAuditUsesDurableOutbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(string(audit), `"event":"scheduler.task_succeeded"`) != 1 || strings.Count(string(audit), `"event":"scheduler.task_failed"`) != 1 {
-		t.Fatalf("scheduler audit events were not recovered: %s", audit)
+	if strings.Contains(string(audit), `"event":"scheduler.task_succeeded"`) || strings.Count(string(audit), `"event":"scheduler.task_failed"`) != 1 {
+		t.Fatalf("scheduler audit should contain only the failed-task event: %s", audit)
 	}
 	if err := db.conn.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM audit_outbox`).Scan(&pending); err != nil || pending != 0 {
 		t.Fatalf("pending scheduler audit rows after recovery = %d, %v", pending, err)

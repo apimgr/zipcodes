@@ -145,11 +145,129 @@ func TestManualBackupCreationAndVerification(t *testing.T) {
 		t.Fatalf("manual backup output = %q", output)
 	}
 	entries, err := os.ReadDir(backupDir)
-	if err != nil || len(entries) != 1 {
+	if err != nil {
 		t.Fatalf("manual backup artifacts = %v, %v", entries, err)
 	}
-	if err := handleBackupMaintenance("backup", []string{"test", entries[0].Name()}, configDir, dataDir, backupDir, false, false); err != nil {
+	archiveName := ""
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".tar.gz") {
+			archiveName = entry.Name()
+		}
+	}
+	if archiveName == "" {
+		t.Fatalf("manual backup archive is missing: %v", entries)
+	}
+	if err := handleBackupMaintenance("backup", []string{"test", archiveName}, configDir, dataDir, backupDir, false, false); err != nil {
 		t.Fatalf("verify manual backup: %v", err)
+	}
+}
+
+func TestManualBackupUsesFallbackAndPersistsPrimary(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	dataDir := filepath.Join(root, "data")
+	primary := filepath.Join(root, "primary")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server:\n  maintenance:\n    cleanup:\n      disk_threshold: 100\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(primary, []byte("primary is unavailable"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output := captureStdout(t, func() {
+		if err := handleBackupMaintenance("backup", nil, configDir, dataDir, primary, false, false); err != nil {
+			t.Error(err)
+		}
+	})
+	fallback := filepath.Join(dataDir, "backup")
+	entries, err := os.ReadDir(fallback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundArchive := false
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".tar.gz") {
+			foundArchive = true
+		}
+	}
+	if !foundArchive || !strings.Contains(output, "Backup verified:") {
+		t.Fatalf("fallback backup output=%q entries=%v", output, entries)
+	}
+	state, err := backup.ReadDirectoryState(dataDir)
+	if err != nil || state.Primary != primary || !slices.Contains(state.WrittenDirs, fallback) {
+		t.Fatalf("saved backup directory state = %+v, %v", state, err)
+	}
+	if _, err := os.Stat(filepath.Join(fallback, ".zipcodes-backup")); err != nil {
+		t.Fatalf("fallback backup marker is missing: %v", err)
+	}
+}
+
+func TestMaintenanceBackupUsesTopLevelBackupDirectory(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	dataDir := filepath.Join(root, "data")
+	configuredBackup := filepath.Join(root, "configured-backups")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	contents := "backup:\n  dir: " + configuredBackup + "\nserver:\n  maintenance:\n    cleanup:\n      disk_threshold: 100\n"
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BACKUP_DIR", "")
+	if err := handleBackupMaintenance("backup", nil, configDir, dataDir, "", false, false); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(configuredBackup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundArchive := false
+	for _, entry := range entries {
+		foundArchive = foundArchive || strings.HasSuffix(entry.Name(), ".tar.gz")
+	}
+	if !foundArchive {
+		t.Fatalf("configured backup directory has no archive: %v", entries)
+	}
+}
+
+func TestBackupTestSelectsNewestFullAcrossPrimaryAndFallback(t *testing.T) {
+	t.Setenv("ZIPCODES_BACKUP_PASSWORD", "")
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	primary := filepath.Join(root, "primary")
+	fallback := filepath.Join(root, "data", "backup")
+	for _, directory := range []string{configDir, primary, fallback} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []struct {
+		directory string
+		filename  string
+	}{{primary, "zipcodes_backup_2026-12-20.tar.gz"}, {fallback, "zipcodes_backup_2026-12-27.tar.gz"}} {
+		if _, _, err := backup.Create(context.Background(), backup.Options{
+			ProjectName: "zipcodes", BackupDir: item.directory, ConfigDir: configDir, Filename: item.filename,
+		}); err != nil {
+			t.Fatalf("create %s: %v", item.filename, err)
+		}
+	}
+	var tested []string
+	err := runBackupTestDirectories(context.Background(), nil, []string{primary, fallback}, backup.Limits{}, func(event backup.AuditEvent) {
+		if event.Action == "backup.tested" {
+			tested = append(tested, event.Filename)
+		}
+	}, promptSecret, os.LookupEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(tested, []string{"zipcodes_backup_2026-12-27.tar.gz"}) {
+		t.Fatalf("tested full backups = %v", tested)
 	}
 }
 
@@ -239,9 +357,9 @@ func TestScheduledDailyAndHourlyBackupLifecycle(t *testing.T) {
 	})
 	cfg := config.DefaultConfig()
 	cfg.Server.Maintenance.Cleanup.DiskThreshold = 100
-	cfg.Server.Backup.Retention.KeepWeekly = 1
-	cfg.Server.Backup.Retention.KeepMonthly = 1
-	cfg.Server.Backup.Retention.KeepYearly = 1
+	cfg.Backup.Retention.KeepWeekly = 1
+	cfg.Backup.Retention.KeepMonthly = 1
+	cfg.Backup.Retention.KeepYearly = 1
 	options, err := backupOptions(cfg, db, configDir, dataDir, backupDir, dbPath, "", false, false, mustBackupLimits(cfg.Server.Restore), "test")
 	if err != nil {
 		t.Fatal(err)
@@ -280,9 +398,9 @@ func TestBackupTestWithoutFilenameVerifiesFullAndPresentIncrementals(t *testing.
 	})
 	cfg := config.DefaultConfig()
 	cfg.Server.Maintenance.Cleanup.DiskThreshold = 100
-	cfg.Server.Backup.Retention.KeepWeekly = 1
-	cfg.Server.Backup.Retention.KeepMonthly = 1
-	cfg.Server.Backup.Retention.KeepYearly = 1
+	cfg.Backup.Retention.KeepWeekly = 1
+	cfg.Backup.Retention.KeepMonthly = 1
+	cfg.Backup.Retention.KeepYearly = 1
 	options, err := backupOptions(cfg, db, configDir, dataDir, backupDir, filepath.Join(dataDir, "server.db"), "", false, false, mustBackupLimits(cfg.Server.Restore), "test")
 	if err != nil {
 		t.Fatal(err)
@@ -416,7 +534,7 @@ func TestRegisterBackupTasksPersistsAndDisablesConfiguredTasks(t *testing.T) {
 		}
 	})
 	cfg := config.DefaultConfig()
-	cfg.Server.Scheduler.Tasks["backup_daily"] = config.ScheduledTaskConfig{Enabled: true, Schedule: "0 3 * * *"}
+	cfg.Server.Scheduler.Tasks["backup_daily"] = config.ScheduledTaskConfig{Enabled: true, Schedule: "0 3 * * *", RetryOnFail: true, RetryDelay: "2m"}
 	cfg.Server.Scheduler.Tasks["backup_hourly"] = config.ScheduledTaskConfig{Enabled: false, Schedule: "@hourly"}
 	taskScheduler := scheduler.New()
 	registerBackupTasks(taskScheduler, db, cfg, t.TempDir(), t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "db.sqlite"), nil)
@@ -427,7 +545,7 @@ func TestRegisterBackupTasksPersistsAndDisablesConfiguredTasks(t *testing.T) {
 	for _, task := range tasks {
 		switch task.Name {
 		case "backup_daily":
-			if !task.Enabled || task.Interval != 24*time.Hour || task.NextRunFunc == nil {
+			if !task.Enabled || task.Interval != 24*time.Hour || task.NextRunFunc == nil || !task.RetryOnFail || task.RetryDelay != 2*time.Minute {
 				t.Errorf("daily task = %+v", task)
 			}
 		case "backup_hourly":
@@ -446,7 +564,7 @@ func TestBackupPGPLockFailureIsPersistedAsScheduledFailure(t *testing.T) {
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server:\n  scheduler:\n    tasks:\n      backup_daily:\n        enabled: true\n        schedule: '@every 1h'\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server:\n  scheduler:\n    tasks:\n      backup_daily:\n        enabled: true\n        schedule: '@every 1h'\n        retry_on_fail: true\n        retry_delay: 2m\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.LoadFile(filepath.Join(configDir, "server.yml"))
@@ -465,8 +583,24 @@ func TestBackupPGPLockFailureIsPersistedAsScheduledFailure(t *testing.T) {
 			t.Errorf("close backup test database: %v", err)
 		}
 	}()
+	if err := db.SaveScheduledTaskWithSchedule("backup_daily", "@every 1h", time.Now().Add(time.Hour), true); err != nil {
+		t.Fatal(err)
+	}
+	for attempt := range 3 {
+		started := time.Now().Add(time.Duration(attempt-3) * time.Minute)
+		if err := db.RecordScheduledTaskRun("backup_daily", started, started.Add(time.Second), errors.New("previous backup failure")); err != nil {
+			t.Fatal(err)
+		}
+	}
 	tasks := scheduler.New()
 	var notificationEvents []string
+	tasks.SetErrorHandler(func(name string, err error) {
+		if err != nil {
+			if event := schedulerFailureNotification(name, cfg); event != "" {
+				notificationEvents = append(notificationEvents, event)
+			}
+		}
+	})
 	registerBackupTasksWithNotifier(tasks, db, cfg, configDir, dataDir, backupDir, filepath.Join(dataDir, "server.db"), func(_ context.Context, _ *config.ServerConfig, template string, _ map[string]string, _ time.Duration) {
 		notificationEvents = append(notificationEvents, template)
 	})
@@ -474,8 +608,8 @@ func TestBackupPGPLockFailureIsPersistedAsScheduledFailure(t *testing.T) {
 		t.Fatalf("RunNow() error = %v, want PGP lock failure", err)
 	}
 	state, exists, err := db.GetScheduledTask("backup_daily")
-	if err != nil || !exists || state.LastStatus != "failed" || state.FailCount != 1 {
-		t.Fatalf("backup task state = %+v, exists=%t, err=%v; want persisted failure", state, exists, err)
+	if err != nil || !exists || state.LastStatus != "failed" || state.FailCount != 4 {
+		t.Fatalf("backup task state = %+v, exists=%t, err=%v; want three restored failures plus this failure", state, exists, err)
 	}
 	if len(notificationEvents) != 1 || notificationEvents[0] != "backup_failed" {
 		t.Fatalf("backup failure notifications = %v; want one backup_failed event", notificationEvents)
@@ -485,12 +619,12 @@ func TestBackupPGPLockFailureIsPersistedAsScheduledFailure(t *testing.T) {
 func TestBackupOptionsAndPolicyMapping(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Compliance.HIPAA = true
-	cfg.Server.Backup.Retention.MaxTotalSize = "1GB"
+	cfg.Backup.Retention.MaxTotalSize = "1GB"
 	cfg.Server.SSL.Cert = "ssl/cert.pem"
 	cfg.Server.SSL.Key = "ssl/key.pem"
-	cfg.Server.Logs.Remote.Syslog.TLS.CAFile = "ssl/collector-ca.pem"
-	cfg.Server.Logs.Remote.Syslog.TLS.ClientCertFile = "ssl/collector-client.pem"
-	cfg.Server.Logs.Remote.Syslog.TLS.ClientKeyFile = "ssl/collector-key.pem"
+	cfg.Server.Logs.Remote.Syslog.TLSCAFile = "ssl/collector-ca.pem"
+	cfg.Server.Logs.Remote.Syslog.TLSClientCert = "ssl/collector-client.pem"
+	cfg.Server.Logs.Remote.Syslog.TLSClientKey = "ssl/collector-key.pem"
 	db, err := database.Initialize(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -521,7 +655,7 @@ func TestBackupOptionsAndPolicyMapping(t *testing.T) {
 		}
 	}
 	policy := retentionPolicy(cfg, t.TempDir(), "secret", nil, time.Unix(1, 0))
-	if policy.MaxTotalSize <= 0 || policy.MaxBackups != cfg.Server.Backup.Retention.MaxBackups || policy.Now.Unix() != 1 {
+	if policy.MaxTotalSize <= 0 || policy.MaxBackups != cfg.Backup.Retention.MaxBackups || policy.Now.Unix() != 1 {
 		t.Fatalf("backup retention policy = %+v", policy)
 	}
 }

@@ -1,5 +1,11 @@
 package theme
 
+import (
+	"os"
+	"strconv"
+	"strings"
+)
+
 type ThemePalette struct {
 	Background string `json:"background"`
 	Foreground string `json:"foreground"`
@@ -31,7 +37,7 @@ var ThemePaletteDark = ThemePalette{
 	Background: "#282a36", Foreground: "#f8f8f2",
 	Primary: "#bd93f9", Secondary: "#50fa7b", Accent: "#ff79c6",
 	Success: "#50fa7b", Warning: "#ffb86c", Error: "#ff5555", Info: "#8be9fd",
-	Surface: "#2b2d3a", SurfaceAlt: "#21222c", Border: "#44475a", Muted: "#939fcc",
+	Surface: "#2b2d3a", SurfaceAlt: "#21222c", Border: "#44475a", Muted: "#b8c0e0",
 }
 
 var ThemePaletteLight = ThemePalette{
@@ -52,8 +58,24 @@ var TerminalPaletteLight = TerminalPalette{
 }
 
 func GetTerminalPalette(themeMode string) TerminalPalette {
-	if themeMode == "light" {
+	if ResolveTerminalTheme(themeMode, os.Getenv("COLORFGBG")) == "light" {
 		return TerminalPaletteLight
 	}
 	return TerminalPaletteDark
+}
+
+func ResolveTerminalTheme(themeMode, colorFGBG string) string {
+	switch strings.ToLower(strings.TrimSpace(themeMode)) {
+	case "light":
+		return "light"
+	case "system":
+		fields := strings.Split(colorFGBG, ";")
+		background, err := strconv.Atoi(strings.TrimSpace(fields[len(fields)-1]))
+		if err == nil && background >= 7 && background <= 15 {
+			return "light"
+		}
+		return "dark"
+	default:
+		return "dark"
+	}
 }

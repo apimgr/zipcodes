@@ -6,13 +6,58 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 )
 
 var readOnlyConfigWarnings sync.Map
 
+// ResolveAppFileTarget resolves every existing symlink and preserves the
+// target of a dangling file symlink without creating or replacing the link.
+func ResolveAppFileTarget(path string) (string, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	return resolveAppFileTarget(filepath.Clean(absolute), make(map[string]bool))
+}
+
+func resolveAppFileTarget(path string, seen map[string]bool) (string, error) {
+	path = filepath.Clean(path)
+	if seen[path] {
+		return "", fmt.Errorf("symlink loop")
+	}
+	seen[path] = true
+	info, err := os.Lstat(path)
+	if err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(path)
+			if err != nil {
+				return "", err
+			}
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(path), target)
+			}
+			return resolveAppFileTarget(target, seen)
+		}
+		return filepath.EvalSymlinks(path)
+	}
+	if !os.IsNotExist(err) {
+		return "", err
+	}
+	parent := filepath.Dir(path)
+	if parent == path {
+		return path, nil
+	}
+	resolvedParent, err := resolveAppFileTarget(parent, seen)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(resolvedParent, filepath.Base(path)), nil
+}
+
 // WarnReadOnlyConfigPathOnce reports a private configuration path that cannot
-// be changed but is not group- or world-writable.
+// be changed but is inaccessible to group and others.
 func WarnReadOnlyConfigPathOnce(path string) {
 	key := filepath.Clean(path)
 	if absolute, err := filepath.Abs(key); err == nil {
@@ -38,7 +83,7 @@ func securePrivateFileWith(path string, secure func(string) error, warn func(str
 		return secureErr
 	}
 	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o022 != 0 {
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
 		return fmt.Errorf("secure private file %s: %w", path, secureErr)
 	}
 	warn(path)
@@ -48,6 +93,7 @@ func securePrivateFileWith(path string, secure func(string) error, warn func(str
 func secureDropInFileWith(path string, secure func(string) error, warn func(string)) error {
 	if err := secure(path); err != nil {
 		warn(path)
+		return fmt.Errorf("secure private config drop-in %s: %w", path, err)
 	}
 	return nil
 }
@@ -55,52 +101,31 @@ func secureDropInFileWith(path string, secure func(string) error, warn func(stri
 // SecureStartupPaths enforces private file permissions before configuration
 // or secrets are read during process startup.
 func SecureStartupPaths(configDir, dataDir string, systemMode bool, serviceName string) error {
+	return secureStartupPaths(configDir, dataDir, systemMode, serviceName, []string{
+		defaultConfigDir(serviceName, systemMode),
+		defaultDataDir(serviceName, systemMode),
+	})
+}
+
+func secureStartupPaths(configDir, dataDir string, systemMode bool, serviceName string, ownedRoots []string) error {
 	resolvedRoots := make([]string, 0, 2)
 	for _, root := range []string{configDir, dataDir} {
-		info, err := os.Lstat(root)
-		if os.IsNotExist(err) {
-			if err := os.MkdirAll(root, 0o700); err != nil {
-				return fmt.Errorf("create startup directory %s: %w", root, err)
-			}
-			info, err = os.Lstat(root)
-		}
+		resolved, err := ensureStartupDirectory(root, ownedRoots)
 		if err != nil {
-			return fmt.Errorf("inspect startup directory %s: %w", root, err)
+			return fmt.Errorf("startup path %s must be a directory: %w", root, err)
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			root, err = filepath.EvalSymlinks(root)
-			if err != nil {
-				return fmt.Errorf("resolve startup directory %s: %w", root, err)
-			}
-			info, err = os.Stat(root)
-			if err != nil {
-				return fmt.Errorf("inspect startup directory target %s: %w", root, err)
-			}
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("startup path %s must be a real directory", root)
-		}
-		resolvedRoots = append(resolvedRoots, root)
+		resolvedRoots = append(resolvedRoots, resolved)
 	}
 	configDir, dataDir = resolvedRoots[0], resolvedRoots[1]
 	dropInDir := ResolveConfigDropInDir(configDir, true)
-	dropInInfo, err := os.Lstat(dropInDir)
+	_, err := os.Lstat(dropInDir)
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("inspect private config drop-in directory: %w", err)
 	}
 	if err == nil {
-		if dropInInfo.Mode()&os.ModeSymlink != 0 {
-			dropInDir, err = filepath.EvalSymlinks(dropInDir)
-			if err != nil {
-				return fmt.Errorf("resolve private config drop-in directory: %w", err)
-			}
-			dropInInfo, err = os.Stat(dropInDir)
-			if err != nil {
-				return fmt.Errorf("inspect private config drop-in target: %w", err)
-			}
-		}
-		if !dropInInfo.IsDir() {
-			return fmt.Errorf("private config drop-in path %s must be a real directory", dropInDir)
+		dropInDir, err = ensureStartupDirectory(dropInDir, ownedRoots)
+		if err != nil {
+			return fmt.Errorf("private config drop-in path %s must be a directory: %w", dropInDir, err)
 		}
 		if err := SecurePrivatePath(dropInDir, true, systemMode, serviceName); err != nil {
 			return fmt.Errorf("secure config drop-in directory: %w", err)
@@ -139,11 +164,16 @@ func SecureStartupPaths(configDir, dataDir string, systemMode bool, serviceName 
 			return fmt.Errorf("inspect private configuration file %s: %w", file, err)
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			file, err = filepath.EvalSymlinks(file)
+			linkPath := file
+			file, err = ResolveAppFileTarget(file)
 			if err != nil {
-				return fmt.Errorf("resolve private configuration file %s: %w", file, err)
+				return fmt.Errorf("resolve private configuration file %s: %w", linkPath, err)
 			}
+			logResolvedAppPath(linkPath, file)
 			info, err = os.Stat(file)
+			if os.IsNotExist(err) {
+				continue
+			}
 			if err != nil {
 				return fmt.Errorf("inspect private configuration target %s: %w", file, err)
 			}
@@ -156,36 +186,45 @@ func SecureStartupPaths(configDir, dataDir string, systemMode bool, serviceName 
 		}
 	}
 	for _, directory := range []string{
-		filepath.Join(configDir, "assets"), filepath.Join(configDir, "security"), filepath.Join(configDir, "ssl"), filepath.Join(configDir, "tor"), filepath.Join(configDir, "i2p"),
+		filepath.Join(configDir, "security"), filepath.Join(configDir, "ssl"), filepath.Join(configDir, "tor"), filepath.Join(configDir, "i2p"),
 		filepath.Join(dataDir, "security"), filepath.Join(dataDir, "tor"), filepath.Join(dataDir, "i2p"),
 	} {
-		if err := securePrivateTree(directory, systemMode, serviceName); err != nil {
+		if err := securePrivateTree(directory, systemMode, serviceName, ownedRoots); err != nil {
 			return fmt.Errorf("secure private directory %s: %w", directory, err)
 		}
+	}
+	if err := secureOptionalPrivateAssetTree(filepath.Join(dataDir, "assets"), systemMode, serviceName, ownedRoots); err != nil {
+		return fmt.Errorf("secure private branding assets: %w", err)
 	}
 	return nil
 }
 
-func securePrivateTree(root string, systemMode bool, serviceName string) error {
-	info, err := os.Lstat(root)
+func secureOptionalPrivateAssetTree(root string, systemMode bool, serviceName string, ownedRoots []string) error {
+	_, err := os.Lstat(root)
 	if os.IsNotExist(err) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		root, err = filepath.EvalSymlinks(root)
-		if err != nil {
-			return err
-		}
-		info, err = os.Stat(root)
-		if err != nil {
-			return err
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("private path is not a directory")
-		}
+	resolved, err := ensureStartupDirectory(root, ownedRoots)
+	if err != nil {
+		return nil
+	}
+	return securePrivateTree(resolved, systemMode, serviceName, ownedRoots)
+}
+
+func securePrivateTree(root string, systemMode bool, serviceName string, ownedRoots []string) error {
+	_, err := os.Lstat(root)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	root, err = ensureStartupDirectory(root, ownedRoots)
+	if err != nil {
+		return err
 	}
 	return filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -199,4 +238,79 @@ func securePrivateTree(root string, systemMode bool, serviceName string) error {
 		}
 		return securePrivateFile(path, systemMode, serviceName)
 	})
+}
+
+func ensureStartupDirectory(path string, ownedRoots []string) (string, error) {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			return "", fmt.Errorf("create directory %s: %w", path, err)
+		}
+		log.Printf("INFO created startup directory: %s", path)
+		return filepath.Clean(path), nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("inspect directory %s: %w", path, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := ResolveAppFileTarget(path)
+		if err != nil {
+			return "", fmt.Errorf("resolve directory link %s: %w", path, err)
+		}
+		logResolvedAppPath(path, target)
+		info, err = os.Stat(target)
+		if os.IsNotExist(err) {
+			if err := os.MkdirAll(target, 0o700); err != nil {
+				return "", fmt.Errorf("create directory target %s: %w", target, err)
+			}
+			log.Printf("INFO created startup directory: %s", target)
+			return filepath.Clean(target), nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("inspect directory target %s: %w", target, err)
+		}
+		if !info.IsDir() {
+			return "", fmt.Errorf("directory link %s targets a non-directory %s", path, target)
+		}
+		return filepath.Clean(target), nil
+	}
+	if info.IsDir() {
+		return filepath.Clean(path), nil
+	}
+	if !info.Mode().IsRegular() || !pathInsideAnyRoot(path, ownedRoots) {
+		return "", fmt.Errorf("%s is not a directory", path)
+	}
+	log.Printf("WARN removing regular file where an app directory belongs: %s", path)
+	if err := os.Remove(path); err != nil {
+		return "", fmt.Errorf("remove file where directory belongs %s: %w", path, err)
+	}
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		return "", fmt.Errorf("create replacement directory %s: %w", path, err)
+	}
+	log.Printf("INFO created startup directory: %s", path)
+	return filepath.Clean(path), nil
+}
+
+func pathInsideAnyRoot(path string, roots []string) bool {
+	absolutePath, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	for _, root := range roots {
+		absoluteRoot, err := filepath.Abs(root)
+		if err != nil {
+			continue
+		}
+		relative, err := filepath.Rel(filepath.Clean(absoluteRoot), filepath.Clean(absolutePath))
+		if err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) && !filepath.IsAbs(relative) {
+			return true
+		}
+	}
+	return false
+}
+
+func logResolvedAppPath(path, target string) {
+	if filepath.Clean(path) != filepath.Clean(target) {
+		log.Printf("INFO: resolved app path %s -> %s", path, target)
+	}
 }

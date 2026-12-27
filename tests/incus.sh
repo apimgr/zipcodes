@@ -345,10 +345,10 @@ check 'Tor health key is omitted without provider' tor_check_omitted
 mv "$tor_binary.hidden" "$tor_binary"
 __restart_service
 check 'server recovers after restoring Tor binary' wait_for 60 health_up
-install -d -o "$service_name" -g "$service_name" -m 0700 "/etc/$service_org/$service_name/yaml.d"
-printf 'server:\n  i2p:\n    enabled: true\n' > "/etc/$service_org/$service_name/yaml.d/50-i2p.yml"
-chown "$service_name:$service_name" "/etc/$service_org/$service_name/yaml.d/50-i2p.yml"
-chmod 0600 "/etc/$service_org/$service_name/yaml.d/50-i2p.yml"
+install -d -o "$service_name" -g "$service_name" -m 0700 "/etc/$service_org/$service_name/server.d"
+printf 'server:\n  i2p:\n    enabled: true\n' > "/etc/$service_org/$service_name/server.d/50-i2p.yml"
+chown "$service_name:$service_name" "/etc/$service_org/$service_name/server.d/50-i2p.yml"
+chmod 0600 "/etc/$service_org/$service_name/server.d/50-i2p.yml"
 __restart_service
 check 'I2P enabled after drop-in' wait_for 60 i2p_enabled
 for seconds in $(seq 1 "${I2P_WAIT:-600}"); do
@@ -372,7 +372,7 @@ __restart_service
 check 'I2P is disabled without its provider' wait_for 60 i2p_provider_missing
 check 'I2P health key is omitted without provider' wait_for 60 i2p_check_omitted
 mv "$i2pd_binary.hidden" "$i2pd_binary"
-rm -f "/etc/$service_org/$service_name/yaml.d/50-i2p.yml"
+rm -f "/etc/$service_org/$service_name/server.d/50-i2p.yml"
 __restart_service
 check 'service recovers after restoring I2P provider' wait_for 60 health_up
 

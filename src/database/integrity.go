@@ -22,6 +22,9 @@ func (db *DB) VerifyIntegrity(ctx context.Context) error {
 	if db == nil || db.conn == nil {
 		return fmt.Errorf("database is unavailable")
 	}
+	if db.conn.postgres || db.conn.mysql || db.conn.mssql {
+		return nil
+	}
 	ctx = withDatabaseQueryTimeout(ctx, initializedDatabaseIntegrityTimeout)
 	rows, err := db.conn.QueryContext(ctx, "PRAGMA integrity_check")
 	if err != nil {

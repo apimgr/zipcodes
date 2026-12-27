@@ -123,18 +123,10 @@ func TestInvalidSMTPPortWarnsOnceForEachLoad(t *testing.T) {
 	})
 
 	for range 2 {
-		values := map[string]any{
-			"server": map[string]any{
-				"notifications": map[string]any{
-					"email": map[string]any{
-						"smtp": map[string]any{"port": "invalid"},
-					},
-				},
-			},
-		}
+		values := map[string]any{"notify": map[string]any{"email": map[string]any{"smtp_port": "invalid"}}}
 		normalizeSMTPPort(values, []string{serverPath})
 	}
-	if count := strings.Count(output.String(), "Warning: invalid server.notifications.email.smtp.port"); count != 2 {
+	if count := strings.Count(output.String(), "Warning: invalid notify.email.smtp_port"); count != 2 {
 		t.Fatalf("invalid SMTP port warning count across two loads = %d, want two: %s", count, output.String())
 	}
 }
@@ -165,7 +157,7 @@ func TestInvalidSMTPPortWarnsAgainOnEachReload(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if count := strings.Count(output.String(), "Warning: invalid server.notifications.email.smtp.port"); count != 2 {
+	if count := strings.Count(output.String(), "Warning: invalid notify.email.smtp_port"); count != 2 {
 		t.Fatalf("invalid SMTP port warning count across two reloads = %d, want two: %s", count, output.String())
 	}
 }

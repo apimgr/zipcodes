@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -67,7 +68,7 @@ func TestBannerRateLimitResponseRestoresSubmitState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(script), "if (response.status === 429) {\n        setSubmitFormBusy(form, false);\n        return;") {
+	if !regexp.MustCompile(`(?s)if \(response\.status === 429\) \{\s*setSubmitFormBusy\(form, false\);\s*return;\s*\}`).Match(script) {
 		t.Fatal("banner dismiss rate-limit response does not restore the submit button state")
 	}
 }

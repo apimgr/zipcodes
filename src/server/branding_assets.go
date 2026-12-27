@@ -21,8 +21,8 @@ import (
 
 const (
 	maxBrandingDataURI = 256 << 10
-	maxBrandingFile    = 2 << 20
-	maxRemoteImage     = 10 << 20
+	maxBrandingFile    = 256 << 10
+	maxRemoteImage     = 256 << 10
 )
 
 type brandingAsset struct {
@@ -77,6 +77,9 @@ func allowedBrandingDataURIMIME(contentType string) bool {
 }
 
 func (s *Server) readBrandingFile(name string) (brandingAsset, error) {
+	if strings.TrimSpace(s.assetsDir) == "" {
+		return brandingAsset{}, fmt.Errorf("branding assets are unavailable")
+	}
 	safeName, pathErr := projectpaths.SafeResourcePath(name)
 	if pathErr != nil || filepath.Base(safeName) != safeName {
 		return brandingAsset{}, fmt.Errorf("branding asset must be a file name")
@@ -86,22 +89,25 @@ func (s *Server) readBrandingFile(name string) (brandingAsset, error) {
 	if contentType == "" {
 		return brandingAsset{}, fmt.Errorf("unsupported branding asset extension")
 	}
-	assetsDir := filepath.Join(s.configDir, "assets")
+	assetsDir := s.assetsDir
 	path, pathErr := projectpaths.SafeFilePath(assetsDir, safeName)
 	if pathErr != nil {
 		return brandingAsset{}, fmt.Errorf("branding asset path is invalid")
 	}
-	resolved, err := filepath.EvalSymlinks(path)
+	pathInfo, err := os.Lstat(path)
 	if err != nil {
 		return brandingAsset{}, fmt.Errorf("branding asset is unavailable")
 	}
-	root, rootErr := filepath.Abs(assetsDir)
-	resolved, resolvedErr := filepath.Abs(resolved)
-	if rootErr != nil || resolvedErr != nil || (resolved != root && !strings.HasPrefix(resolved, root+string(os.PathSeparator))) {
-		return brandingAsset{}, fmt.Errorf("branding asset path is invalid")
+	resolved := path
+	linked := pathInfo.Mode()&os.ModeSymlink != 0
+	if linked {
+		resolved, err = projectpaths.ResolveAppFileTarget(path)
+		if err != nil {
+			return brandingAsset{}, fmt.Errorf("branding asset is unavailable")
+		}
 	}
 	info, err := os.Stat(resolved)
-	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxBrandingFile || info.Mode().Perm()&0o077 != 0 {
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxBrandingFile || !linked && info.Mode().Perm()&0o077 != 0 {
 		return brandingAsset{}, fmt.Errorf("branding asset is unavailable")
 	}
 	data, err := os.ReadFile(resolved)

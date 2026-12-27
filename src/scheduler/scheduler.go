@@ -16,20 +16,21 @@ import (
 
 // Task represents a scheduled task
 type Task struct {
-	Name         string
-	Interval     time.Duration
-	Func         func() error
-	ContextFunc  func(context.Context) error
-	Timeout      time.Duration
-	LastRun      time.Time
-	NextRun      time.Time
-	catchUpOrder time.Time
-	Enabled      bool
-	NextRunFunc  func(time.Time) time.Time
-	RetryOnFail  bool
-	RetryDelay   time.Duration
-	OnNextRun    func(time.Time)
-	retryCount   int
+	Name             string
+	Interval         time.Duration
+	Func             func() error
+	ContextFunc      func(context.Context) error
+	Timeout          time.Duration
+	LastRun          time.Time
+	NextRun          time.Time
+	catchUpOrder     time.Time
+	Enabled          bool
+	NextRunFunc      func(time.Time) time.Time
+	RetryOnFail      bool
+	RetryDelay       time.Duration
+	OnNextRun        func(time.Time)
+	OnNextRunContext func(context.Context, time.Time)
+	retryCount       int
 }
 
 // Scheduler manages periodic tasks
@@ -56,6 +57,18 @@ type Scheduler struct {
 }
 
 type manualRunContextKey struct{}
+
+type taskDeadlineError struct {
+	timeout time.Duration
+}
+
+func (err taskDeadlineError) Error() string {
+	return fmt.Sprintf("task exceeded its %s deadline", err.timeout)
+}
+
+func (err taskDeadlineError) Unwrap() error {
+	return context.DeadlineExceeded
+}
 
 // IsManualRun reports whether a task context came from an explicit RunNow call.
 func IsManualRun(ctx context.Context) bool {
@@ -155,6 +168,17 @@ func (s *Scheduler) SetNextRunHandler(name string, handler func(time.Time)) {
 	defer s.mu.Unlock()
 	if task, ok := s.tasks[name]; ok {
 		task.OnNextRun = handler
+		task.OnNextRunContext = nil
+	}
+}
+
+// SetNextRunHandlerContext persists each computed cadence under the run context.
+func (s *Scheduler) SetNextRunHandlerContext(name string, handler func(context.Context, time.Time)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if task, ok := s.tasks[name]; ok {
+		task.OnNextRun = nil
+		task.OnNextRunContext = handler
 	}
 }
 
@@ -463,11 +487,13 @@ func (s *Scheduler) executeTaskMode(task *Task, manual bool) (resultErr error) {
 		task.LastRun = time.Now()
 		finished := task.LastRun
 		retriesExhausted := !shutdownTimedOut && taskErr != nil && task.RetryOnFail && task.retryCount >= 3
+		notifyFailure := !shutdownTimedOut && taskErr != nil && (!task.RetryOnFail || retriesExhausted)
 		if !shutdownTimedOut {
 			task.NextRun = task.nextAfter(task.LastRun, taskErr)
 		}
 		nextRun := task.NextRun
 		nextRunHandler := task.OnNextRun
+		nextRunContextHandler := task.OnNextRunContext
 		if retriesExhausted {
 			log.Printf("ERROR Scheduler: Task '%s' exhausted retries", task.Name)
 		}
@@ -482,10 +508,12 @@ func (s *Scheduler) executeTaskMode(task *Task, manual bool) (resultErr error) {
 		if finishHandler != nil && !shutdownTimedOut {
 			finishHandler(task.Name, started, finished, taskErr)
 		}
-		if nextRunHandler != nil && !shutdownTimedOut {
+		if nextRunContextHandler != nil && !shutdownTimedOut {
+			nextRunContextHandler(ctx, nextRun)
+		} else if nextRunHandler != nil && !shutdownTimedOut {
 			nextRunHandler(nextRun)
 		}
-		if taskErr != nil && !shutdownTimedOut {
+		if notifyFailure {
 			if contextHandler != nil {
 				contextHandler(ctx, task.Name, taskErr)
 			} else if handler != nil {
@@ -514,6 +542,9 @@ func runTaskFunc(task *Task, ctx context.Context) error {
 		return task.Func()
 	}
 	err := task.ContextFunc(ctx)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return taskDeadlineError{timeout: task.Timeout}
+	}
 	if ctx.Err() != nil {
 		if err == nil {
 			return ctx.Err()

@@ -11,15 +11,18 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	clientcommand "github.com/apimgr/zipcodes/src/client/command"
 	clientgui "github.com/apimgr/zipcodes/src/client/gui"
 	clienttui "github.com/apimgr/zipcodes/src/client/tui"
 	"github.com/apimgr/zipcodes/src/common/display"
 	"github.com/apimgr/zipcodes/src/common/i18n"
+	shellcmd "github.com/apimgr/zipcodes/src/shell"
 )
 
 func TestClientWindowTitlesUseSelectedLanguage(t *testing.T) {
@@ -28,6 +31,35 @@ func TestClientWindowTitlesUseSelectedLanguage(t *testing.T) {
 	}
 	if got, want := clientWindowTitle("es", "menu"), i18n.T("es", "client.menu.title", nil); got != want {
 		t.Fatalf("Spanish main window title = %q, want translated key %q", got, want)
+	}
+}
+
+func TestRunRejectsUndocumentedThemeFlag(t *testing.T) {
+	var stdout, stderr strings.Builder
+	err := run([]string{"--theme", "light", "--version"}, &stdout, &stderr)
+	want := i18n.T("en", "client.messages.invalid_arguments", nil)
+	if err == nil || err.Error() != want || cliExitCode(err) != 2 {
+		t.Fatalf("undocumented --theme flag error = %v, want exit 2 and %q", err, want)
+	}
+}
+
+func TestClientFlagDefinitionsMatchHelpAndCompletion(t *testing.T) {
+	var help, stderr strings.Builder
+	if err := run([]string{"--help"}, &help, &stderr); err != nil {
+		t.Fatalf("client help error = %v; stderr=%s", err, stderr.String())
+	}
+	line := "zipcodes-cli --"
+	var completion, completionError strings.Builder
+	if handled, code := shellcmd.Handle([]string{"--shell", "__complete", line, strconv.Itoa(len(line)), "bash"}, "zipcodes-cli", "en", &completion, &completionError); !handled || code != 0 || completionError.Len() != 0 {
+		t.Fatalf("client completion result: handled=%t code=%d stderr=%q", handled, code, completionError.String())
+	}
+	for _, definition := range clientcommand.FlagDefinitions() {
+		if !strings.Contains(completion.String(), "--"+definition.Name+"\n") {
+			t.Errorf("completion omitted defined flag --%s: %q", definition.Name, completion.String())
+		}
+		if !strings.Contains(help.String(), "--"+definition.Name) && !strings.Contains(help.String(), "-"+definition.Name) {
+			t.Errorf("help omitted defined flag --%s: %q", definition.Name, help.String())
+		}
 	}
 }
 
@@ -209,10 +241,10 @@ func TestRunLookupAndSaveServer(t *testing.T) {
 	defer server.Close()
 
 	var stdout, stderr strings.Builder
-	if err := run([]string{"--server", server.URL, "90210"}, &stdout, &stderr); err != nil {
+	if err := run([]string{"--server", server.URL, "--format", "json", "lookup", "90210"}, &stdout, &stderr); err != nil {
 		t.Fatalf("run() error = %v; stderr=%s", err, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "City: Beverly Hills") || !strings.Contains(stdout.String(), "State: CA") || !strings.Contains(stdout.String(), "310") {
+	if !strings.Contains(stdout.String(), `"city": "Beverly Hills"`) || !strings.Contains(stdout.String(), `"state": "CA"`) || !strings.Contains(stdout.String(), "310") {
 		t.Fatalf("lookup output = %q", stdout.String())
 	}
 	configPath := filepath.Join(configRoot, internalOrg, projectName, "cli.yml")
@@ -229,6 +261,7 @@ func TestRunLookupAndSaveServer(t *testing.T) {
 	}
 	for _, setting := range []string{
 		"api_version: v1", "timeout: 30s", "retry: 3", "retry_delay: 1s",
+		"defaults:\n    limit: 20",
 		"pager: auto", "quiet: false", "verbose: false", "enabled: true",
 		"theme: dark", "mouse: true", "unicode: true", "level: warn",
 		"rotate: weekly,50MB", "keep: none", "ttl: 5m", "max_size: 100MB",
@@ -236,6 +269,122 @@ func TestRunLookupAndSaveServer(t *testing.T) {
 		if !strings.Contains(string(configData), setting) {
 			t.Errorf("generated config does not include %q", setting)
 		}
+	}
+	if strings.Contains(string(configData), "\ntheme:\n") || !strings.Contains(string(configData), "\n    theme: dark") {
+		t.Errorf("generated config must store the terminal theme only as tui.theme:\n%s", configData)
+	}
+}
+
+func TestRunBareSearchArgumentsUseSearchRoute(t *testing.T) {
+	tests := []struct {
+		name   string
+		args   []string
+		query  string
+		limit  string
+		config string
+	}{
+		{name: "text", args: []string{"Beverly", "Hills"}, query: "Beverly Hills", limit: "20"},
+		{name: "numeric", args: []string{"90210"}, query: "90210", limit: "20"},
+		{name: "terminator searches command name", args: []string{"--", "lookup"}, query: "lookup", limit: "20"},
+		{name: "config default", args: []string{"golang"}, query: "golang", limit: "40", config: "defaults:\n  limit: 40\n"},
+		{name: "limit before search term", args: []string{"--limit", "10", "golang"}, query: "golang", limit: "10"},
+		{name: "equals limit overrides config", args: []string{"--limit=5", "golang"}, query: "golang", limit: "5", config: "defaults:\n  limit: 40\n"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			configRoot := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", configRoot)
+			if test.config != "" {
+				configPath := filepath.Join(configRoot, internalOrg, projectName, "cli.yml")
+				if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(configPath, []byte(test.config), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/autodiscover":
+					_, _ = io.WriteString(w, `{"ok":true,"data":{"name":"zipcodes","api":{"current_version":"v2"}}}`)
+				case "/api/v2/zipcodes/search":
+					if got := r.URL.Query().Get("q"); got != test.query {
+						t.Errorf("search query = %q, want %q", got, test.query)
+					}
+					if got := r.URL.Query().Get("limit"); got != test.limit {
+						t.Errorf("search limit = %q, want %q", got, test.limit)
+					}
+					_, _ = io.WriteString(w, `{"success":true,"data":[]}`)
+				default:
+					t.Errorf("unexpected request path %q", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+
+			var stdout, stderr strings.Builder
+			args := append([]string{"--server", server.URL}, test.args...)
+			if err := run(args, &stdout, &stderr); err != nil {
+				t.Fatalf("run() error = %v; stderr=%s", err, stderr.String())
+			}
+			if !strings.Contains(stdout.String(), `"success": true`) {
+				t.Fatalf("search output = %q", stdout.String())
+			}
+		})
+	}
+}
+
+func TestRunRejectsInvalidSearchLimit(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{name: "below minimum", args: []string{"--limit", "0", "golang"}},
+		{name: "above maximum", args: []string{"--limit", "251", "golang"}},
+		{name: "non-search command", args: []string{"--limit", "5", "lookup", "90210"}},
+		{name: "missing search term", args: []string{"--limit", "5"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			var stdout, stderr strings.Builder
+			err := run(test.args, &stdout, &stderr)
+			want := i18n.T("en", "client.messages.invalid_search_limit", nil)
+			if err == nil || err.Error() != want {
+				t.Fatalf("run() error = %v, want %q", err, want)
+			}
+		})
+	}
+}
+
+func TestConfiguredSearchLimit(t *testing.T) {
+	tests := []struct {
+		name  string
+		value any
+		want  int
+		bad   bool
+	}{
+		{name: "missing uses default", want: 20},
+		{name: "integer", value: 40, want: 40},
+		{name: "numeric text", value: "25", want: 25},
+		{name: "zero", value: 0, bad: true},
+		{name: "over maximum", value: 251, bad: true},
+		{name: "fraction", value: 2.5, bad: true},
+		{name: "invalid text", value: "many", bad: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := configuredSearchLimit(test.value)
+			if test.bad {
+				if err == nil {
+					t.Fatalf("configuredSearchLimit(%v) error = nil", test.value)
+				}
+				return
+			}
+			if err != nil || got != test.want {
+				t.Fatalf("configuredSearchLimit(%v) = %d, %v; want %d", test.value, got, err, test.want)
+			}
+		})
 	}
 }
 
@@ -492,7 +641,7 @@ func TestRunValidatesAndStoresTokenOnlyInPrivateConfig(t *testing.T) {
 	}))
 	defer api.Close()
 	var stdout, stderr strings.Builder
-	if err := run([]string{"--server", api.URL, "--token", token, "90210"}, &stdout, &stderr); err != nil {
+	if err := run([]string{"--server", api.URL, "--token", token, "lookup", "90210"}, &stdout, &stderr); err != nil {
 		t.Fatalf("token-authenticated lookup failed: %v; stderr=%q", err, stderr.String())
 	}
 	cfg, path, err := loadConfig()
@@ -531,10 +680,20 @@ func TestRunRejectsArgumentsAndServerURLs(t *testing.T) {
 	}
 }
 
-func TestCLIValidationErrorUsesRequestedLanguage(t *testing.T) {
+func TestExplicitLookupValidationErrorUsesRequestedLanguage(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/autodiscover" {
+			t.Errorf("unexpected request path %q", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"ok":true,"data":{"name":"zipcodes","api":{"current_version":"v1"}}}`)
+	}))
+	defer server.Close()
 	var stdout, stderr strings.Builder
-	err := run([]string{"--lang", "es", "12x45"}, &stdout, &stderr)
-	if err == nil || !strings.Contains(err.Error(), "ZIPCODE debe ser un código postal de EE. UU. de cinco dígitos.") {
+	err := run([]string{"--lang", "es", "--server", server.URL, "lookup", "12x45"}, &stdout, &stderr)
+	if err == nil || err.Error() != i18n.T("es", "client.messages.usage_lookup", nil) {
 		t.Fatalf("Spanish ZIP validation error = %v", err)
 	}
 }
@@ -718,7 +877,7 @@ func TestRunUsesDomainCandidateWithoutPersistingIt(t *testing.T) {
 	defer api.Close()
 	t.Setenv("DOMAIN", api.URL)
 	var stdout, stderr strings.Builder
-	if err := run([]string{"90210"}, &stdout, &stderr); err != nil {
+	if err := run([]string{"lookup", "90210"}, &stdout, &stderr); err != nil {
 		t.Fatalf("DOMAIN server lookup failed: %v; stderr=%s", err, stderr.String())
 	}
 	cfg, _, err := loadConfig()
@@ -851,7 +1010,7 @@ func TestRunHandlesServerErrorsAndInvalidResponses(t *testing.T) {
 			}))
 			defer server.Close()
 			var stdout, stderr strings.Builder
-			err := run([]string{"--server", server.URL, "90210"}, &stdout, &stderr)
+			err := run([]string{"--server", server.URL, "lookup", "90210"}, &stdout, &stderr)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("run() error = %v, want substring %q", err, tc.want)
 			}
@@ -875,7 +1034,7 @@ func TestRunHelpAndVersion(t *testing.T) {
 	if err := run([]string{"--help"}, &stdout, &stderr); err != nil {
 		t.Fatalf("help error = %v", err)
 	}
-	if !strings.Contains(stdout.String(), "five-digit US ZIP code") || !strings.Contains(stdout.String(), "screen readers: use CLI commands below") || stderr.Len() != 0 {
+	if !strings.Contains(stdout.String(), "Search ZIP codes, look up an exact code") || !strings.Contains(stdout.String(), "-limit value") || !strings.Contains(stdout.String(), "screen readers: use CLI commands below") || stderr.Len() != 0 {
 		t.Errorf("help stdout = %q, stderr = %q", stdout.String(), stderr.String())
 	}
 	stdout.Reset()
@@ -1245,7 +1404,7 @@ func TestRunRefusesCLIBelowServerMinimum(t *testing.T) {
 	}))
 	defer api.Close()
 	var stdout, stderr strings.Builder
-	err := run([]string{"--lang", "es", "--server", api.URL, "90210"}, &stdout, &stderr)
+	err := run([]string{"--lang", "es", "--server", api.URL, "lookup", "90210"}, &stdout, &stderr)
 	if err == nil || !strings.Contains(err.Error(), "el servidor requiere 999.0.0") || !strings.Contains(err.Error(), "--update yes") {
 		t.Fatalf("run() error = %v", err)
 	}

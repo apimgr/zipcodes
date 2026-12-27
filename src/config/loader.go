@@ -122,9 +122,6 @@ func Load(arguments []string) (ServerConfig, error) {
 	if runtime.DataDir == "" {
 		runtime.DataDir = paths.GetDataDir("zipcodes")
 	}
-	if runtime.LogsDir == "" {
-		runtime.LogsDir = paths.GetLogsDir("zipcodes")
-	}
 	if runtime.CacheDir == "" {
 		runtime.CacheDir = paths.GetCacheDir("zipcodes")
 	}

@@ -33,8 +33,8 @@ func TestLoadReadOnlyMergesExistingConfigurationAndDropins(t *testing.T) {
 	if err := os.Mkdir(dropinDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	base := []byte("server:\n  tor:\n    startup_timeout: 75\n")
-	dropin := []byte("server:\n  tor:\n    max_circuits: 48\n")
+	base := []byte("log:\n  dir: /var/log/base\nserver:\n  tor:\n    startup_timeout: 75\n")
+	dropin := []byte("log:\n  dir: /var/log/dropin\nserver:\n  tor:\n    max_circuits: 48\n")
 	if err := os.WriteFile(configPath, base, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -46,8 +46,8 @@ func TestLoadReadOnlyMergesExistingConfigurationAndDropins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Server.Tor.StartupTimeout != 75 || cfg.Server.Tor.MaxCircuits != 48 {
-		t.Fatalf("read-only merged Tor config = %+v", cfg.Server.Tor)
+	if cfg.Server.Tor.StartupTimeout != 75 || cfg.Server.Tor.MaxCircuits != 48 || cfg.Server.Logs.Dir != "/var/log/dropin" {
+		t.Fatalf("read-only merged config = %+v", cfg.Server)
 	}
 	for path, expected := range map[string][]byte{configPath: base, dropinPath: dropin} {
 		actual, err := os.ReadFile(path)
@@ -135,20 +135,20 @@ func TestLoadStartupSettingsMergesOnlyStartupKeysAndSkipsMalformedFiles(t *testi
 	if err := os.Mkdir(dropinDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(configPath, []byte("server:\n  port: '8080'\n  address: '127.0.0.1'\n  daemonize: false\n  pidfile: true\n  unrelated: [invalid-for-this-reader]\n"), 0o600); err != nil {
+	if err := os.WriteFile(configPath, []byte("log:\n  dir: /var/log/base\nbackup:\n  dir: /backup/base\nserver:\n  port: '8080'\n  address: '127.0.0.1'\n  daemonize: false\n  pid: true\n  unrelated: [invalid-for-this-reader]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dropinDir, "10.yml"), []byte("server:\n  port: '9090'\n  daemonize: true\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dropinDir, "10.yml"), []byte("log:\n  dir: /var/log/dropin\nbackup:\n  dir: /backup/dropin\nserver:\n  port: '9090'\n  daemonize: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dropinDir, "20.yaml"), []byte("server:\n  address: '::1'\n  pidfile: false\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dropinDir, "20.yaml"), []byte("server:\n  address: '::1'\n  pid: false\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dropinDir, "30.yml"), []byte("server: [broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	settings := LoadStartupSettings(configPath)
-	if settings.Port != "9090" || settings.Address != "::1" || !settings.Daemonize || settings.PIDFile {
+	if settings.LogDir != "/var/log/dropin" || settings.BackupDir != "/backup/dropin" || settings.Port != "9090" || settings.Address != "::1" || !settings.Daemonize || settings.PIDFile {
 		t.Fatalf("startup settings = %+v", settings)
 	}
 	if info, err := os.Stat(filepath.Join(dropinDir, "10.yml")); err != nil || info.Mode().Perm() != 0o600 {
@@ -156,9 +156,32 @@ func TestLoadStartupSettingsMergesOnlyStartupKeysAndSkipsMalformedFiles(t *testi
 	}
 }
 
+func TestLoadStartupSettingsPrefersCanonicalPIDAndReadsLegacyAlias(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		contents string
+		want     bool
+	}{
+		{name: "canonical key", contents: "server:\n  pid: false\n", want: false},
+		{name: "legacy alias", contents: "server:\n  pidfile: false\n", want: false},
+		{name: "canonical key wins", contents: "server:\n  pid: true\n  pidfile: false\n", want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			configPath := filepath.Join(t.TempDir(), "server.yml")
+			if err := os.WriteFile(configPath, []byte(test.contents), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			settings := LoadStartupSettings(configPath)
+			if settings.PIDFile != test.want {
+				t.Fatalf("startup PID setting = %t, want %t", settings.PIDFile, test.want)
+			}
+		})
+	}
+}
+
 func TestLoadStartupSettingsUsesSafeDefaults(t *testing.T) {
 	settings := LoadStartupSettings(filepath.Join(t.TempDir(), "server.yml"))
-	if settings.Port != "" || settings.Address != "[::]" || settings.Daemonize || !settings.PIDFile {
+	if settings.LogDir != "" || settings.Port != "" || settings.Address != "[::]" || settings.Daemonize || !settings.PIDFile {
 		t.Fatalf("startup defaults = %+v", settings)
 	}
 }
@@ -166,7 +189,7 @@ func TestLoadStartupSettingsUsesSafeDefaults(t *testing.T) {
 func TestLoadStartupSettingsUsesSharedBooleanParsingPerKey(t *testing.T) {
 	t.Run("extended truthy and falsy values", func(t *testing.T) {
 		configPath := filepath.Join(t.TempDir(), "server.yml")
-		contents := "server:\n  port: '8080'\n  address: '127.0.0.1'\n  daemonize: yep\n  pidfile: nope\n"
+		contents := "server:\n  port: '8080'\n  address: '127.0.0.1'\n  daemonize: yep\n  pid: nope\n"
 		if err := os.WriteFile(configPath, []byte(contents), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -184,10 +207,10 @@ func TestLoadStartupSettingsUsesSharedBooleanParsingPerKey(t *testing.T) {
 		if err := os.Mkdir(dropinDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(configPath, []byte("server:\n  port: '8080'\n  address: '127.0.0.1'\n  daemonize: true\n  pidfile: false\n"), 0o600); err != nil {
+		if err := os.WriteFile(configPath, []byte("server:\n  port: '8080'\n  address: '127.0.0.1'\n  daemonize: true\n  pid: false\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dropinDir, "10-startup.yml"), []byte("server:\n  port: '9090'\n  address: '::1'\n  daemonize: invalid\n  pidfile: invalid\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dropinDir, "10-startup.yml"), []byte("server:\n  port: '9090'\n  address: '::1'\n  daemonize: invalid\n  pid: invalid\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 

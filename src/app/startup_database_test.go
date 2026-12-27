@@ -3,12 +3,19 @@ package app
 import (
 	"encoding/base64"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/apimgr/zipcodes/src/config"
 	"github.com/apimgr/zipcodes/src/data"
 	"github.com/apimgr/zipcodes/src/database"
+	"github.com/apimgr/zipcodes/src/server"
 )
 
 func TestPrepareStartupDatabaseInitializesSecretsIdempotently(t *testing.T) {
@@ -22,17 +29,42 @@ func TestPrepareStartupDatabaseInitializesSecretsIdempotently(t *testing.T) {
 	if err := prepareStartupDatabase(configPath, db); err != nil {
 		t.Fatal(err)
 	}
-	first, found, err := db.GetAppSecret("installation_secret")
-	decoded, decodeErr := base64.StdEncoding.DecodeString(first)
-	if err != nil || !found || decodeErr != nil || len(decoded) != 32 {
-		t.Fatalf("first installation secret length = %d, found=%t, error = %v", len(decoded), found, err)
+	for _, name := range []string{"installation_secret", "cookie_signing_key", "csrf_token_secret"} {
+		first, found, err := db.GetAppSecret(name)
+		decoded, decodeErr := base64.StdEncoding.DecodeString(first)
+		if err != nil || !found || decodeErr != nil || len(decoded) != 32 {
+			t.Fatalf("first %s length = %d, found=%t, error = %v", name, len(decoded), found, err)
+		}
 	}
 	if err := prepareStartupDatabase(configPath, db); err != nil {
 		t.Fatal(err)
 	}
-	second, found, err := db.GetAppSecret("installation_secret")
-	if err != nil || !found || second != first {
-		t.Fatalf("retry changed installation secret: first=%s second=%s found=%t error=%v", first, second, found, err)
+	if err := refreshRuntimeCSRFSecretKeys(db, time.Now().UTC()); err != nil {
+		t.Fatalf("load initialized CSRF secret: %v", err)
+	}
+	app := server.New(db, config.DefaultConfig(), "127.0.0.1", "8080", "test", "", "test", nil)
+	get := httptest.NewRequest(http.MethodGet, "/server/preferences", nil)
+	get.Header.Set("Accept", "text/html")
+	getResponse := httptest.NewRecorder()
+	app.Router().ServeHTTP(getResponse, get)
+	var csrfCookie *http.Cookie
+	for _, cookie := range getResponse.Result().Cookies() {
+		if cookie.Name == "csrf_token" {
+			csrfCookie = cookie
+		}
+	}
+	if csrfCookie == nil || !strings.Contains(getResponse.Body.String(), `name="csrf_token" value="`+csrfCookie.Value+`"`) {
+		t.Fatalf("initialized CSRF secret did not issue a matching form token and cookie: cookie=%v", csrfCookie)
+	}
+	form := url.Values{"csrf_token": {csrfCookie.Value}}
+	post := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(form.Encode()))
+	post.Header.Set("Accept", "text/html")
+	post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	post.AddCookie(csrfCookie)
+	postResponse := httptest.NewRecorder()
+	app.Router().ServeHTTP(postResponse, post)
+	if postResponse.Code != http.StatusSeeOther {
+		t.Fatalf("POST with startup-initialized CSRF secret = %d, want %d: %s", postResponse.Code, http.StatusSeeOther, postResponse.Body.String())
 	}
 }
 
@@ -62,7 +94,7 @@ func TestFinishStartupDatabaseRetriesEmbeddedDatasetFailure(t *testing.T) {
 }
 
 func TestRecordGeneratedSecretAuditsRetriesFromFirstKey(t *testing.T) {
-	keys := []string{"server.token", "server.security.encryption_key", "server.metrics.auth.tokens.prometheus"}
+	keys := []string{"server.token", "server.security.encryption_key", "metrics.prometheus.token"}
 	recorded := make(map[string]struct{}, len(keys))
 	var attempted []string
 	transient := errors.New("audit file unavailable")
@@ -85,7 +117,7 @@ func TestRecordGeneratedSecretAuditsRetriesFromFirstKey(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("retry generated-secret audits: %v", err)
 	}
-	wantRetry := []string{"server.security.encryption_key", "server.metrics.auth.tokens.prometheus"}
+	wantRetry := []string{"server.security.encryption_key", "metrics.prometheus.token"}
 	if !reflect.DeepEqual(attempted, wantRetry) {
 		t.Fatalf("retry audit order=%v, want %v", attempted, wantRetry)
 	}

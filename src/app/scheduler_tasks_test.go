@@ -13,6 +13,44 @@ import (
 	"github.com/apimgr/zipcodes/src/scheduler"
 )
 
+func TestTaskFailureNotificationRepeatPolicy(t *testing.T) {
+	base := time.Date(2026, time.December, 26, 12, 0, 0, 0, time.UTC)
+	state := &schedulerNotificationState{}
+	if !state.taskFailureNotificationDue("token_cleanup", base) {
+		t.Fatal("first ordinary task failure did not notify")
+	}
+	if state.taskFailureNotificationDue("token_cleanup", base.Add(23*time.Hour)) {
+		t.Fatal("ordinary task failure notified again before 24 hours")
+	}
+	if !state.taskFailureNotificationDue("token_cleanup", base.Add(24*time.Hour)) {
+		t.Fatal("ordinary task failure did not notify after 24 hours")
+	}
+	state.taskRecovered("token_cleanup")
+	if !state.taskFailureNotificationDue("token_cleanup", base.Add(25*time.Hour)) {
+		t.Fatal("failure after recovery did not notify immediately")
+	}
+
+	dataset := &schedulerNotificationState{}
+	for failure := 1; failure <= 2; failure++ {
+		if dataset.taskFailureNotificationDue("geoip_update", base.Add(time.Duration(failure)*time.Minute)) {
+			t.Fatalf("GeoIP failure %d notified before the third consecutive run", failure)
+		}
+	}
+	if !dataset.taskFailureNotificationDue("geoip_update", base.Add(3*time.Minute)) {
+		t.Fatal("third consecutive GeoIP failure did not notify")
+	}
+	if dataset.taskFailureNotificationDue("geoip_update", base.Add(23*time.Hour)) {
+		t.Fatal("GeoIP failure notified again before 24 hours")
+	}
+	if !dataset.taskFailureNotificationDue("geoip_update", base.Add(24*time.Hour+3*time.Minute)) {
+		t.Fatal("continuing GeoIP failure did not notify after 24 hours")
+	}
+	dataset.taskRecovered("geoip_update")
+	if dataset.taskFailureNotificationDue("geoip_update", base.Add(25*time.Hour)) {
+		t.Fatal("GeoIP failure after recovery notified before the third consecutive run")
+	}
+}
+
 func TestGeoIPCacheRefreshRunsOnlyAfterSuccessfulDatasetRefresh(t *testing.T) {
 	var warmCalls int
 	warm := func(context.Context) error {
@@ -51,6 +89,30 @@ func TestDiskLowNotificationCadenceIsPerVolume(t *testing.T) {
 	}
 	if !state.diskNotificationDue("/dev/data", start.Add(repeat), repeat) {
 		t.Fatal("volume did not notify when the repeat interval elapsed")
+	}
+}
+
+func TestSchedulerTaskTimeoutUsesHalfIntervalDefault(t *testing.T) {
+	cfg := config.DefaultConfig()
+	tests := []struct {
+		name     string
+		schedule string
+		explicit string
+		want     time.Duration
+	}{
+		{name: "health probe", schedule: "@every 30s", want: 15 * time.Second},
+		{name: "token cleanup", schedule: "@every 15m", want: 7*time.Minute + 30*time.Second},
+		{name: "daily task", schedule: "0 2 * * *", want: time.Hour},
+		{name: "minimum timeout", schedule: "@every 10s", want: 10 * time.Second},
+		{name: "explicit timeout", schedule: "@every 30s", explicit: "45s", want: 45 * time.Second},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg.Server.Scheduler.Tasks[test.name] = config.ScheduledTaskConfig{Schedule: test.schedule, Timeout: test.explicit}
+			if got := schedulerTaskTimeout(cfg, test.name); got != test.want {
+				t.Fatalf("schedulerTaskTimeout() = %s, want %s", got, test.want)
+			}
+		})
 	}
 }
 

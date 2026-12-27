@@ -105,7 +105,7 @@ func TestSetupReadOnlyCheckHonorsSecretDatabaseURL(t *testing.T) {
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(configDir, "secrets.yml"), []byte("server:\n  database:\n    url: libsql://db.example.test\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(configDir, "secrets.yml"), []byte("db:\n  url: libsql://db.example.test\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	output := captureStdout(t, func() {

@@ -109,8 +109,8 @@ func TestReadSecretsReadOnlyExpandsWithoutWritingReferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if secrets.Server.Token != "runtime-secret" || secrets.Server.Backup.EncryptionPassword != "backup-default" {
-		t.Fatalf("effective secrets = %#v", secrets.Server)
+	if secrets.Server.Token != "runtime-secret" || secrets.Backup.Encryption.Password != "backup-default" {
+		t.Fatalf("effective secrets = %#v", secrets)
 	}
 	after, err := os.ReadFile(path)
 	if err != nil || string(after) != original {

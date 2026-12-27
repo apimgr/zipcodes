@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSeedRemoteDatabaseFromSQLiteCopiesRowsOnlyIntoEmptyRemote(t *testing.T) {
@@ -22,6 +23,10 @@ func TestSeedRemoteDatabaseFromSQLiteCopiesRowsOnlyIntoEmptyRemote(t *testing.T)
 		t.Fatal(err)
 	}
 	if err := source.SetAppSecret("installation_secret", "separate-secret-snapshot"); err != nil {
+		t.Fatal(err)
+	}
+	createdAt := time.Now().UTC().Truncate(time.Second)
+	if err := source.SavePGPKeyMetadata(ctx, PGPKeyMetadata{Fingerprint: strings.Repeat("A", 40), CreatedAt: createdAt, ExpiresAt: createdAt.Add(2 * 365 * 24 * time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 	snapshotPath := filepath.Join(root, "snapshot.db")
@@ -40,6 +45,9 @@ func TestSeedRemoteDatabaseFromSQLiteCopiesRowsOnlyIntoEmptyRemote(t *testing.T)
 	}
 	if err := remote.SeedRemoteDatabaseFromSQLite(ctx, snapshotPath); err != nil {
 		t.Fatalf("seed an empty remote database: %v", err)
+	}
+	if _, found, err := remote.GetPGPKeyMetadata(ctx); err != nil || found {
+		t.Fatalf("SQLite PGP metadata was copied into the remote database: found=%v err=%v", found, err)
 	}
 	var ownerCount int
 	if err := remote.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM owners WHERE id=?`, "owner-from-backup").Scan(&ownerCount); err != nil || ownerCount != 1 {

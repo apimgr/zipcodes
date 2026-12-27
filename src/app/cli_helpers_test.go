@@ -73,6 +73,7 @@ func TestServerHelpListsMaintenanceCommandFamiliesInEveryLocale(t *testing.T) {
 		"--maintenance compliance report",
 		"--maintenance email test",
 		"--maintenance scheduler",
+		"--maintenance config show",
 	}
 	for _, language := range []string{"en", "es", "fr", "de", "it", "ar"} {
 		help := i18n.T(language, "cli.server_help", map[string]any{"command": "zipcodes", "version": "1.0.0", "docs": "https://example.test/docs"})
@@ -199,7 +200,7 @@ func TestMainConfigurationHelpers(t *testing.T) {
 		cfg.Secrets.Server.Token = "owner-token"
 		cfg.Secrets.Server.Security.EncryptionKey = "security-key"
 		cfg.Secrets.Server.Notifications.Email.SMTP.Password = "smtp-password"
-		cfg.Secrets.Server.Backup.EncryptionPassword = "backup-password"
+		cfg.Secrets.Backup.Encryption.Password = "backup-password"
 		cfg.Secrets.Server.Database.Token = "database-token"
 		got := RedactNotificationError("owner-token security-key smtp-password backup-password database-token", cfg)
 		if strings.Contains(got, "token") || strings.Contains(got, "password") || strings.Contains(got, "security-key") || strings.Count(got, "[redacted]") != 5 {
@@ -617,6 +618,34 @@ func TestRegisterSSLRenewalTaskUsesConfiguredSchedule(t *testing.T) {
 	}
 }
 
+func TestInitializeGeoIPContextKeepsAvailableDataAfterDownloadFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	files := &geoip.DatabaseFiles{CityIPv4DB: "city4.mmdb", CityIPv6DB: "city6.mmdb", CountryDB: "country.mmdb", ASNDB: "asn.mmdb"}
+	downloaded := false
+	initialized := false
+	err := initializeGeoIPContextAt(ctx, "/data/security/geoip",
+		func(string, bool, bool, bool) bool { return false },
+		func(downloadCtx context.Context, _ string, _, _, _ bool) (*geoip.DatabaseFiles, error) {
+			downloaded = true
+			if !errors.Is(downloadCtx.Err(), context.Canceled) {
+				t.Fatalf("download context error = %v, want cancellation", downloadCtx.Err())
+			}
+			return files, downloadCtx.Err()
+		},
+		func(string) *geoip.DatabaseFiles { return files },
+		func(city4, city6, country, asn string) error {
+			initialized = true
+			if city4 != files.CityIPv4DB || city6 != files.CityIPv6DB || country != files.CountryDB || asn != files.ASNDB {
+				t.Fatalf("available GeoIP paths = %q, %q, %q, %q", city4, city6, country, asn)
+			}
+			return nil
+		})
+	if !errors.Is(err, context.Canceled) || !downloaded || !initialized {
+		t.Fatalf("initialization after canceled download = err:%v downloaded:%t initialized:%t", err, downloaded, initialized)
+	}
+}
+
 func TestInitializeGeoIPLoadsAndReportsFailures(t *testing.T) {
 	files := &geoip.DatabaseFiles{CityIPv4DB: "city4.mmdb", CityIPv6DB: "city6.mmdb", CountryDB: "country.mmdb", ASNDB: "asn.mmdb"}
 	for _, test := range []struct {
@@ -668,7 +697,7 @@ func TestInitializeGeoIPLoadsAndReportsFailures(t *testing.T) {
 			if test.wantError != "" && (err == nil || !strings.Contains(err.Error(), test.wantError)) {
 				t.Fatalf("InitializeGeoIPAt() error = %v, want %q", err, test.wantError)
 			}
-			if downloaded != !test.exists || initialized == (test.downloadError != nil) {
+			if downloaded != !test.exists || !initialized {
 				t.Fatalf("downloaded=%t initialized=%t", downloaded, initialized)
 			}
 		})

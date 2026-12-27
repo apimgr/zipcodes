@@ -138,6 +138,15 @@ func runCommand(ctx context.Context, applicationConfig config.ServerConfig) (exi
 				printCLICommandError(language, "maintenance_command_failed", err)
 				return 65
 			}
+		case options.Maintenance == "config":
+			if len(options.Arguments) != 1 || options.Arguments[0] != "show" {
+				printCLIUsageError(language, "maintenance_unknown_command", map[string]any{"command": "config " + strings.Join(options.Arguments, " ")})
+				return 2
+			}
+			if err := writeConfigShow(os.Stdout, configShowPath(options), options); err != nil {
+				printCLICommandError(language, "maintenance_command_failed", err)
+				return 74
+			}
 		case options.Maintenance == "token":
 			if err := HandleTokenMaintenance(options.Arguments, options.ConfigDir, options.DataDir, language); err != nil {
 				printCLICommandError(language, "maintenance_command_failed", err)
@@ -175,7 +184,8 @@ func runCommand(ctx context.Context, applicationConfig config.ServerConfig) (exi
 				return RunWithConfig(ctx, RunConfig{
 					ApplicationConfig: nil,
 					ConfigPath:        options.ConfigPath, ConfigDir: options.ConfigDir, DataDir: options.DataDir,
-					LogsDir: options.LogsDir, CacheDir: options.CacheDir, BackupDir: backupDir, PIDFile: options.PIDFile,
+					LogsDir: options.LogsDir, CacheDir: options.CacheDir, BackupDir: backupDir,
+					BackupDirExplicit: options.BackupDirProvided || strings.TrimSpace(os.Getenv("BACKUP_DIR")) != "", PIDFile: options.PIDFile,
 					AddressOverride: options.Address, PortOverride: options.Port,
 					BaseURLOverride: options.BaseURL, BaseURLProvided: options.BaseURLProvided,
 					Version: RuntimeVersion, CommitID: RuntimeCommitID, BuildEpoch: RuntimeBuildEpoch,
@@ -228,7 +238,8 @@ func runCommand(ctx context.Context, applicationConfig config.ServerConfig) (exi
 	runtimeConfig := RunConfig{
 		ApplicationConfig: nil,
 		ConfigPath:        options.ConfigPath, ConfigDir: options.ConfigDir, DataDir: options.DataDir,
-		LogsDir: options.LogsDir, CacheDir: options.CacheDir, BackupDir: resolvedBackupDir, PIDFile: options.PIDFile,
+		LogsDir: options.LogsDir, CacheDir: options.CacheDir, BackupDir: resolvedBackupDir,
+		BackupDirExplicit: options.BackupDirProvided || strings.TrimSpace(os.Getenv("BACKUP_DIR")) != "", PIDFile: options.PIDFile,
 		AddressOverride: options.Address, PortOverride: options.Port,
 		BaseURLOverride: options.BaseURL, BaseURLProvided: options.BaseURLProvided,
 		Version: RuntimeVersion, CommitID: RuntimeCommitID, BuildEpoch: RuntimeBuildEpoch, BuildDate: RuntimeBuildDate, OfficialSite: RuntimeOfficialSite,

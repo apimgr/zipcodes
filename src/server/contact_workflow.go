@@ -493,11 +493,10 @@ func (c *ContactWorkflow) serveForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	abuseEmail := strings.TrimSpace(c.PublicAbuseEmail)
-	if isTorRequest(r) {
-		if c.TorContactEmail != nil {
+	if isOverlayHost(r) {
+		abuseEmail = ""
+		if isTorRequest(r) && c.TorContactEmail != nil {
 			abuseEmail = strings.TrimSpace(c.TorContactEmail())
-		} else {
-			abuseEmail = ""
 		}
 	}
 	if wantsJSON(r) {
@@ -1016,8 +1015,12 @@ func (c *ContactWorkflow) submitSecurity(w http.ResponseWriter, r *http.Request,
 	maintainerSent := false
 	acknowledgmentSent := false
 	if c.SecurityDelivery != nil {
-		statusURL := BuildURL(r, "/server/security/report/"+trackingID+"?token="+hex.EncodeToString(statusToken))
-		maintainerSent, acknowledgmentSent, _ = c.SecurityDelivery.DeliverSecurityReport(r.Context(), contactClientIP(r), trackingID, encBody, fields["email"], fields["researcher_gpg"], statusURL)
+		statusURL, originResolved := BuildAbsoluteURL(r, "/server/security/report/"+trackingID+"?token="+hex.EncodeToString(statusToken))
+		if originResolved {
+			maintainerSent, acknowledgmentSent, _ = c.SecurityDelivery.DeliverSecurityReport(r.Context(), contactClientIP(r), trackingID, encBody, fields["email"], fields["researcher_gpg"], statusURL)
+		} else {
+			log.Printf("WARN security report delivery skipped: absolute origin unavailable tracking_id=%s", trackingID)
+		}
 	}
 	if auditErr := c.DB.RecordAuditEventFromSourceWithUserAgent("security", "security.report_received", auditRequestSource(r), requestIP(r.RemoteAddr), r.UserAgent(), "security_report", trackingID, map[string]any{"severity": strings.ToLower(fields["severity"]), "component": sanitizeSecurityComponent(fields["component"]), "notified": maintainerSent}, true); auditErr != nil {
 		log.Printf("WARN could not record security report audit event tracking_id=%s", trackingID)

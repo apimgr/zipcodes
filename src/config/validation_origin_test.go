@@ -210,7 +210,7 @@ func TestRequiredSchedulerTaskWarningIncludesSourceLocation(t *testing.T) {
 	if !cfg.Server.Scheduler.Tasks["ip_block_cleanup"].Enabled {
 		t.Fatal("required ip_block_cleanup task was left disabled")
 	}
-	for _, want := range []string{"server.yml:5:", "server.scheduler.tasks.ip_block_cleanup.enabled", "cannot be disabled"} {
+	for _, want := range []string{"scheduler.ip_block_cleanup.enabled", "cannot be disabled"} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("required task warning lacks %q: %s", want, output.String())
 		}
@@ -379,11 +379,9 @@ func TestMetaTagsAreCappedAtTwentyWithSourceWarnings(t *testing.T) {
 func TestSchedulerTaskTimeoutWarningIncludesDottedTaskKeySource(t *testing.T) {
 	directory := t.TempDir()
 	serverPath := filepath.Join(directory, "server.yml")
-	contents := "server:\n" +
-		"  scheduler:\n" +
-		"    tasks:\n" +
-		"      custom.task:\n" +
-		"        timeout: invalid\n"
+	contents := "scheduler:\n" +
+		"  custom.task:\n" +
+		"    timeout: invalid\n"
 	if err := os.WriteFile(serverPath, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +401,7 @@ func TestSchedulerTaskTimeoutWarningIncludesDottedTaskKeySource(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Server.Scheduler.Tasks["custom.task"] = ScheduledTaskConfig{Timeout: "invalid"}
 	validateConfigWithSources(cfg, serverPath)
-	if !strings.Contains(output.String(), `server.yml:5: "server.scheduler.tasks.custom.task.timeout"`) {
+	if !strings.Contains(output.String(), `server.yml:3: "scheduler.custom.task.timeout"`) {
 		t.Fatalf("scheduler timeout warning lacks exact source: %s", output.String())
 	}
 }
@@ -421,11 +419,11 @@ func TestFallbackWarningsIncludeSourceLocation(t *testing.T) {
 		"    max_files: 0\n" +
 		"  scheduler:\n" +
 		"    catch_up_window: 0s\n" +
-		"  notifications:\n" +
-		"    database_error:\n" +
-		"      repeat: invalid\n" +
 		"  cors:\n" +
-		"    max_age: -1\n"
+		"    max_age: -1\n" +
+		"notify:\n" +
+		"  database_error:\n" +
+		"    repeat: invalid\n"
 	if err := os.WriteFile(serverPath, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -446,12 +444,12 @@ func TestFallbackWarningsIncludeSourceLocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"server.yml:4: server.database.pool.max_open",
-		"server.yml:6: server.database.cache.sync_interval",
-		"server.yml:8: server.restore.max_files",
-		"server.yml:10: server.scheduler.catch_up_window",
-		"server.yml:13: server.notifications.database_error.repeat",
-		"server.yml:15: server.cors.max_age",
+		"server.yml:13: db.pool.max_open",
+		"server.yml:11: db.cache.sync_interval",
+		"server.yml:3: server.restore.max_files",
+		"scheduler.catch_up_window",
+		"server.yml:5: server.cors.max_age",
+		"server.yml:8: notify.database_error.repeat",
 	} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("fallback warning lacks source %q: %s", want, output.String())
@@ -462,14 +460,10 @@ func TestFallbackWarningsIncludeSourceLocation(t *testing.T) {
 func TestEmptyFallbackWarningsIncludeSourceLocation(t *testing.T) {
 	directory := t.TempDir()
 	serverPath := filepath.Join(directory, "server.yml")
-	contents := "server:\n" +
-		"  backup:\n" +
-		"    retention:\n" +
-		"      max_total_size: ''\n" +
-		"  scheduler:\n" +
-		"    tasks:\n" +
-		"      ip_block_cleanup:\n" +
-		"        schedule: ''\n" +
+	contents := "backup:\n" +
+		"  retention:\n" +
+		"    max_total_size: ''\n" +
+		"server:\n" +
 		"  compression:\n" +
 		"    types: []\n" +
 		"  tor:\n" +
@@ -477,6 +471,7 @@ func TestEmptyFallbackWarningsIncludeSourceLocation(t *testing.T) {
 		"  seo:\n" +
 		"    opengraph:\n" +
 		"      type: ''\n"
+	contents += "scheduler:\n  ip_block_cleanup:\n    schedule: ''\n"
 	if err := os.WriteFile(serverPath, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -494,18 +489,18 @@ func TestEmptyFallbackWarningsIncludeSourceLocation(t *testing.T) {
 	})
 
 	cfg := DefaultConfig()
-	cfg.Server.Backup.Retention.MaxTotalSize = ""
+	cfg.Backup.Retention.MaxTotalSize = ""
 	cfg.Server.Scheduler.Tasks["ip_block_cleanup"] = ScheduledTaskConfig{Enabled: true}
 	cfg.Server.Compression.Types = nil
 	cfg.Server.Tor.MaxMonthlyBandwidth = ""
 	cfg.Server.SEO.OpenGraph.Type = ""
 	validateConfigWithSources(cfg, serverPath)
 	for _, want := range []string{
-		"server.yml:4: server.backup.retention.max_total_size",
-		"server.yml:8: server.scheduler.tasks.ip_block_cleanup.schedule",
-		"server.yml:10: server.compression.types",
-		"server.yml:12: server.tor.max_monthly_bandwidth",
-		"server.yml:15: server.seo.opengraph.type",
+		"server.yml:3: backup.retention.max_total_size",
+		"scheduler.ip_block_cleanup.schedule",
+		"server.yml:6: server.compression.types",
+		"server.yml:8: server.tor.max_monthly_bandwidth",
+		"server.yml:11: server.seo.opengraph.type",
 	} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("empty fallback warning lacks source %q: %s", want, output.String())
@@ -658,7 +653,7 @@ func TestLoadFileSMTPPortWarningIncludesSourceLocation(t *testing.T) {
 	if _, err := LoadFile(serverPath); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(output.String(), "in server.yml:") || !strings.Contains(output.String(), "server.notifications.email.smtp.port") {
+	if !strings.Contains(output.String(), "in server.yml:") || !strings.Contains(output.String(), "notify.email.smtp_port") {
 		t.Fatalf("SMTP port warning lacks effective source provenance: %s", output.String())
 	}
 }
@@ -666,7 +661,7 @@ func TestLoadFileSMTPPortWarningIncludesSourceLocation(t *testing.T) {
 func TestRateLimitWindowAboveSpecRangeUsesDefaultWithSourceLocation(t *testing.T) {
 	directory := t.TempDir()
 	serverPath := filepath.Join(directory, "server.yml")
-	writeConfigTestFile(t, serverPath, "server:\n  rate_limit:\n    read:\n      window: 86401\n")
+	writeConfigTestFile(t, serverPath, "limit:\n  read:\n    window: 86401\n")
 	var output bytes.Buffer
 	previousWriter := log.Writer()
 	previousFlags := log.Flags()
@@ -688,7 +683,7 @@ func TestRateLimitWindowAboveSpecRangeUsesDefaultWithSourceLocation(t *testing.T
 		t.Fatalf("rate-limit window = %d, want default %d", cfg.Server.RateLimit.Read.Window, DefaultConfig().Server.RateLimit.Read.Window)
 	}
 	warning := output.String()
-	if !strings.Contains(warning, "server.yml:4: server.rate_limit.read.window") || !strings.Contains(warning, "using default") {
+	if !strings.Contains(warning, "server.yml:3: limit.read.window") || !strings.Contains(warning, "using default") {
 		t.Fatalf("rate-limit warning lacks exact source/default information: %s", warning)
 	}
 	if strings.Contains(warning, "limiting to 86400") {

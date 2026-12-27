@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -63,12 +64,23 @@ func (db *DB) CleanupSecurityReports(ctx context.Context, closedBefore time.Time
 }
 
 // ReencryptPGPSecurityReports updates every PGP-encrypted report and commits key metadata atomically.
-func (db *DB) ReencryptPGPSecurityReports(ctx context.Context, reencrypt func([]byte) ([]byte, error), metadata string) error {
+func (db *DB) ReencryptPGPSecurityReports(ctx context.Context, reencrypt func([]byte) ([]byte, error), metadata PGPKeyMetadata) error {
 	if reencrypt == nil {
 		return fmt.Errorf("PGP report re-encryption function is required")
 	}
-	if metadata == "" {
+	if metadata.Fingerprint == "" {
 		return fmt.Errorf("PGP key metadata is required")
+	}
+	if metadata.KeyserversPublished == nil {
+		metadata.KeyserversPublished = map[string]string{}
+	}
+	published, err := json.Marshal(metadata.KeyserversPublished)
+	if err != nil {
+		return fmt.Errorf("encode rotated project PGP keyserver metadata: %w", err)
+	}
+	var lastRotatedAt any
+	if metadata.LastRotatedAt != nil {
+		lastRotatedAt = metadata.LastRotatedAt.UTC().Format(time.RFC3339Nano)
 	}
 	return db.Write(ctx, func(tx *instrumentedTx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT tracking_id,body_enc FROM security_reports WHERE body_alg='pgp' ORDER BY tracking_id`)
@@ -107,7 +119,7 @@ func (db *DB) ReencryptPGPSecurityReports(ctx context.Context, reencrypt func([]
 				return fmt.Errorf("update security report %s: %w", body.trackingID, err)
 			}
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO app_secrets(name,value,updated_at) VALUES('pgp.metadata',?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, metadata, time.Now().UTC().Format(time.RFC3339))
+		_, err = tx.ExecContext(ctx, `INSERT INTO security_pgp_key_metadata(id,fingerprint,created_at,expires_at,last_rotated_at,keyservers_published,revoked) VALUES(1,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET fingerprint=excluded.fingerprint,created_at=excluded.created_at,expires_at=excluded.expires_at,last_rotated_at=excluded.last_rotated_at,keyservers_published=excluded.keyservers_published,revoked=excluded.revoked`, metadata.Fingerprint, metadata.CreatedAt.UTC().Format(time.RFC3339Nano), metadata.ExpiresAt.UTC().Format(time.RFC3339Nano), lastRotatedAt, string(published), metadata.Revoked)
 		if err != nil {
 			return fmt.Errorf("store rotated project PGP metadata: %w", err)
 		}

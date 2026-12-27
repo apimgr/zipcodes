@@ -34,8 +34,14 @@ func TestResolveFallbackHostUsesPART8Order(t *testing.T) {
 }
 
 func TestAbsoluteURLDoesNotGuessAndFormatsIPv6(t *testing.T) {
-	if got := absoluteURL("http", "", "", "", "/server/about"); got != "" {
-		t.Fatalf("unresolved URL = %q, want empty", got)
+	if got := absoluteURL("http", "", "", "", "/server/about"); got != "/server/about" {
+		t.Fatalf("unresolved URL = %q, want a relative path", got)
+	}
+	if got := absoluteURL("http", "", "", "/base", "/server/about"); got != "/base/server/about" {
+		t.Fatalf("unresolved URL with base = %q", got)
+	}
+	if got, ok := buildAbsoluteURL("http", "", "", "", "/server/about"); ok || got != "" {
+		t.Fatalf("unresolved absolute URL = (%q, %v), want empty/false", got, ok)
 	}
 	if got := absoluteURL("https", "2001:4860:4860::8888", "8443", "/base", "/server/about"); got != "https://[2001:4860:4860::8888]:8443/base/server/about" {
 		t.Fatalf("IPv6 absolute URL = %q", got)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/apimgr/zipcodes/src/logging"
@@ -142,6 +143,9 @@ func (db *DB) GetAppSecret(name string) (string, bool, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
+	if err == nil && strings.HasPrefix(value, "enc:v1:") {
+		value, err = decryptMirrorSecret(db.conn.cacheEncryptionKey, value)
+	}
 	return value, err == nil, err
 }
 
@@ -166,7 +170,15 @@ func (db *DB) GetAppSecretUpdatedAt(name string) (time.Time, bool, error) {
 
 // ExportAppSecrets returns every server-owned secret for a verified backup.
 func (db *DB) ExportAppSecrets() (secrets map[string]string, err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	return db.ExportAppSecretsContext(context.Background())
+}
+
+// ExportAppSecretsContext exports app secrets within a bounded caller context.
+func (db *DB) ExportAppSecretsContext(parent context.Context) (secrets map[string]string, err error) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	rows, err := db.conn.QueryContext(ctx, `SELECT name,value FROM app_secrets ORDER BY name`)
 	if err != nil {
@@ -178,6 +190,12 @@ func (db *DB) ExportAppSecrets() (secrets map[string]string, err error) {
 		var name, value string
 		if err := rows.Scan(&name, &value); err != nil {
 			return nil, err
+		}
+		if db.conn.isDegraded() {
+			value, err = decryptMirrorSecret(db.conn.cacheEncryptionKey, value)
+			if err != nil {
+				return nil, fmt.Errorf("decrypt mirrored application secret %s: %w", name, err)
+			}
 		}
 		secrets[name] = value
 	}

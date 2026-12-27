@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -76,6 +77,12 @@ func TestHTTPRedirectMiddlewareExemptions(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, tc.url, nil)
 			request.Host = tc.host
 			request.RemoteAddr = tc.remoteAddr
+			switch tc.name {
+			case "tor":
+				request = request.WithContext(context.WithValue(request.Context(), torRequestKey{}, tc.host))
+			case "i2p":
+				request = request.WithContext(context.WithValue(request.Context(), i2pRequestKey{}, tc.host))
+			}
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
 			if !called || response.Code != http.StatusNoContent {

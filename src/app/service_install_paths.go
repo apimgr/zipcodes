@@ -58,7 +58,7 @@ func systemdDatabaseDirectory(cfg config.ServerConfig, dataDir string) (string, 
 	}
 	if databaseURL == "" {
 		if driver != "sqlite" {
-			return "", "", fmt.Errorf("systemd cannot resolve a local database path for driver %q without server.database.url", driver)
+			return "", "", fmt.Errorf("systemd cannot resolve a local database path for driver %q without db.url", driver)
 		}
 		directory := paths.GetDatabaseDir(dataDir)
 		directory, err := systemdAbsolutePath(directory)
@@ -69,19 +69,16 @@ func systemdDatabaseDirectory(cfg config.ServerConfig, dataDir string) (string, 
 	}
 	parsed, err := url.Parse(databaseURL)
 	if err != nil {
-		return "", "", fmt.Errorf("parse server.database.url for systemd: invalid URL")
+		return "", "", fmt.Errorf("parse db.url for systemd: invalid URL")
 	}
-	if driver == "libsql" {
-		if parsed.Scheme != "libsql" && parsed.Scheme != "https" && parsed.Scheme != "http" {
-			return "", "", fmt.Errorf("systemd cannot resolve local storage for server.database.url scheme %q", parsed.Scheme)
+	if driver == "libsql" || driver == "postgres" || driver == "mysql" || driver == "sqlserver" {
+		if !validSystemdRemoteDatabaseURL(driver, parsed.Scheme) {
+			return "", "", fmt.Errorf("systemd cannot resolve local storage for db.url scheme %q", parsed.Scheme)
 		}
 		cache := cfg.Server.Database.Cache
-		if !cache.Enabled {
-			return "", "", nil
-		}
 		cachePath := strings.TrimSpace(cache.Path)
 		if cachePath == "" {
-			directory := paths.GetDatabaseDir(dataDir)
+			directory := filepath.Join(dataDir, "db")
 			directory, err = systemdAbsolutePath(directory)
 			if err != nil {
 				return "", "", fmt.Errorf("resolve remote database cache directory: %w", err)
@@ -91,7 +88,7 @@ func systemdDatabaseDirectory(cfg config.ServerConfig, dataDir string) (string, 
 		cachePath = strings.ReplaceAll(cachePath, "${DATA_DIR}", dataDir)
 		cachePath = strings.ReplaceAll(cachePath, "${data_dir}", dataDir)
 		if strings.Contains(cachePath, "$") {
-			return "", "", fmt.Errorf("systemd cannot resolve environment variables in server.database.cache.path except DATA_DIR")
+			return "", "", fmt.Errorf("systemd cannot resolve environment variables in db.cache.path except DATA_DIR")
 		}
 		cachePath, err = systemdAbsolutePath(cachePath)
 		if err != nil {
@@ -112,7 +109,7 @@ func systemdDatabaseDirectory(cfg config.ServerConfig, dataDir string) (string, 
 			return "", "", fmt.Errorf("systemd cannot resolve an empty SQLite file URL path")
 		}
 	default:
-		return "", "", fmt.Errorf("systemd cannot resolve server.database.url scheme %q as a SQLite path", parsed.Scheme)
+		return "", "", fmt.Errorf("systemd cannot resolve db.url scheme %q as a SQLite path", parsed.Scheme)
 	}
 	if databasePath == ":memory:" {
 		return "", "", nil
@@ -124,6 +121,21 @@ func systemdDatabaseDirectory(cfg config.ServerConfig, dataDir string) (string, 
 	return filepath.Dir(databasePath), "", nil
 }
 
+func validSystemdRemoteDatabaseURL(driver, scheme string) bool {
+	switch driver {
+	case "libsql":
+		return scheme == "libsql" || scheme == "https" || scheme == "http"
+	case "postgres":
+		return scheme == "" || scheme == "postgres" || scheme == "postgresql"
+	case "mysql":
+		return scheme == "mysql" || scheme == "mariadb"
+	case "sqlserver":
+		return scheme == "" || scheme == "sqlserver" || scheme == "mssql"
+	default:
+		return false
+	}
+}
+
 func systemdAbsolutePath(path string) (string, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -132,5 +144,5 @@ func systemdAbsolutePath(path string) (string, error) {
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(string(filepath.Separator), path)
 	}
-	return filepath.Clean(path), nil
+	return paths.ResolveAppFileTarget(filepath.Clean(path))
 }

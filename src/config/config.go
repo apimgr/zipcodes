@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -36,7 +37,14 @@ type ServerConfig struct {
 	Lang        string               `yaml:"lang"`
 	Output      *OutputConfig        `yaml:"output,omitempty"`
 	Server      ServerSettingsConfig `yaml:"server"`
+	Database    DatabaseConfig       `yaml:"db"`
+	Log         LoggingConfig        `yaml:"log"`
+	Limit       RateLimitConfig      `yaml:"limit"`
+	Metrics     MetricsConfig        `yaml:"metrics"`
+	Scheduler   SchedulerConfig      `yaml:"scheduler"`
+	Notify      NotifyConfig         `yaml:"notify"`
 	Data        DataConfig           `yaml:"data"`
+	Backup      BackupConfig         `yaml:"backup"`
 	CLI         CLIConfig            `yaml:"cli"`
 	Secrets     SecretsConfig        `yaml:"-"`
 	WebUI       WebUIConfig          `yaml:"-"`
@@ -44,6 +52,81 @@ type ServerConfig struct {
 	WebSecurity WebSecurityConfig    `yaml:"-"`
 	Web         WebConfig            `yaml:"web"`
 	Runtime     RuntimeOptions       `yaml:"-"`
+}
+
+type serverConfigYAML ServerConfig
+
+func (cfg ServerConfig) MarshalYAML() (any, error) {
+	encoded := serverConfigYAML(cfg)
+	encoded.Log = cfg.Server.Logs
+	encoded.Database = cfg.Server.Database
+	encoded.Limit = cfg.Server.RateLimit
+	encoded.Metrics = cfg.Server.Metrics
+	encoded.Scheduler = cfg.Server.Scheduler
+	encoded.Notify = notifyConfigFromRuntime(cfg.Server.Notifications)
+	encoded.Log.Defaults = LogDefaultsConfig{}
+	encoded.Log.Remote = RemoteLogConfig{}
+	encoded.Log.Syslog = cfg.Server.Logs.Remote.Syslog
+	encoded.Metrics.Loki = metricsLokiFromRuntime(cfg.Server.Logs.Remote.Loki, cfg.Server.Metrics.Loki)
+	encoded.Metrics.AllowUnauthenticated = cfg.Server.Metrics.Auth.AllowUnauthenticated
+	return encoded, nil
+}
+
+func (cfg *ServerConfig) UnmarshalYAML(node *yaml.Node) error {
+	var decoded serverConfigYAML
+	if err := node.Decode(&decoded); err != nil {
+		return err
+	}
+	*cfg = ServerConfig(decoded)
+	if !yamlMappingHasKey(node, "scheduler") {
+		if serverNode := yamlMappingValue(node, "server"); serverNode != nil {
+			if legacyScheduler := yamlMappingValue(serverNode, "scheduler"); legacyScheduler != nil {
+				if err := legacyScheduler.Decode(&cfg.Scheduler); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	cfg.Server.Logs = cfg.Log
+	cfg.Server.Database = cfg.Database
+	cfg.Server.RateLimit = cfg.Limit
+	cfg.Server.Metrics = cfg.Metrics
+	cfg.Server.Scheduler = cfg.Scheduler
+	cfg.Server.Notifications = runtimeNotificationsFromConfig(cfg.Notify)
+	if !yamlMappingHasKey(node, "notify") {
+		if serverNode := yamlMappingValue(node, "server"); serverNode != nil {
+			if legacyNotify := yamlMappingValue(serverNode, "notifications"); legacyNotify != nil {
+				if err := legacyNotify.Decode(&cfg.Server.Notifications); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	cfg.Server.Metrics.Auth.AllowUnauthenticated = cfg.Metrics.AllowUnauthenticated
+	cfg.Server.Logs.Remote.Syslog = cfg.Log.Syslog
+	cfg.Server.Logs.Remote.Loki = runtimeLokiFromMetrics(cfg.Metrics.Loki)
+	cfg.Server.Logs.Defaults = LogDefaultsConfig{
+		Custom: cfg.Log.Custom,
+		Rotate: cfg.Log.Rotate,
+		Keep:   cfg.Log.Keep,
+	}
+	return nil
+}
+
+func yamlMappingHasKey(node *yaml.Node, key string) bool {
+	return yamlMappingValue(node, key) != nil
+}
+
+func yamlMappingValue(node *yaml.Node, key string) *yaml.Node {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil
+	}
+	for index := 0; index+1 < len(node.Content); index += 2 {
+		if node.Content[index].Value == key {
+			return node.Content[index+1]
+		}
+	}
+	return nil
 }
 
 // OutputConfig controls formatting of the server process's terminal output.
@@ -99,13 +182,32 @@ type CLIBinaryDownloadConfig struct {
 // WebConfig contains public web endpoint configuration.
 type WebConfig struct {
 	UI            WebUIConfig            `yaml:"ui"`
+	CSRF          WebCSRFConfig          `yaml:"csrf"`
 	Robots        WebRobotsConfig        `yaml:"robots"`
 	Security      WebPGPSecurityConfig   `yaml:"security"`
+	LLMs          WebLLMsConfig          `yaml:"llms"`
 	Announcements WebAnnouncementsConfig `yaml:"announcements"`
 	HSTS          WebHSTSConfig          `yaml:"hsts"`
 	Reports       WebReportsConfig       `yaml:"reports"`
 	CSP           WebCSPConfig           `yaml:"csp"`
 	Headers       WebHeadersConfig       `yaml:"headers"`
+}
+
+type WebCSRFConfig struct {
+	Enabled     bool     `yaml:"enabled"`
+	Secure      string   `yaml:"secure"`
+	ExemptPaths []string `yaml:"exempt_paths"`
+}
+
+type WebLLMsConfig struct {
+	IncludeEndpoints bool                   `yaml:"include_endpoints"`
+	IncludeSchemas   bool                   `yaml:"include_schemas"`
+	CustomSections   []WebLLMsCustomSection `yaml:"custom_sections"`
+}
+
+type WebLLMsCustomSection struct {
+	Title   string `yaml:"title"`
+	Content string `yaml:"content"`
 }
 
 type WebHSTSConfig struct {
@@ -289,15 +391,14 @@ type OperatorContent struct {
 // ServerSettingsConfig contains server-related settings
 type ServerSettingsConfig struct {
 	I18N           InternationalizationConfig `yaml:"i18n"`
-	Database       DatabaseConfig             `yaml:"database"`
+	Database       DatabaseConfig             `yaml:"-"`
 	Cache          CacheConfig                `yaml:"cache"`
 	Branding       BrandingConfig             `yaml:"branding"`
 	SEO            SEOConfig                  `yaml:"seo"`
 	CORS           CORSConfig                 `yaml:"cors"`
-	Backup         BackupConfig               `yaml:"backup"`
 	Restore        RestoreConfig              `yaml:"restore"`
 	Compliance     ComplianceConfig           `yaml:"compliance"`
-	Scheduler      SchedulerConfig            `yaml:"scheduler"`
+	Scheduler      SchedulerConfig            `yaml:"-"`
 	SSL            SSLConfig                  `yaml:"ssl"`
 	Maintenance    MaintenanceConfig          `yaml:"maintenance"`
 	Update         UpdateConfig               `yaml:"update"`
@@ -306,7 +407,7 @@ type ServerSettingsConfig struct {
 	FQDN           string                     `yaml:"fqdn"`
 	Host           string                     `yaml:"host"`
 	Address        string                     `yaml:"address"`
-	PIDFile        bool                       `yaml:"pidfile"`
+	PIDFile        bool                       `yaml:"pid"`
 	Daemonize      bool                       `yaml:"daemonize"`
 	TrustedProxies TrustedProxiesConfig       `yaml:"trusted_proxies"`
 	Mode           string                     `yaml:"mode"`
@@ -317,16 +418,16 @@ type ServerSettingsConfig struct {
 	GeoIP          GeoIPConfig                `yaml:"geoip"`
 	Tor            TorConfig                  `yaml:"tor"`
 	I2P            I2PConfig                  `yaml:"i2p"`
-	RateLimit      RateLimitConfig            `yaml:"rate_limit"`
-	Metrics        MetricsConfig              `yaml:"metrics"`
+	RateLimit      RateLimitConfig            `yaml:"-"`
+	Metrics        MetricsConfig              `yaml:"-"`
 	Healthz        HealthzConfig              `yaml:"healthz"`
 	Tokens         TokensConfig               `yaml:"tokens"`
 	Pages          PagesConfig                `yaml:"pages"`
-	Notifications  ServerNotificationsConfig  `yaml:"notifications"`
+	Notifications  ServerNotificationsConfig  `yaml:"-"`
 	Contact        ServerContactConfig        `yaml:"contact"`
 	Privacy        PrivacyConfig              `yaml:"privacy"`
 	Tracking       AnalyticsTrackingConfig    `yaml:"tracking"`
-	Logs           LoggingConfig              `yaml:"logs"`
+	Logs           LoggingConfig              `yaml:"-"`
 	Security       SecurityConfig             `yaml:"security"`
 }
 
@@ -342,17 +443,19 @@ type InternationalizationConfig struct {
 }
 
 type DatabaseConfig struct {
-	Driver string              `yaml:"driver"`
-	URL    string              `yaml:"url"`
-	Pool   DatabasePoolConfig  `yaml:"pool"`
-	Cache  DatabaseCacheConfig `yaml:"cache"`
+	Driver  string              `yaml:"driver"`
+	URL     string              `yaml:"url"`
+	SSLMode string              `yaml:"sslmode"`
+	SSLCA   string              `yaml:"ssl_ca"`
+	SSLCert string              `yaml:"ssl_cert"`
+	SSLKey  string              `yaml:"ssl_key"`
+	Pool    DatabasePoolConfig  `yaml:"pool"`
+	Cache   DatabaseCacheConfig `yaml:"cache"`
 }
 
 type DatabaseCacheConfig struct {
-	Enabled      bool   `yaml:"enabled"`
 	Path         string `yaml:"path"`
 	SyncInterval string `yaml:"sync_interval"`
-	OfflineMode  bool   `yaml:"offline_mode"`
 	MaxAge       string `yaml:"max_age"`
 }
 
@@ -396,6 +499,12 @@ func NormalizeDatabaseDriver(driver string) string {
 		return "sqlite"
 	case "libsql", "turso":
 		return "libsql"
+	case "postgres", "postgresql", "pgsql":
+		return "postgres"
+	case "mysql", "mariadb":
+		return "mysql"
+	case "mssql", "sqlserver":
+		return "sqlserver"
 	default:
 		return strings.ToLower(strings.TrimSpace(driver))
 	}
@@ -403,20 +512,29 @@ func NormalizeDatabaseDriver(driver string) string {
 
 func databaseDriverOrDefault(driver, fallback string) string {
 	normalized := NormalizeDatabaseDriver(driver)
-	if normalized == "sqlite" || normalized == "libsql" {
+	if supportedDatabaseDriver(normalized) {
 		return normalized
 	}
-	logConfigValidationWarning("Warning: invalid server.database.driver; using default %q", fallback)
+	logConfigValidationWarning("Warning: invalid db.driver; using default %q", fallback)
 	return fallback
 }
 
 func databaseDriverFromEnvironmentOrDefaultNamed(driver, fallback, variable string) string {
 	normalized := NormalizeDatabaseDriver(driver)
-	if normalized == "sqlite" || normalized == "libsql" {
+	if supportedDatabaseDriver(normalized) {
 		return normalized
 	}
 	log.Printf("Warning: invalid %s; using default %q", variable, fallback)
 	return fallback
+}
+
+func supportedDatabaseDriver(driver string) bool {
+	switch driver {
+	case "sqlite", "libsql", "postgres", "mysql", "sqlserver":
+		return true
+	default:
+		return false
+	}
 }
 
 type databaseEnvironment struct {
@@ -511,6 +629,7 @@ type UpdateConfig struct {
 }
 
 type BackupConfig struct {
+	Dir       string                `yaml:"dir,omitempty"`
 	Retention BackupRetentionConfig `yaml:"retention"`
 }
 
@@ -546,7 +665,54 @@ type ComplianceConfig struct {
 type SchedulerConfig struct {
 	Timezone      string                         `yaml:"timezone"`
 	CatchUpWindow string                         `yaml:"catch_up_window"`
-	Tasks         map[string]ScheduledTaskConfig `yaml:"tasks"`
+	Tasks         map[string]ScheduledTaskConfig `yaml:"-"`
+}
+
+func (cfg SchedulerConfig) MarshalYAML() (any, error) {
+	values := make(map[string]any, len(cfg.Tasks)+2)
+	values["timezone"] = cfg.Timezone
+	values["catch_up_window"] = cfg.CatchUpWindow
+	for name, task := range cfg.Tasks {
+		values[name] = task
+	}
+	return values, nil
+}
+
+func (cfg *SchedulerConfig) UnmarshalYAML(node *yaml.Node) error {
+	var values map[string]yaml.Node
+	if err := node.Decode(&values); err != nil {
+		return err
+	}
+	var decoded SchedulerConfig
+	decoded.Tasks = make(map[string]ScheduledTaskConfig)
+	for name, value := range values {
+		switch name {
+		case "timezone":
+			if err := value.Decode(&decoded.Timezone); err != nil {
+				return err
+			}
+		case "catch_up_window":
+			if err := value.Decode(&decoded.CatchUpWindow); err != nil {
+				return err
+			}
+		case "tasks":
+			var tasks map[string]ScheduledTaskConfig
+			if err := value.Decode(&tasks); err != nil {
+				return err
+			}
+			for taskName, task := range tasks {
+				decoded.Tasks[taskName] = task
+			}
+		default:
+			var task ScheduledTaskConfig
+			if err := value.Decode(&task); err != nil {
+				return err
+			}
+			decoded.Tasks[name] = task
+		}
+	}
+	*cfg = decoded
+	return nil
 }
 
 type ScheduledTaskConfig struct {
@@ -761,6 +927,76 @@ type EmailEventsConfig struct {
 	UpdateStaged     bool `yaml:"update_staged"`
 }
 
+type NotifyConfig struct {
+	WebUI         WebUINotificationConfig         `yaml:"webui"`
+	Email         NotifyEmailConfig               `yaml:"email"`
+	DatabaseError DatabaseErrorNotificationConfig `yaml:"database_error"`
+	DiskLow       DiskLowNotificationConfig       `yaml:"disk_low"`
+}
+
+type NotifyEmailConfig struct {
+	SMTPHost               string `yaml:"smtp_host"`
+	SMTPPort               int    `yaml:"smtp_port"`
+	SMTPUsername           string `yaml:"smtp_username"`
+	SMTPTLS                string `yaml:"smtp_tls"`
+	FromName               string `yaml:"from_name"`
+	FromEmail              string `yaml:"from_email"`
+	ReplyTo                string `yaml:"reply_to"`
+	EventsStartup          bool   `yaml:"events_startup"`
+	EventsShutdown         bool   `yaml:"events_shutdown"`
+	EventsBackupComplete   bool   `yaml:"events_backup_complete"`
+	EventsBackupFailed     bool   `yaml:"events_backup_failed"`
+	EventsSSLExpiring      bool   `yaml:"events_ssl_expiring"`
+	EventsSSLRenewed       bool   `yaml:"events_ssl_renewed"`
+	EventsSSLRenewalFailed bool   `yaml:"events_ssl_renewal_failed"`
+	EventsSecurityAlert    bool   `yaml:"events_security_alert"`
+	EventsIPBlocked        bool   `yaml:"events_ip_blocked"`
+	EventsSchedulerError   bool   `yaml:"events_scheduler_error"`
+	EventsUpdateAvailable  bool   `yaml:"events_update_available"`
+	EventsUpdateInstalled  bool   `yaml:"events_update_installed"`
+	EventsUpdateFailed     bool   `yaml:"events_update_failed"`
+	EventsUpdateStaged     bool   `yaml:"events_update_staged"`
+}
+
+func notifyConfigFromRuntime(value ServerNotificationsConfig) NotifyConfig {
+	events := value.Email.Events
+	return NotifyConfig{
+		WebUI: value.WebUI, DatabaseError: value.DatabaseError, DiskLow: value.DiskLow,
+		Email: NotifyEmailConfig{
+			SMTPHost: value.Email.SMTP.Host, SMTPPort: value.Email.SMTP.Port,
+			SMTPUsername: value.Email.SMTP.Username, SMTPTLS: value.Email.SMTP.TLS,
+			FromName: value.Email.From.Name, FromEmail: value.Email.From.Email, ReplyTo: value.Email.ReplyTo,
+			EventsStartup: events.Startup, EventsShutdown: events.Shutdown,
+			EventsBackupComplete: events.BackupComplete, EventsBackupFailed: events.BackupFailed,
+			EventsSSLExpiring: events.SSLExpiring, EventsSSLRenewed: events.SSLRenewed,
+			EventsSSLRenewalFailed: events.SSLRenewalFailed, EventsSecurityAlert: events.SecurityAlert,
+			EventsIPBlocked: events.IPBlocked, EventsSchedulerError: events.SchedulerError,
+			EventsUpdateAvailable: events.UpdateAvailable, EventsUpdateInstalled: events.UpdateInstalled,
+			EventsUpdateFailed: events.UpdateFailed, EventsUpdateStaged: events.UpdateStaged,
+		},
+	}
+}
+
+func runtimeNotificationsFromConfig(value NotifyConfig) ServerNotificationsConfig {
+	email := value.Email
+	return ServerNotificationsConfig{
+		WebUI: value.WebUI, DatabaseError: value.DatabaseError, DiskLow: value.DiskLow,
+		Email: EmailNotificationConfig{
+			SMTP: SMTPConfig{Host: email.SMTPHost, Port: email.SMTPPort, Username: email.SMTPUsername, TLS: email.SMTPTLS},
+			From: EmailSenderConfig{Name: email.FromName, Email: email.FromEmail}, ReplyTo: email.ReplyTo,
+			Events: EmailEventsConfig{
+				Startup: email.EventsStartup, Shutdown: email.EventsShutdown,
+				BackupComplete: email.EventsBackupComplete, BackupFailed: email.EventsBackupFailed,
+				SSLExpiring: email.EventsSSLExpiring, SSLRenewed: email.EventsSSLRenewed,
+				SSLRenewalFailed: email.EventsSSLRenewalFailed, SecurityAlert: email.EventsSecurityAlert,
+				IPBlocked: email.EventsIPBlocked, SchedulerError: email.EventsSchedulerError,
+				UpdateAvailable: email.EventsUpdateAvailable, UpdateInstalled: email.EventsUpdateInstalled,
+				UpdateFailed: email.EventsUpdateFailed, UpdateStaged: email.EventsUpdateStaged,
+			},
+		},
+	}
+}
+
 type ServerContactConfig struct {
 	Admin    ContactRoleConfig `yaml:"admin"`
 	Security ContactRoleConfig `yaml:"security"`
@@ -862,23 +1098,10 @@ type TorConfig struct {
 }
 
 type SecurityConfig struct {
-	Allowlist      []AllowlistEntry      `yaml:"allowlist"`
-	BlockedIPs     []AllowlistEntry      `yaml:"blocked_ips"`
-	AbuseDetection AbuseDetectionConfig  `yaml:"abuse_detection"`
-	Blocklists     BlocklistsConfig      `yaml:"blocklists"`
-	Reports        SecurityReportsConfig `yaml:"reports"`
-}
-
-type AbuseDetectionConfig struct {
-	RequestFlood RequestFloodConfig `yaml:"request_flood"`
-	AutoBlockIP  bool               `yaml:"auto_block_ip"`
-	AutoAlert    bool               `yaml:"auto_alert"`
-}
-
-type RequestFloodConfig struct {
-	Multiplier    int    `yaml:"multiplier"`
-	Window        string `yaml:"window"`
-	BlockDuration string `yaml:"block_duration"`
+	Allowlist  []AllowlistEntry      `yaml:"allowlist"`
+	BlockedIPs []AllowlistEntry      `yaml:"blocked_ips"`
+	Blocklists BlocklistsConfig      `yaml:"blocklists"`
+	Reports    SecurityReportsConfig `yaml:"reports"`
 }
 
 type BlocklistsConfig struct {
@@ -939,14 +1162,15 @@ type AuthFailureRateLimitRule struct {
 
 // MetricsConfig controls internal Prometheus, Grafana, and Loki endpoints.
 type MetricsConfig struct {
-	Enabled         bool        `yaml:"enabled"`
-	Root            MetricsRoot `yaml:"root"`
-	Auth            MetricsAuth `yaml:"auth"`
-	IncludeSystem   bool        `yaml:"include_system"`
-	IncludeRuntime  bool        `yaml:"include_runtime"`
-	Loki            MetricsLoki `yaml:"loki"`
-	DurationBuckets []float64   `yaml:"duration_buckets"`
-	SizeBuckets     []float64   `yaml:"size_buckets"`
+	Enabled              bool        `yaml:"enabled"`
+	Root                 MetricsRoot `yaml:"root"`
+	Auth                 MetricsAuth `yaml:"-"`
+	AllowUnauthenticated bool        `yaml:"allow_unauthenticated"`
+	IncludeSystem        bool        `yaml:"include_system"`
+	IncludeRuntime       bool        `yaml:"include_runtime"`
+	Loki                 MetricsLoki `yaml:"loki"`
+	DurationBuckets      []float64   `yaml:"duration_buckets"`
+	SizeBuckets          []float64   `yaml:"size_buckets"`
 }
 
 type MetricsRoot struct {
@@ -958,33 +1182,64 @@ type MetricsAuth struct {
 }
 
 type MetricsLoki struct {
-	MaxEntries int    `yaml:"max_entries"`
-	MaxAge     string `yaml:"max_age"`
+	MaxEntries  int    `yaml:"max_entries"`
+	MaxAge      string `yaml:"max_age"`
+	URL         string `yaml:"url"`
+	Enabled     bool   `yaml:"enabled"`
+	Debug       bool   `yaml:"debug"`
+	Tenant      string `yaml:"tenant"`
+	Environment string `yaml:"environment"`
+}
+
+func metricsLokiFromRuntime(source LokiLogConfig, current MetricsLoki) MetricsLoki {
+	current.URL = source.PushURL
+	current.Enabled = source.Enabled
+	current.Debug = source.Debug
+	current.Tenant = source.TenantID
+	current.Environment = source.Environment
+	return current
+}
+
+func runtimeLokiFromMetrics(source MetricsLoki) LokiLogConfig {
+	defaults := DefaultConfig().Server.Logs.Remote.Loki
+	defaults.Enabled = source.Enabled
+	defaults.PushURL = source.URL
+	defaults.Debug = source.Debug
+	defaults.TenantID = source.Tenant
+	defaults.Environment = source.Environment
+	return defaults
 }
 
 // LoggingConfig contains logging settings
 type LoggingConfig struct {
-	Level    string            `yaml:"level"`
-	Defaults LogDefaultsConfig `yaml:"defaults"`
-	Access   LogFileConfig     `yaml:"access"`
-	Server   LogFileConfig     `yaml:"server"`
-	Error    LogFileConfig     `yaml:"error"`
-	Audit    LogFileConfig     `yaml:"audit"`
-	Security LogFileConfig     `yaml:"security"`
-	Debug    LogFileConfig     `yaml:"debug"`
-	Remote   RemoteLogConfig   `yaml:"remote"`
+	Dir      string             `yaml:"dir"`
+	Level    string             `yaml:"level"`
+	Compress bool               `yaml:"compress"`
+	Custom   string             `yaml:"custom"`
+	Rotate   string             `yaml:"rotate"`
+	Keep     string             `yaml:"keep"`
+	Defaults LogDefaultsConfig  `yaml:"-"`
+	Access   LogFileConfig      `yaml:"access"`
+	Server   LogFileConfig      `yaml:"server"`
+	Error    LogFileConfig      `yaml:"error"`
+	Audit    LogFileConfig      `yaml:"audit"`
+	Security LogFileConfig      `yaml:"security"`
+	Debug    LogFileConfig      `yaml:"debug"`
+	Remote   RemoteLogConfig    `yaml:"-"`
+	Syslog   RemoteSyslogConfig `yaml:"syslog"`
 }
 
 type RemoteLogConfig struct {
-	IncludeDebug bool               `yaml:"include_debug"`
-	Loki         LokiLogConfig      `yaml:"loki"`
-	Syslog       RemoteSyslogConfig `yaml:"syslog"`
+	Loki   LokiLogConfig      `yaml:"loki"`
+	Syslog RemoteSyslogConfig `yaml:"syslog"`
 }
 
 type LokiLogConfig struct {
 	Enabled       bool              `yaml:"enabled"`
 	PushURL       string            `yaml:"push_url"`
+	Debug         bool              `yaml:"debug"`
 	TenantID      string            `yaml:"tenant_id"`
+	Environment   string            `yaml:"environment"`
 	Auth          LokiLogAuthConfig `yaml:"auth"`
 	Labels        map[string]string `yaml:"labels"`
 	BatchSize     int               `yaml:"batch_size"`
@@ -1000,13 +1255,17 @@ type LokiLogAuthConfig struct {
 }
 
 type RemoteSyslogConfig struct {
-	Enabled       bool                  `yaml:"enabled"`
-	Address       string                `yaml:"address"`
-	Transport     string                `yaml:"transport"`
-	AppName       string                `yaml:"app_name"`
-	Facility      string                `yaml:"facility"`
-	QueueCapacity int                   `yaml:"-"`
-	TLS           RemoteSyslogTLSConfig `yaml:"tls"`
+	Enabled       bool   `yaml:"enabled"`
+	ForwardDebug  bool   `yaml:"forward_debug"`
+	Address       string `yaml:"address"`
+	Transport     string `yaml:"transport"`
+	AppName       string `yaml:"app_name"`
+	Facility      string `yaml:"facility"`
+	QueueCapacity int    `yaml:"queue_capacity"`
+	TLSVerifyPeer bool   `yaml:"tls_verify_peer"`
+	TLSCAFile     string `yaml:"tls_ca_file"`
+	TLSClientCert string `yaml:"tls_client_cert_file"`
+	TLSClientKey  string `yaml:"tls_client_key_file"`
 }
 
 type RemoteSyslogTLSConfig struct {
@@ -1026,14 +1285,21 @@ type LogDefaultsConfig struct {
 // LogFileConfig configures one server log stream.
 type LogFileConfig struct {
 	Enabled          bool            `yaml:"enabled"`
-	Filename         string          `yaml:"filename"`
-	Format           string          `yaml:"format"`
+	Filename         string          `yaml:"file"`
+	Format           string          `yaml:"type"`
 	Rotate           string          `yaml:"rotate"`
 	Keep             string          `yaml:"keep"`
-	Compress         bool            `yaml:"compress"`
+	Compress         *bool           `yaml:"compress"`
 	Group            string          `yaml:"group"`
 	Events           map[string]bool `yaml:"events"`
 	IncludeUserAgent bool            `yaml:"include_user_agent"`
+}
+
+func EffectiveLogCompression(logs LoggingConfig, file LogFileConfig) bool {
+	if file.Compress != nil {
+		return *file.Compress
+	}
+	return logs.Compress
 }
 
 // WebUIConfig contains web UI settings
@@ -1090,29 +1356,29 @@ func DefaultConfig() *ServerConfig {
 			},
 			CORS:          CORSConfig{AllowedOrigins: []string{"*"}, AllowCredentials: true, MaxAge: 86400},
 			SSL:           SSLConfig{LetsEncrypt: LetsEncryptConfig{Domains: []string{}}},
-			Backup:        BackupConfig{Retention: BackupRetentionConfig{MaxBackups: 1, MaxTotalSize: "10%"}},
 			Notifications: ServerNotificationsConfig{WebUI: WebUINotificationConfig{Position: "top-right", Duration: 3, WarningDuration: 5}, Email: EmailNotificationConfig{SMTP: SMTPConfig{Port: 587, TLS: "auto"}, Events: EmailEventsConfig{BackupFailed: true, SSLExpiring: true, SSLRenewalFailed: true, SecurityAlert: true, IPBlocked: false, SchedulerError: true, UpdateInstalled: true, UpdateFailed: true, UpdateStaged: true}}, DatabaseError: DatabaseErrorNotificationConfig{Enabled: true, Failures: 3, Repeat: "24h"}, DiskLow: DiskLowNotificationConfig{Enabled: true, ThresholdPercent: 85, Repeat: "24h"}},
 			Restore:       RestoreConfig{MaxArchiveSize: "20GB", MaxExpandedSize: "50GB", MaxFiles: 1000000, MaxPathLength: 4096},
 			Scheduler: SchedulerConfig{Timezone: "America/New_York", CatchUpWindow: "1h", Tasks: map[string]ScheduledTaskConfig{
-				"backup_daily":      {Enabled: true, Schedule: "0 2 * * *"},
-				"backup_hourly":     {Enabled: false, Schedule: "@hourly"},
-				"blocklist_update":  {Enabled: true, Schedule: "0 4 * * *", RetryOnFail: true, RetryDelay: "1h"},
-				"cve_update":        {Enabled: true, Schedule: "0 5 * * *", RetryOnFail: true, RetryDelay: "1h"},
-				"database_check":    {Enabled: true, Schedule: "@every 1m"},
-				"disk_check":        {Enabled: true, Schedule: "@every 5m"},
-				"geoip_update":      {Enabled: true, Schedule: "0 3 * * 0"},
-				"healthcheck_self":  {Enabled: true, Schedule: "@every 5m"},
-				"health_probe":      {Enabled: true, Schedule: "@every 30s"},
-				"ip_block_cleanup":  {Enabled: true, Schedule: "@every 1m"},
-				"i2p_health":        {Enabled: true, Schedule: "@every 10m"},
-				"keyserver_retry":   {Enabled: true, Schedule: "@every 15m"},
-				"log_rotation":      {Enabled: true, Schedule: "0 0 * * *"},
-				"public_ip_refresh": {Enabled: true, Schedule: "@every 12h"},
-				"security_cleanup":  {Enabled: true, Schedule: "30 3 * * *"},
-				"ssl_renewal":       {Enabled: true, Schedule: "0 3 * * *"},
-				"token_cleanup":     {Enabled: true, Schedule: "@every 15m"},
-				"tor_health":        {Enabled: true, Schedule: "@every 10m"},
-				"update_check":      {Enabled: true, Schedule: "0 6 * * *"},
+				"backup_daily":        {Enabled: true, Schedule: "0 2 * * *"},
+				"backup_hourly":       {Enabled: false, Schedule: "@hourly"},
+				"blocklist_update":    {Enabled: true, Schedule: "0 4 * * *", RetryOnFail: true, RetryDelay: "1h"},
+				"cookie_key_rotation": {Enabled: true, Schedule: "20 3 * * *"},
+				"cve_update":          {Enabled: true, Schedule: "0 5 * * *", RetryOnFail: true, RetryDelay: "5m"},
+				"database_check":      {Enabled: true, Schedule: "@every 1m"},
+				"disk_check":          {Enabled: true, Schedule: "@every 5m"},
+				"geoip_update":        {Enabled: true, Schedule: "0 3 * * 0"},
+				"healthcheck_self":    {Enabled: true, Schedule: "@every 5m"},
+				"health_probe":        {Enabled: true, Schedule: "@every 30s"},
+				"ip_block_cleanup":    {Enabled: true, Schedule: "@every 1m"},
+				"i2p_health":          {Enabled: true, Schedule: "@every 10m"},
+				"keyserver_retry":     {Enabled: true, Schedule: "@every 15m"},
+				"log_rotation":        {Enabled: true, Schedule: "0 0 * * *"},
+				"public_ip_refresh":   {Enabled: true, Schedule: "@every 12h"},
+				"security_cleanup":    {Enabled: true, Schedule: "30 3 * * *"},
+				"ssl_renewal":         {Enabled: true, Schedule: "0 3 * * *"},
+				"token_cleanup":       {Enabled: true, Schedule: "@every 15m"},
+				"tor_health":          {Enabled: true, Schedule: "@every 10m"},
+				"update_check":        {Enabled: true, Schedule: "0 6 * * *"},
 			}},
 			Maintenance: MaintenanceConfig{
 				SelfHealing: SelfHealingConfig{RetryInterval: "30s", MaxAttempts: 0},
@@ -1173,6 +1439,9 @@ func DefaultConfig() *ServerConfig {
 			},
 			Logs: LoggingConfig{
 				Level:    "",
+				Custom:   "",
+				Rotate:   "weekly,50MB",
+				Keep:     "none",
 				Defaults: LogDefaultsConfig{Rotate: "weekly,50MB", Keep: "none"},
 				Access:   LogFileConfig{Format: "apache", Rotate: "monthly"},
 				Server:   LogFileConfig{Format: "text"},
@@ -1184,10 +1453,10 @@ func DefaultConfig() *ServerConfig {
 				Debug:    LogFileConfig{Format: "text"},
 				Remote: RemoteLogConfig{
 					Loki:   LokiLogConfig{Auth: LokiLogAuthConfig{Type: "none"}, Labels: map[string]string{"service": "zipcodes"}, BatchSize: 1000, FlushInterval: "1s", QueueCapacity: 10000},
-					Syslog: RemoteSyslogConfig{Transport: "udp", AppName: "zipcodes", Facility: "user", QueueCapacity: 10000, TLS: RemoteSyslogTLSConfig{VerifyPeer: true}},
+					Syslog: RemoteSyslogConfig{Transport: "udp", AppName: "zipcodes", Facility: "user", QueueCapacity: 10000, TLSVerifyPeer: true},
 				},
 			},
-			Security: SecurityConfig{AbuseDetection: AbuseDetectionConfig{RequestFlood: RequestFloodConfig{Multiplier: 10, Window: "60s", BlockDuration: "1h"}, AutoBlockIP: true, AutoAlert: true}, Blocklists: BlocklistsConfig{Enabled: true, AutoUpdate: true, Action: "reject", LogBlocked: true, ExtraSources: []BlocklistSourceConfig{}}, Reports: SecurityReportsConfig{RetentionDays: 365}},
+			Security: SecurityConfig{Blocklists: BlocklistsConfig{Enabled: true, AutoUpdate: true, Action: "reject", LogBlocked: true, ExtraSources: []BlocklistSourceConfig{}}, Reports: SecurityReportsConfig{RetentionDays: 365}},
 		},
 		WebUI: WebUIConfig{Theme: "dark"},
 		WebRobots: WebRobotsConfig{
@@ -1198,10 +1467,13 @@ func DefaultConfig() *ServerConfig {
 			Admin: "",
 			CORS:  "*",
 		},
+		Backup: BackupConfig{Retention: BackupRetentionConfig{MaxBackups: 1, MaxTotalSize: "10%"}},
 		Web: WebConfig{
 			UI:            WebUIConfig{Theme: "dark"},
+			CSRF:          WebCSRFConfig{Enabled: true, Secure: "auto", ExemptPaths: []string{}},
 			Robots:        WebRobotsConfig{Allow: []string{"/"}, Deny: []string{"/debug"}},
 			Security:      WebPGPSecurityConfig{ReportURL: "", PublishPGPKey: true, Keyservers: []string{"keys.openpgp.org"}},
+			LLMs:          WebLLMsConfig{IncludeEndpoints: true, CustomSections: []WebLLMsCustomSection{}},
 			Announcements: WebAnnouncementsConfig{Enabled: true, Messages: []WebAnnouncement{}},
 			HSTS:          WebHSTSConfig{Enabled: true, MaxAgeSeconds: 63072000, IncludeSubdomains: true, Preload: true},
 			Reports:       WebReportsConfig{RateLimitPerMinute: 60, RateLimitPerIPBurst: 10},
@@ -1259,8 +1531,9 @@ func LoadFile(path string) (*ServerConfig, error) {
 		log.Printf("Warning: could not secure config file %s: %v", path, err)
 	}
 	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read config file: %w", err)
+	configUnavailable := err != nil
+	if configUnavailable {
+		log.Printf("ERROR: could not read configuration file %s; ignoring its layer: %v", path, err)
 	}
 
 	defaults := DefaultConfig()
@@ -1274,37 +1547,58 @@ func LoadFile(path string) (*ServerConfig, error) {
 	}
 	values := cloneYAMLMap(defaultValues)
 	configParsed := true
-	if mainValues, parseErr := decodeConfigMap(data, path, false); parseErr != nil {
-		log.Printf("Warning: ignoring invalid config file %s", filepath.Base(path))
-		configParsed = false
+	if !configUnavailable {
+		if mainValues, parseErr := decodeConfigMap(data, path, false); parseErr != nil {
+			log.Printf("Warning: ignoring invalid config file %s", filepath.Base(path))
+			configParsed = false
+		} else {
+			if err := migrateLegacyKeys(mainValues); err != nil {
+				return nil, fmt.Errorf("normalize configuration file %s: %w", filepath.Base(path), err)
+			}
+			normalizeLegacyWebConfig(mainValues)
+			mergeConfigMap(values, mainValues, defaultValues)
+		}
 	} else {
-		normalizeLegacyWebConfig(mainValues)
-		mergeConfigMap(values, mainValues, defaultValues)
+		configParsed = false
 	}
 	dropInDir := projectpaths.ResolveConfigDropInDir(filepath.Dir(path), true)
 	if err := mergeDropInConfigWithWarnings(values, defaultValues, dropInDir, false); err != nil {
 		return nil, err
 	}
-	if _, err := MigrateConfiguration(path); err != nil {
-		return nil, err
+	if !configUnavailable {
+		if _, err := MigrateConfiguration(path); err != nil {
+			return nil, err
+		}
 	}
 	migrationDegraded := ConfigurationMigrationDegraded()
-	warnUnknownConfigFile(path, ServerConfig{})
+	if !configUnavailable {
+		warnUnknownConfigFile(path, ServerConfig{})
+	}
 	warnUnknownConfigFile(filepath.Join(filepath.Dir(path), "secrets.yml"), SecretsConfig{})
 	warnUnknownConfigDropins(dropInDir, ServerConfig{})
-	// Re-read merged inputs after migration so this load uses the same values
-	// that the next startup will read.
-	data, err = os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read migrated config file: %w", err)
+	if !configUnavailable {
+		// Re-read merged inputs after migration so this load uses the same values
+		// that the next startup will read.
+		data, err = os.ReadFile(path)
+		if err != nil {
+			configUnavailable = true
+			log.Printf("ERROR: could not read configuration file %s after migration; ignoring its layer: %v", path, err)
+		}
 	}
 	values = cloneYAMLMap(defaultValues)
-	if mainValues, parseErr := decodeConfigMap(data, path, true); parseErr != nil {
-		log.Printf("Warning: ignoring invalid migrated config file %s", filepath.Base(path))
+	if configUnavailable {
 		configParsed = false
 	} else {
-		normalizeLegacyWebConfig(mainValues)
-		mergeConfigMap(values, mainValues, defaultValues)
+		if mainValues, parseErr := decodeConfigMap(data, path, true); parseErr != nil {
+			log.Printf("Warning: ignoring invalid migrated config file %s", filepath.Base(path))
+			configParsed = false
+		} else {
+			if err := migrateLegacyKeys(mainValues); err != nil {
+				return nil, fmt.Errorf("normalize migrated configuration file %s: %w", filepath.Base(path), err)
+			}
+			normalizeLegacyWebConfig(mainValues)
+			mergeConfigMap(values, mainValues, defaultValues)
+		}
 	}
 	dropInDir = projectpaths.ResolveConfigDropInDir(filepath.Dir(path), true)
 	if err := mergeDropInConfig(values, defaultValues, dropInDir); err != nil {
@@ -1327,15 +1621,15 @@ func LoadFile(path string) (*ServerConfig, error) {
 		}
 	}
 	databaseURLSecret := ""
-	if candidate := nestedString(values, "server", "database", "url"); databaseURLHasCredential(candidate) {
-		databaseURLSecret = takeNestedString(rawValues, "server", "database", "url")
-		setNestedString(values, "", "server", "database", "url")
+	if candidate := nestedString(values, "db", "url"); databaseURLHasCredential(candidate) {
+		databaseURLSecret = takeNestedString(rawValues, "db", "url")
+		setNestedString(values, "", "db", "url")
 	}
-	if databaseURL := nestedString(values, "server", "database", "url"); databaseURL != "" {
+	if databaseURL := nestedString(values, "db", "url"); databaseURL != "" {
 		cleanURL, _, _, changed, removedOptions := normalizeLibSQLURLToken(databaseURL)
 		if changed {
-			setNestedString(values, cleanURL, "server", "database", "url")
-			logRemovedLibSQLQueryOptions("server.database.url", removedOptions)
+			setNestedString(values, cleanURL, "db", "url")
+			logRemovedLibSQLQueryOptions("db.url", removedOptions)
 		}
 	}
 	cachePasswordSecret := takeNestedString(rawValues, "server", "cache", "password")
@@ -1374,7 +1668,7 @@ func LoadFile(path string) (*ServerConfig, error) {
 		cfg = defaults
 	}
 	cfg.Runtime.FirstRun = firstRun
-	cfg.Runtime.ConfigurationDegraded = migrationDegraded || secrets.Unavailable || secrets.InvalidToken
+	cfg.Runtime.ConfigurationDegraded = configUnavailable || migrationDegraded || secrets.Unavailable || secrets.InvalidToken
 	cfg.Runtime.ConfigOverrides = collectConfigOverrides(path)
 	syncConfigAliases(cfg)
 	runtimeSecrets := expandSecretsEnvironment(secrets)
@@ -1407,7 +1701,7 @@ func LoadFile(path string) (*ServerConfig, error) {
 	var removedOptions []string
 	if !secrets.Unavailable {
 		secrets.Server.Database.URL, databaseURLToken, databaseURLTokenFound, databaseURLChanged, removedOptions = normalizeLibSQLURLToken(secrets.Server.Database.URL)
-		logRemovedLibSQLQueryOptions("server.database.url", removedOptions)
+		logRemovedLibSQLQueryOptions("db.url", removedOptions)
 	}
 	databaseSecretChanged = databaseSecretChanged || databaseURLChanged
 	if databaseSecretChanged {
@@ -1430,7 +1724,7 @@ func LoadFile(path string) (*ServerConfig, error) {
 	effectiveDatabaseURL, queryToken, tokenFound, urlChanged, removedRuntimeOptions := normalizeLibSQLURLToken(runtimeSecrets.Server.Database.URL)
 	if urlChanged {
 		runtimeSecrets.Server.Database.URL = effectiveDatabaseURL
-		logRemovedLibSQLQueryOptions("server.database.url", removedRuntimeOptions)
+		logRemovedLibSQLQueryOptions("db.url", removedRuntimeOptions)
 	}
 	if tokenFound && !databaseURLTokenFound {
 		databaseURLToken = queryToken
@@ -1446,7 +1740,7 @@ func LoadFile(path string) (*ServerConfig, error) {
 				return nil, fmt.Errorf("secure libSQL token from database URL: %w", err)
 			}
 		case existingToken != "" && strings.TrimSpace(databaseURLToken) != "" && existingToken != databaseURLToken:
-			log.Print("Warning: server.database.token is already set; dropping the token from server.database.url")
+			log.Print("Warning: db.token is already set; dropping the token from db.url")
 		}
 	}
 	cfg.Secrets = runtimeSecrets
@@ -1495,7 +1789,7 @@ func LoadFile(path string) (*ServerConfig, error) {
 						return nil, fmt.Errorf("secure libSQL token from DATABASE_URL: %w", err)
 					}
 				case existingToken != "" && strings.TrimSpace(queryToken) != "" && existingToken != queryToken:
-					log.Print("Warning: server.database.token is already set; dropping the token from DATABASE_URL")
+					log.Print("Warning: db.token is already set; dropping the token from DATABASE_URL")
 				}
 			}
 			if inferred := databaseDriverFromURL(connectionURL); inferred != "" {
@@ -1574,7 +1868,7 @@ func LoadFile(path string) (*ServerConfig, error) {
 							return nil, fmt.Errorf("save initial database token: %w", err)
 						}
 					case currentToken != databaseEnv.token:
-						log.Print("Warning: DB_TOKEN differs from saved server.database.token; ignoring DB_TOKEN")
+						log.Print("Warning: DB_TOKEN differs from saved db.token; ignoring DB_TOKEN")
 					}
 				}
 			}
@@ -1807,6 +2101,12 @@ func databaseDriverFromURL(value string) string {
 		return "libsql"
 	case "file":
 		return "sqlite"
+	case "postgres", "postgresql":
+		return "postgres"
+	case "mysql", "mariadb":
+		return "mysql"
+	case "sqlserver", "mssql":
+		return "sqlserver"
 	default:
 		return ""
 	}
@@ -2032,11 +2332,9 @@ func scrubDatabaseURL(path string) error {
 		root = root.Content[0]
 	}
 	node := root
-	for _, key := range []string{"server", "database"} {
-		node = yamlMapValue(node, key)
-		if node == nil {
-			return nil
-		}
+	node = yamlMapValue(node, "db")
+	if node == nil {
+		return nil
 	}
 	if node.Kind != yaml.MappingNode {
 		return nil
@@ -2203,11 +2501,12 @@ func applySMTPEnvironment(cfg *ServerConfig) {
 	set("SMTP_TLS", &cfg.Server.Notifications.Email.SMTP.TLS)
 	set("SMTP_FROM_NAME", &cfg.Server.Notifications.Email.From.Name)
 	set("SMTP_FROM_EMAIL", &cfg.Server.Notifications.Email.From.Email)
-	set("SMTP_PASSWORD", &cfg.Secrets.Server.Notifications.Email.SMTP.Password)
+	set("SMTP_PASSWORD", &cfg.Secrets.Notify.Email.SMTPPassword)
+	cfg.Secrets.Server.Notifications.Email.SMTP.Password = cfg.Secrets.Notify.Email.SMTPPassword
 	if value, ok := os.LookupEnv("SMTP_PORT"); ok {
 		port, err := strconv.Atoi(strings.TrimSpace(value))
 		if err != nil || port < 1 || port > 65535 {
-			log.Printf("WARN invalid SMTP_PORT; using default key=server.notifications.email.smtp.port")
+			log.Printf("WARN invalid SMTP_PORT; using default key=notify.email.smtp_port")
 			port = 587
 		}
 		cfg.Server.Notifications.Email.SMTP.Port = port
@@ -2215,15 +2514,13 @@ func applySMTPEnvironment(cfg *ServerConfig) {
 }
 
 func normalizeSMTPPort(values map[string]any, sources []string) {
-	server, _ := values["server"].(map[string]any)
-	notifications, _ := server["notifications"].(map[string]any)
-	email, _ := notifications["email"].(map[string]any)
-	smtp, _ := email["smtp"].(map[string]any)
-	if smtp == nil {
+	notify, _ := values["notify"].(map[string]any)
+	email, _ := notify["email"].(map[string]any)
+	if email == nil {
 		return
 	}
 	port := 0
-	switch value := smtp["port"].(type) {
+	switch value := email["smtp_port"].(type) {
 	case int:
 		port = value
 	case int64:
@@ -2240,11 +2537,11 @@ func normalizeSMTPPort(values map[string]any, sources []string) {
 		port, _ = strconv.Atoi(strings.TrimSpace(value))
 	}
 	if port >= 1 && port <= 65535 {
-		smtp["port"] = port
+		email["smtp_port"] = port
 		return
 	}
-	logConfigValidationWarningWithSources("Warning: invalid server.notifications.email.smtp.port; using default 587", sources)
-	smtp["port"] = 587
+	logConfigValidationWarningWithSources("Warning: invalid notify.email.smtp_port; using default 587", sources)
+	email["smtp_port"] = 587
 }
 
 func normalizeSecurityIPPolicyEntries(values map[string]any, sources []string) {
@@ -2347,7 +2644,7 @@ func mergeDropInConfigWithFileChmod(values, defaults map[string]any, directory s
 	}
 	if err := chmod(directory, 0o700); err != nil {
 		info, statErr := os.Stat(directory)
-		if statErr != nil || !info.IsDir() || info.Mode().Perm()&0o022 != 0 {
+		if statErr != nil || !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
 			log.Printf("Warning: ignoring config drop-ins because the directory could not be secured: %v", err)
 			return nil
 		}
@@ -2360,22 +2657,24 @@ func mergeDropInConfigWithFileChmod(values, defaults map[string]any, directory s
 			continue
 		}
 		path := filepath.Join(directory, name)
-		resolved, err := filepath.EvalSymlinks(path)
+		linkInfo, err := os.Lstat(path)
 		if err != nil {
 			continue
 		}
-		relative, err := filepath.Rel(directory, resolved)
-		if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-			log.Printf("Warning: ignoring config drop-in %s because its target is outside server.d", name)
+		isSymlink := linkInfo.Mode()&os.ModeSymlink != 0
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
 			continue
 		}
 		info, err := os.Stat(resolved)
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		if info.Mode().Perm() != 0o600 {
+		if isSymlink {
+			projectpaths.WarnReadOnlyConfigPathOnce(resolved)
+		} else if info.Mode().Perm() != 0o600 {
 			if err := chmod(resolved, 0o600); err != nil {
-				if info.Mode().Perm()&0o022 != 0 {
+				if info.Mode().Perm()&0o077 != 0 {
 					log.Printf("Warning: ignoring config drop-in %s because its permissions cannot be secured", name)
 					continue
 				}
@@ -2391,6 +2690,9 @@ func mergeDropInConfigWithFileChmod(values, defaults map[string]any, directory s
 		if err != nil {
 			log.Printf("Warning: ignoring invalid config drop-in %s", name)
 			continue
+		}
+		if err := migrateLegacyKeys(dropIn); err != nil {
+			return fmt.Errorf("normalize configuration drop-in %s: %w", name, err)
 		}
 		normalizeLegacyWebConfig(dropIn)
 		mergeConfigMap(values, dropIn, defaults)
@@ -2641,7 +2943,11 @@ func PersistServerMode(path, value string) error {
 	default:
 		return fmt.Errorf("unsupported server mode %q", value)
 	}
-	info, err := os.Lstat(path)
+	target, err := projectpaths.ResolveAppFileTarget(path)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(target)
 	if err != nil {
 		return err
 	}
@@ -2681,14 +2987,21 @@ func yamlMapValue(node *yaml.Node, name string) *yaml.Node {
 }
 
 func writePrivateAtomic(path string, data []byte) error {
-	info, err := os.Lstat(path)
+	target, err := projectpaths.ResolveAppFileTarget(path)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(target)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	if err == nil && !info.Mode().IsRegular() {
 		return fmt.Errorf("configuration file is not a regular file")
 	}
-	return writePrivateAtomicWithOwner(path, data, info)
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		return err
+	}
+	return writePrivateAtomicWithOwner(target, data, info)
 }
 
 func writePrivateAtomicWithOwner(path string, data []byte, owner os.FileInfo) error {
@@ -2731,7 +3044,11 @@ func writePrivateAtomicWithOwner(path string, data []byte, owner os.FileInfo) er
 
 // saveConfig writes configuration to a YAML file
 func saveConfig(cfg *ServerConfig, path string) error {
-	dir := filepath.Dir(path)
+	target, err := projectpaths.ResolveAppFileTarget(path)
+	if err != nil {
+		return fmt.Errorf("resolve config file target: %w", err)
+	}
+	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("failed to create config directory: %w", err)
 	}
@@ -2741,11 +3058,8 @@ func saveConfig(cfg *ServerConfig, path string) error {
 
 	content := generateConfigYAML(cfg)
 	content = preserveConfigEnvironmentReferences(content, path)
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+	if err := writePrivateAtomic(path, []byte(content)); err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		return fmt.Errorf("failed to secure config file: %w", err)
 	}
 	if _, err := MigrateConfiguration(path); err != nil {
 		return fmt.Errorf("migrate configuration: %w", err)
@@ -2815,10 +3129,11 @@ func restoreConfigEnvironmentReferences(effective, raw any) {
 // generateConfigYAML writes only node-owned settings to server.yml.
 func generateConfigYAML(cfg *ServerConfig) string {
 	type nodeConfig struct {
-		Server struct {
-			Database       DatabaseConfig       `yaml:"database"`
+		Database DatabaseConfig  `yaml:"db"`
+		Limit    RateLimitConfig `yaml:"limit"`
+		Server   struct {
 			Cache          CacheConfig          `yaml:"cache"`
-			PIDFile        bool                 `yaml:"pidfile"`
+			PIDFile        bool                 `yaml:"pid"`
 			Daemonize      bool                 `yaml:"daemonize"`
 			Port           string               `yaml:"port"`
 			APIVersion     string               `yaml:"api_version"`
@@ -2831,7 +3146,8 @@ func generateConfigYAML(cfg *ServerConfig) string {
 		} `yaml:"server"`
 	}
 	var node nodeConfig
-	node.Server.Database = cfg.Server.Database
+	node.Database = cfg.Server.Database
+	node.Limit = cfg.Server.RateLimit
 	node.Server.Cache = cfg.Server.Cache
 	node.Server.Cache.Password = ""
 	if databaseURLHasCredential(node.Server.Cache.URL) {
@@ -2904,6 +3220,13 @@ func PersistSetting(configDir string, setting []string, value any) error {
 		}
 		if _, exists := getPath(values, setting); exists {
 			ownerPath = path
+		}
+	}
+	if filepath.Clean(ownerPath) != filepath.Clean(basePath) {
+		if info, err := os.Lstat(ownerPath); err != nil {
+			return err
+		} else if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("configuration source %s is a read-only symlink", filepath.Base(ownerPath))
 		}
 	}
 	data, err := os.ReadFile(ownerPath)
@@ -3080,31 +3403,31 @@ func validateConfig(cfg *ServerConfig) {
 	validateCacheConfig(&cfg.Server.Cache, defaults.Server.Cache)
 	validateLoggingConfig(&cfg.Server.Logs, &defaults.Server.Logs)
 	if cfg.Server.Database.Pool.MaxOpen <= 0 {
-		logConfigValidationWarning("Warning: invalid server.database.pool.max_open; using default %d", defaults.Server.Database.Pool.MaxOpen)
+		logConfigValidationWarning("Warning: invalid db.pool.max_open; using default %d", defaults.Server.Database.Pool.MaxOpen)
 		cfg.Server.Database.Pool.MaxOpen = defaults.Server.Database.Pool.MaxOpen
 	}
 	if cfg.Server.Database.Pool.MaxIdle < 0 {
-		logConfigValidationWarning("Warning: invalid server.database.pool.max_idle; using default %d", defaults.Server.Database.Pool.MaxIdle)
+		logConfigValidationWarning("Warning: invalid db.pool.max_idle; using default %d", defaults.Server.Database.Pool.MaxIdle)
 		cfg.Server.Database.Pool.MaxIdle = defaults.Server.Database.Pool.MaxIdle
 	}
 	if cfg.Server.Database.Pool.MaxIdle > cfg.Server.Database.Pool.MaxOpen {
-		logConfigValidationWarning("Warning: invalid server.database.pool.max_idle; using max_open %d", cfg.Server.Database.Pool.MaxOpen)
+		logConfigValidationWarning("Warning: invalid db.pool.max_idle; using max_open %d", cfg.Server.Database.Pool.MaxOpen)
 		cfg.Server.Database.Pool.MaxIdle = cfg.Server.Database.Pool.MaxOpen
 	}
 	if _, err := time.ParseDuration(cfg.Server.Database.Pool.MaxLifetime); err != nil {
-		logConfigValidationWarning("Warning: invalid server.database.pool.max_lifetime; using default %s", defaults.Server.Database.Pool.MaxLifetime)
+		logConfigValidationWarning("Warning: invalid db.pool.max_lifetime; using default %s", defaults.Server.Database.Pool.MaxLifetime)
 		cfg.Server.Database.Pool.MaxLifetime = defaults.Server.Database.Pool.MaxLifetime
 	}
 	if _, err := time.ParseDuration(cfg.Server.Database.Pool.MaxIdleTime); err != nil {
-		logConfigValidationWarning("Warning: invalid server.database.pool.max_idle_time; using default %s", defaults.Server.Database.Pool.MaxIdleTime)
+		logConfigValidationWarning("Warning: invalid db.pool.max_idle_time; using default %s", defaults.Server.Database.Pool.MaxIdleTime)
 		cfg.Server.Database.Pool.MaxIdleTime = defaults.Server.Database.Pool.MaxIdleTime
 	}
 	if duration, err := time.ParseDuration(cfg.Server.Database.Cache.SyncInterval); err != nil || duration <= 0 {
-		logConfigValidationWarning("Warning: invalid server.database.cache.sync_interval; using default %s", defaults.Server.Database.Cache.SyncInterval)
+		logConfigValidationWarning("Warning: invalid db.cache.sync_interval; using default %s", defaults.Server.Database.Cache.SyncInterval)
 		cfg.Server.Database.Cache.SyncInterval = defaults.Server.Database.Cache.SyncInterval
 	}
 	if duration, err := time.ParseDuration(cfg.Server.Database.Cache.MaxAge); err != nil || duration <= 0 {
-		logConfigValidationWarning("Warning: invalid server.database.cache.max_age; using default %s", defaults.Server.Database.Cache.MaxAge)
+		logConfigValidationWarning("Warning: invalid db.cache.max_age; using default %s", defaults.Server.Database.Cache.MaxAge)
 		cfg.Server.Database.Cache.MaxAge = defaults.Server.Database.Cache.MaxAge
 	}
 	cfg.Server.Metrics.DurationBuckets = normalizeMetricBuckets(cfg.Server.Metrics.DurationBuckets, defaults.Server.Metrics.DurationBuckets, "duration_buckets")
@@ -3119,48 +3442,48 @@ func validateConfig(cfg *ServerConfig) {
 		logConfigValidationWarning("Warning: invalid server.update.defer_days; using 0")
 		cfg.Server.Update.DeferDays = defaults.Server.Update.DeferDays
 	}
-	if cfg.Server.Backup.Retention.MaxBackups < 1 {
-		logConfigValidationWarning("Warning: server.backup.retention.max_backups invalid; using default 1")
-		cfg.Server.Backup.Retention.MaxBackups = defaults.Server.Backup.Retention.MaxBackups
+	if cfg.Backup.Retention.MaxBackups < 1 {
+		logConfigValidationWarning("Warning: backup.retention.max_backups invalid; using default 1")
+		cfg.Backup.Retention.MaxBackups = defaults.Backup.Retention.MaxBackups
 	}
 	for name, value := range map[string]*int{
-		"keep_weekly":  &cfg.Server.Backup.Retention.KeepWeekly,
-		"keep_monthly": &cfg.Server.Backup.Retention.KeepMonthly,
-		"keep_yearly":  &cfg.Server.Backup.Retention.KeepYearly,
+		"keep_weekly":  &cfg.Backup.Retention.KeepWeekly,
+		"keep_monthly": &cfg.Backup.Retention.KeepMonthly,
+		"keep_yearly":  &cfg.Backup.Retention.KeepYearly,
 	} {
 		if *value < 0 {
-			logConfigValidationWarning("Warning: server.backup.retention.%s invalid; using default 0", name)
+			logConfigValidationWarning("Warning: backup.retention.%s invalid; using default 0", name)
 			*value = 0
 		}
 	}
-	if cfg.Server.Backup.Retention.MaxBackups > 7 {
-		logConfigValidationWarning("Warning: server.backup.retention.max_backups exceeds recommended 7")
+	if cfg.Backup.Retention.MaxBackups > 7 {
+		logConfigValidationWarning("Warning: backup.retention.max_backups exceeds recommended 7")
 	}
-	if cfg.Server.Backup.Retention.KeepWeekly > 8 {
-		logConfigValidationWarning("Warning: server.backup.retention.keep_weekly exceeds recommended 8")
+	if cfg.Backup.Retention.KeepWeekly > 8 {
+		logConfigValidationWarning("Warning: backup.retention.keep_weekly exceeds recommended 8")
 	}
-	if cfg.Server.Backup.Retention.KeepMonthly > 12 {
-		logConfigValidationWarning("Warning: server.backup.retention.keep_monthly exceeds recommended 12")
+	if cfg.Backup.Retention.KeepMonthly > 12 {
+		logConfigValidationWarning("Warning: backup.retention.keep_monthly exceeds recommended 12")
 	}
-	if cfg.Server.Backup.Retention.KeepYearly > 2 {
-		logConfigValidationWarning("Warning: server.backup.retention.keep_yearly exceeds recommended 2")
+	if cfg.Backup.Retention.KeepYearly > 2 {
+		logConfigValidationWarning("Warning: backup.retention.keep_yearly exceeds recommended 2")
 	}
-	if cfg.Server.Backup.Retention.MaxTotalSize == "" {
-		logConfigValidationWarning("Warning: invalid server.backup.retention.max_total_size; using default %s", defaults.Server.Backup.Retention.MaxTotalSize)
-		cfg.Server.Backup.Retention.MaxTotalSize = defaults.Server.Backup.Retention.MaxTotalSize
+	if cfg.Backup.Retention.MaxTotalSize == "" {
+		logConfigValidationWarning("Warning: invalid backup.retention.max_total_size; using default %s", defaults.Backup.Retention.MaxTotalSize)
+		cfg.Backup.Retention.MaxTotalSize = defaults.Backup.Retention.MaxTotalSize
 	}
-	maxTotalSize := strings.TrimSpace(strings.ToLower(cfg.Server.Backup.Retention.MaxTotalSize))
+	maxTotalSize := strings.TrimSpace(strings.ToLower(cfg.Backup.Retention.MaxTotalSize))
 	if IsFalsy(maxTotalSize) || maxTotalSize == "none" {
-		cfg.Server.Backup.Retention.MaxTotalSize = "0"
+		cfg.Backup.Retention.MaxTotalSize = "0"
 	} else if strings.HasSuffix(maxTotalSize, "%") {
 		percent, err := strconv.Atoi(strings.TrimSuffix(maxTotalSize, "%"))
 		if err != nil || percent < 1 || percent > 100 {
-			logConfigValidationWarning("Warning: invalid server.backup.retention.max_total_size; using default %s", defaults.Server.Backup.Retention.MaxTotalSize)
-			cfg.Server.Backup.Retention.MaxTotalSize = defaults.Server.Backup.Retention.MaxTotalSize
+			logConfigValidationWarning("Warning: invalid backup.retention.max_total_size; using default %s", defaults.Backup.Retention.MaxTotalSize)
+			cfg.Backup.Retention.MaxTotalSize = defaults.Backup.Retention.MaxTotalSize
 		}
 	} else if _, err := ParseSize(maxTotalSize); err != nil {
-		logConfigValidationWarning("Warning: invalid server.backup.retention.max_total_size; using default %s", defaults.Server.Backup.Retention.MaxTotalSize)
-		cfg.Server.Backup.Retention.MaxTotalSize = defaults.Server.Backup.Retention.MaxTotalSize
+		logConfigValidationWarning("Warning: invalid backup.retention.max_total_size; using default %s", defaults.Backup.Retention.MaxTotalSize)
+		cfg.Backup.Retention.MaxTotalSize = defaults.Backup.Retention.MaxTotalSize
 	}
 	if cfg.Server.Restore.MaxArchiveSize == "" {
 		logConfigValidationWarning("Warning: invalid server.restore.max_archive_size; using default %s", defaults.Server.Restore.MaxArchiveSize)
@@ -3195,15 +3518,15 @@ func validateConfig(cfg *ServerConfig) {
 	if cfg.Server.Scheduler.Tasks == nil {
 		cfg.Server.Scheduler.Tasks = defaults.Server.Scheduler.Tasks
 	}
-	for _, name := range []string{"health_probe", "healthcheck_self", "i2p_health", "keyserver_retry", "log_rotation", "security_cleanup", "ssl_renewal", "token_cleanup", "tor_health"} {
+	for _, name := range []string{"cookie_key_rotation", "health_probe", "healthcheck_self", "i2p_health", "keyserver_retry", "log_rotation", "security_cleanup", "ssl_renewal", "token_cleanup", "tor_health"} {
 		task, exists := cfg.Server.Scheduler.Tasks[name]
 		if !exists {
 			task = defaults.Server.Scheduler.Tasks[name]
 		}
 		if !task.Enabled {
 			logConfigValidationWarningAtPath(
-				[]string{"server", "scheduler", "tasks", name, "enabled"},
-				"Warning: server.scheduler.tasks.%s.enabled cannot be disabled; keeping it enabled", name,
+				[]string{"scheduler", name, "enabled"},
+				"Warning: scheduler.%s.enabled cannot be disabled; keeping it enabled", name,
 			)
 			task.Enabled = true
 		}
@@ -3215,32 +3538,32 @@ func validateConfig(cfg *ServerConfig) {
 	}
 	if !cleanupTask.Enabled {
 		logConfigValidationWarningAtPath(
-			[]string{"server", "scheduler", "tasks", "ip_block_cleanup", "enabled"},
-			"Warning: server.scheduler.tasks.ip_block_cleanup cannot be disabled; keeping it enabled",
+			[]string{"scheduler", "ip_block_cleanup", "enabled"},
+			"Warning: scheduler.ip_block_cleanup.enabled cannot be disabled; keeping it enabled",
 		)
 		cleanupTask.Enabled = true
 	}
 	if strings.TrimSpace(cleanupTask.Schedule) == "" {
 		if hasIPBlockCleanup {
-			logConfigValidationWarning("Warning: invalid server.scheduler.tasks.ip_block_cleanup.schedule; using default %s", defaults.Server.Scheduler.Tasks["ip_block_cleanup"].Schedule)
+			logConfigValidationWarning("Warning: invalid scheduler.ip_block_cleanup.schedule; using default %s", defaults.Server.Scheduler.Tasks["ip_block_cleanup"].Schedule)
 		}
 		cleanupTask.Schedule = defaults.Server.Scheduler.Tasks["ip_block_cleanup"].Schedule
 	}
 	cfg.Server.Scheduler.Tasks["ip_block_cleanup"] = cleanupTask
 	if strings.TrimSpace(cfg.Server.Scheduler.Timezone) == "" {
-		logConfigValidationWarning("Warning: invalid server.scheduler.timezone; using default %s", defaults.Server.Scheduler.Timezone)
+		logConfigValidationWarning("Warning: invalid scheduler.timezone; using default %s", defaults.Server.Scheduler.Timezone)
 		cfg.Server.Scheduler.Timezone = defaults.Server.Scheduler.Timezone
 	}
 	if duration, err := time.ParseDuration(cfg.Server.Scheduler.CatchUpWindow); err != nil || duration <= 0 {
-		logConfigValidationWarning("Warning: invalid server.scheduler.catch_up_window; using default %s", defaults.Server.Scheduler.CatchUpWindow)
+		logConfigValidationWarning("Warning: invalid scheduler.catch_up_window; using default %s", defaults.Server.Scheduler.CatchUpWindow)
 		cfg.Server.Scheduler.CatchUpWindow = defaults.Server.Scheduler.CatchUpWindow
 	}
 	for name, task := range cfg.Server.Scheduler.Tasks {
 		if strings.TrimSpace(task.Timeout) != "" {
 			if duration, err := time.ParseDuration(task.Timeout); err != nil || duration <= 0 {
 				logConfigValidationWarningAtPath(
-					[]string{"server", "scheduler", "tasks", name, "timeout"},
-					"Warning: invalid server.scheduler.tasks.%s.timeout; using the 1h default", name,
+					[]string{"scheduler", name, "timeout"},
+					"Warning: invalid scheduler.%s.timeout; using the 1h default", name,
 				)
 				task.Timeout = ""
 			}
@@ -3248,19 +3571,19 @@ func validateConfig(cfg *ServerConfig) {
 		cfg.Server.Scheduler.Tasks[name] = task
 	}
 	if cfg.Server.Notifications.DatabaseError.Failures < 1 {
-		logConfigValidationWarning("Warning: invalid server.notifications.database_error.failures; using default %d", defaults.Server.Notifications.DatabaseError.Failures)
+		logConfigValidationWarning("Warning: invalid notify.database_error.failures; using default %d", defaults.Server.Notifications.DatabaseError.Failures)
 		cfg.Server.Notifications.DatabaseError.Failures = defaults.Server.Notifications.DatabaseError.Failures
 	}
 	if duration, err := time.ParseDuration(cfg.Server.Notifications.DatabaseError.Repeat); err != nil || duration <= 0 {
-		logConfigValidationWarning("Warning: invalid server.notifications.database_error.repeat; using default %s", defaults.Server.Notifications.DatabaseError.Repeat)
+		logConfigValidationWarning("Warning: invalid notify.database_error.repeat; using default %s", defaults.Server.Notifications.DatabaseError.Repeat)
 		cfg.Server.Notifications.DatabaseError.Repeat = defaults.Server.Notifications.DatabaseError.Repeat
 	}
 	if cfg.Server.Notifications.DiskLow.ThresholdPercent < 1 || cfg.Server.Notifications.DiskLow.ThresholdPercent > 100 {
-		logConfigValidationWarning("Warning: invalid server.notifications.disk_low.threshold_percent; using default %d", defaults.Server.Notifications.DiskLow.ThresholdPercent)
+		logConfigValidationWarning("Warning: invalid notify.disk_low.threshold_percent; using default %d", defaults.Server.Notifications.DiskLow.ThresholdPercent)
 		cfg.Server.Notifications.DiskLow.ThresholdPercent = defaults.Server.Notifications.DiskLow.ThresholdPercent
 	}
 	if duration, err := time.ParseDuration(cfg.Server.Notifications.DiskLow.Repeat); err != nil || duration <= 0 {
-		logConfigValidationWarning("Warning: invalid server.notifications.disk_low.repeat; using default %s", defaults.Server.Notifications.DiskLow.Repeat)
+		logConfigValidationWarning("Warning: invalid notify.disk_low.repeat; using default %s", defaults.Server.Notifications.DiskLow.Repeat)
 		cfg.Server.Notifications.DiskLow.Repeat = defaults.Server.Notifications.DiskLow.Repeat
 	}
 	if cfg.Server.Maintenance.Cleanup.DiskThreshold < 1 || cfg.Server.Maintenance.Cleanup.DiskThreshold > 100 {
@@ -3321,20 +3644,6 @@ func validateConfig(cfg *ServerConfig) {
 	}
 	cfg.Server.Security.Allowlist = validateIPEntries(cfg.Server.Security.Allowlist, "server.security.allowlist", true)
 	cfg.Server.Security.BlockedIPs = validateIPEntries(cfg.Server.Security.BlockedIPs, "server.security.blocked_ips", false)
-	defaultsFlood := defaults.Server.Security.AbuseDetection.RequestFlood
-	flood := &cfg.Server.Security.AbuseDetection.RequestFlood
-	if flood.Multiplier < 1 {
-		logConfigValidationWarning("Warning: invalid server.security.abuse_detection.request_flood.multiplier; using default %d", defaultsFlood.Multiplier)
-		flood.Multiplier = defaultsFlood.Multiplier
-	}
-	if duration, err := time.ParseDuration(flood.Window); err != nil || duration <= 0 {
-		logConfigValidationWarning("Warning: invalid server.security.abuse_detection.request_flood.window; using default %s", defaultsFlood.Window)
-		flood.Window = defaultsFlood.Window
-	}
-	if duration, err := time.ParseDuration(flood.BlockDuration); err != nil || duration <= 0 {
-		logConfigValidationWarning("Warning: invalid server.security.abuse_detection.request_flood.block_duration; using default %s", defaultsFlood.BlockDuration)
-		flood.BlockDuration = defaultsFlood.BlockDuration
-	}
 	if cfg.Server.Port != "" {
 		ports, err := ParsePortSpec(cfg.Server.Port)
 		if err != nil {
@@ -3422,32 +3731,32 @@ func validateConfig(cfg *ServerConfig) {
 		{name: "strict", current: &cfg.Server.RateLimit.Strict, defaultValue: defaults.Server.RateLimit.Strict},
 	} {
 		if limit.current.Requests <= 0 {
-			logConfigValidationWarning("Warning: invalid server.rate_limit.%s.requests; using default %d", limit.name, limit.defaultValue.Requests)
+			logConfigValidationWarning("Warning: invalid limit.%s.requests; using default %d", limit.name, limit.defaultValue.Requests)
 			limit.current.Requests = limit.defaultValue.Requests
 		}
 		if limit.current.Window < 1 || limit.current.Window > 86400 {
-			logConfigValidationWarning("Warning: invalid server.rate_limit.%s.window; using default %d", limit.name, limit.defaultValue.Window)
+			logConfigValidationWarning("Warning: invalid limit.%s.window; using default %d", limit.name, limit.defaultValue.Window)
 			limit.current.Window = limit.defaultValue.Window
 		}
 	}
 	if cfg.Server.RateLimit.AuthFailures.Requests <= 0 {
-		logConfigValidationWarning("Warning: invalid server.rate_limit.auth_failures.requests; using default %d", defaults.Server.RateLimit.AuthFailures.Requests)
+		logConfigValidationWarning("Warning: invalid limit.auth_failures.requests; using default %d", defaults.Server.RateLimit.AuthFailures.Requests)
 		cfg.Server.RateLimit.AuthFailures.Requests = defaults.Server.RateLimit.AuthFailures.Requests
 	}
 	if cfg.Server.RateLimit.AuthFailures.Window < 1 || cfg.Server.RateLimit.AuthFailures.Window > 86400 {
-		logConfigValidationWarning("Warning: invalid server.rate_limit.auth_failures.window; using default %d", defaults.Server.RateLimit.AuthFailures.Window)
+		logConfigValidationWarning("Warning: invalid limit.auth_failures.window; using default %d", defaults.Server.RateLimit.AuthFailures.Window)
 		cfg.Server.RateLimit.AuthFailures.Window = defaults.Server.RateLimit.AuthFailures.Window
 	}
 	if cfg.Server.RateLimit.AuthFailures.PrefixRequests < 1 || cfg.Server.RateLimit.AuthFailures.PrefixRequests > 1_000_000 {
-		logConfigValidationWarning("Warning: invalid server.rate_limit.auth_failures.prefix_requests; using default %d", defaults.Server.RateLimit.AuthFailures.PrefixRequests)
+		logConfigValidationWarning("Warning: invalid limit.auth_failures.prefix_requests; using default %d", defaults.Server.RateLimit.AuthFailures.PrefixRequests)
 		cfg.Server.RateLimit.AuthFailures.PrefixRequests = defaults.Server.RateLimit.AuthFailures.PrefixRequests
 	}
 	if cfg.Server.RateLimit.AuthFailures.GlobalRequests < 1 || cfg.Server.RateLimit.AuthFailures.GlobalRequests > 1_000_000 {
-		logConfigValidationWarning("Warning: invalid server.rate_limit.auth_failures.global_requests; using default %d", defaults.Server.RateLimit.AuthFailures.GlobalRequests)
+		logConfigValidationWarning("Warning: invalid limit.auth_failures.global_requests; using default %d", defaults.Server.RateLimit.AuthFailures.GlobalRequests)
 		cfg.Server.RateLimit.AuthFailures.GlobalRequests = defaults.Server.RateLimit.AuthFailures.GlobalRequests
 	}
 	if cfg.Server.RateLimit.GlobalBurst <= 0 {
-		logConfigValidationWarning("Warning: invalid server.rate_limit.global_burst; using default %d", defaults.Server.RateLimit.GlobalBurst)
+		logConfigValidationWarning("Warning: invalid limit.global_burst; using default %d", defaults.Server.RateLimit.GlobalBurst)
 		cfg.Server.RateLimit.GlobalBurst = defaults.Server.RateLimit.GlobalBurst
 	}
 	validateWebConfig(cfg, defaults)
@@ -3548,15 +3857,15 @@ func validateWebUINotifications(settings *WebUINotificationConfig, defaults WebU
 	switch settings.Position {
 	case "top-right", "top-left", "bottom-right", "bottom-left":
 	default:
-		logConfigValidationWarning("Warning: invalid server.notifications.webui.position; using %s", defaults.Position)
+		logConfigValidationWarning("Warning: invalid notify.webui.position; using %s", defaults.Position)
 		settings.Position = defaults.Position
 	}
 	if settings.Duration < 0 || settings.Duration > 300 {
-		logConfigValidationWarning("Warning: invalid server.notifications.webui.duration; using %d", defaults.Duration)
+		logConfigValidationWarning("Warning: invalid notify.webui.duration; using %d", defaults.Duration)
 		settings.Duration = defaults.Duration
 	}
 	if settings.WarningDuration < 0 || settings.WarningDuration > 300 {
-		logConfigValidationWarning("Warning: invalid server.notifications.webui.warning_duration; using %d", defaults.WarningDuration)
+		logConfigValidationWarning("Warning: invalid notify.webui.warning_duration; using %d", defaults.WarningDuration)
 		settings.WarningDuration = defaults.WarningDuration
 	}
 }
@@ -3564,15 +3873,15 @@ func validateWebUINotifications(settings *WebUINotificationConfig, defaults WebU
 func validateLoggingConfig(logs, defaults *LoggingConfig) {
 	logs.Level = strings.ToLower(strings.TrimSpace(logs.Level))
 	if logs.Level != "" && logs.Level != "debug" && logs.Level != "info" && logs.Level != "warn" && logs.Level != "error" {
-		logConfigValidationWarning("Warning: invalid server.logs.level %q; using mode default", logs.Level)
+		logConfigValidationWarning("Warning: invalid log.level %q; using mode default", logs.Level)
 		logs.Level = defaults.Level
 	}
 	if !validRotationPolicy(logs.Defaults.Rotate) {
-		logConfigValidationWarning("Warning: invalid server.logs.defaults.rotate %q; using default", logs.Defaults.Rotate)
+		logConfigValidationWarning("Warning: invalid log.rotate %q; using default", logs.Defaults.Rotate)
 		logs.Defaults.Rotate = defaults.Defaults.Rotate
 	}
 	if !validRetentionPolicy(logs.Defaults.Keep) {
-		logConfigValidationWarning("Warning: invalid server.logs.defaults.keep %q; using default", logs.Defaults.Keep)
+		logConfigValidationWarning("Warning: invalid log.keep %q; using default", logs.Defaults.Keep)
 		logs.Defaults.Keep = defaults.Defaults.Keep
 	}
 	validate := func(name string, file *LogFileConfig, fallback LogFileConfig, formats []string) {
@@ -3582,25 +3891,25 @@ func validateLoggingConfig(logs, defaults *LoggingConfig) {
 			valid = valid || format == allowed
 		}
 		if !valid {
-			logConfigValidationWarning("Warning: invalid server.logs.%s.format %q; using default", name, file.Format)
+			logConfigValidationWarning("Warning: invalid log.%s.type %q; using default", name, file.Format)
 			file.Format = fallback.Format
 		} else {
 			file.Format = format
 		}
 		if name == "audit" && file.Format != "" && file.Format != "json" {
-			logConfigValidationWarning("Warning: invalid server.logs.audit.format; audit log format must be json")
+			logConfigValidationWarning("Warning: invalid log.audit.type; audit log format must be json")
 			file.Format = "json"
 		}
 		if file.Filename != "" && filepath.Base(file.Filename) != file.Filename {
-			logConfigValidationWarning("Warning: invalid server.logs.%s.filename; using default", name)
+			logConfigValidationWarning("Warning: invalid log.%s.file; using default", name)
 			file.Filename = fallback.Filename
 		}
 		if file.Rotate != "" && !validRotationPolicy(file.Rotate) {
-			logConfigValidationWarning("Warning: invalid server.logs.%s.rotate %q; using default", name, file.Rotate)
+			logConfigValidationWarning("Warning: invalid log.%s.rotate %q; using default", name, file.Rotate)
 			file.Rotate = fallback.Rotate
 		}
 		if file.Keep != "" && !validRetentionPolicy(file.Keep) {
-			logConfigValidationWarning("Warning: invalid server.logs.%s.keep %q; using default", name, file.Keep)
+			logConfigValidationWarning("Warning: invalid log.%s.keep %q; using default", name, file.Keep)
 			file.Keep = fallback.Keep
 		}
 		if name == "audit" && file.Events == nil {
@@ -3609,7 +3918,7 @@ func validateLoggingConfig(logs, defaults *LoggingConfig) {
 	}
 	validate("access", &logs.Access, defaults.Access, []string{"apache", "nginx", "json", "custom"})
 	if logs.Access.Format == "custom" && logs.Defaults.Custom == "" {
-		logConfigValidationWarning("Warning: invalid server.logs.defaults.custom; custom access format is empty, using apache")
+		logConfigValidationWarning("Warning: invalid log.custom; custom access format is empty, using apache")
 		logs.Access.Format = defaults.Access.Format
 	}
 	validate("server", &logs.Server, defaults.Server, []string{"text", "json"})
@@ -3618,6 +3927,9 @@ func validateLoggingConfig(logs, defaults *LoggingConfig) {
 	validate("security", &logs.Security, defaults.Security, []string{"fail2ban", "syslog", "cef", "json", "text"})
 	validate("debug", &logs.Debug, defaults.Debug, []string{"text", "json"})
 	validateRemoteLoggingConfig(logs, defaults)
+	logs.Custom = logs.Defaults.Custom
+	logs.Rotate = logs.Defaults.Rotate
+	logs.Keep = logs.Defaults.Keep
 }
 
 func validateRemoteLoggingConfig(logs, defaults *LoggingConfig) {
@@ -3627,20 +3939,16 @@ func validateRemoteLoggingConfig(logs, defaults *LoggingConfig) {
 	switch remote.Loki.Auth.Type {
 	case "none", "bearer", "basic":
 	default:
-		logConfigValidationWarning("Warning: invalid server.logs.remote.loki.auth.type; using default")
 		remote.Loki.Auth.Type = defaultRemote.Loki.Auth.Type
 	}
 	if remote.Loki.BatchSize < 1 || remote.Loki.BatchSize > 10000 {
-		logConfigValidationWarning("Warning: invalid server.logs.remote.loki.batch_size; using default")
 		remote.Loki.BatchSize = defaultRemote.Loki.BatchSize
 	}
 	if remote.Loki.QueueCapacity < 1 || remote.Loki.QueueCapacity > 100000 {
-		logConfigValidationWarning("Warning: invalid server.logs.remote.loki.queue_capacity; using default")
 		remote.Loki.QueueCapacity = defaultRemote.Loki.QueueCapacity
 	}
 	flushInterval, err := time.ParseDuration(strings.TrimSpace(remote.Loki.FlushInterval))
 	if err != nil || flushInterval <= 0 {
-		logConfigValidationWarning("Warning: invalid server.logs.remote.loki.flush_interval; using default")
 		remote.Loki.FlushInterval = defaultRemote.Loki.FlushInterval
 	}
 	if len(remote.Loki.Labels) == 0 {
@@ -3648,7 +3956,6 @@ func validateRemoteLoggingConfig(logs, defaults *LoggingConfig) {
 	} else {
 		for name := range remote.Loki.Labels {
 			if !regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`).MatchString(name) {
-				logConfigValidationWarning("Warning: invalid server.logs.remote.loki.labels.%s; using default labels", name)
 				remote.Loki.Labels = cloneStringMap(defaultRemote.Loki.Labels)
 				break
 			}
@@ -3657,7 +3964,7 @@ func validateRemoteLoggingConfig(logs, defaults *LoggingConfig) {
 	if remote.Loki.Enabled {
 		parsed, parseErr := url.Parse(strings.TrimSpace(remote.Loki.PushURL))
 		if parseErr != nil || parsed == nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || !strings.HasSuffix(parsed.Path, "/loki/api/v1/push") {
-			logConfigValidationWarning("Warning: invalid server.logs.remote.loki.push_url; disabling Loki delivery")
+			logConfigValidationWarning("Warning: invalid metrics.loki.url; disabling Loki delivery")
 			remote.Loki.Enabled = false
 			remote.Loki.PushURL = ""
 		}
@@ -3667,20 +3974,18 @@ func validateRemoteLoggingConfig(logs, defaults *LoggingConfig) {
 	switch remote.Syslog.Transport {
 	case "udp", "tcp", "tls":
 	default:
-		logConfigValidationWarning("Warning: invalid server.logs.remote.syslog.transport; using default")
+		logConfigValidationWarning("Warning: invalid log.syslog.transport; using default")
 		remote.Syslog.Transport = defaultRemote.Syslog.Transport
 	}
 	remote.Syslog.Facility = strings.ToLower(strings.TrimSpace(remote.Syslog.Facility))
 	if !validSyslogFacility(remote.Syslog.Facility) {
-		logConfigValidationWarning("Warning: invalid server.logs.remote.syslog.facility; using default")
 		remote.Syslog.Facility = defaultRemote.Syslog.Facility
 	}
 	if remote.Syslog.QueueCapacity < 1 {
-		logConfigValidationWarning("Warning: invalid server.logs.remote.syslog.queue_capacity; using default")
 		remote.Syslog.QueueCapacity = defaultRemote.Syslog.QueueCapacity
 	}
 	if remote.Syslog.Enabled && !validRemoteSyslogAddress(remote.Syslog.Address) {
-		logConfigValidationWarning("Warning: invalid server.logs.remote.syslog.address; disabling remote syslog")
+		logConfigValidationWarning("Warning: invalid log.syslog.address; disabling remote syslog")
 		remote.Syslog.Enabled = false
 		remote.Syslog.Address = ""
 	}
@@ -3891,6 +4196,8 @@ func validateTorConfig(tor *TorConfig, defaults TorConfig) {
 
 func validateWebConfig(cfg, defaults *ServerConfig) {
 	validateWebSecurityHeaders(&cfg.Web, &defaults.Web)
+	validateWebCSRFConfig(&cfg.Web.CSRF, defaults.Web.CSRF)
+	validateWebLLMsConfig(&cfg.Web.LLMs)
 	if cfg.Web.UI.Theme != "dark" && cfg.Web.UI.Theme != "light" && cfg.Web.UI.Theme != "auto" {
 		logConfigValidationWarning("Warning: invalid web.ui.theme; using %s", defaults.Web.UI.Theme)
 		cfg.Web.UI.Theme = defaults.Web.UI.Theme
@@ -4005,6 +4312,54 @@ func validateWebConfig(cfg, defaults *ServerConfig) {
 		logConfigValidationWarning("Warning: invalid server.cors.max_age; using default %d", defaults.Server.CORS.MaxAge)
 		cfg.Server.CORS.MaxAge = defaults.Server.CORS.MaxAge
 	}
+}
+
+func validateWebCSRFConfig(settings *WebCSRFConfig, defaults WebCSRFConfig) {
+	settings.Secure = strings.ToLower(strings.TrimSpace(settings.Secure))
+	if settings.Secure != "auto" && settings.Secure != "true" && settings.Secure != "false" {
+		logConfigValidationWarning("Warning: invalid web.csrf.secure; using %s", defaults.Secure)
+		settings.Secure = defaults.Secure
+	}
+	paths := make([]string, 0, len(settings.ExemptPaths))
+	for index, pattern := range settings.ExemptPaths {
+		pattern = strings.TrimSpace(pattern)
+		if !validCSRFExemptPath(pattern) {
+			logConfigValidationWarningAtPath(
+				[]string{"web", "csrf", "exempt_paths", configPathIndex(index)},
+				"Warning: invalid web.csrf.exempt_paths entry; entry ignored",
+			)
+			continue
+		}
+		paths = append(paths, pattern)
+	}
+	settings.ExemptPaths = paths
+}
+
+func validCSRFExemptPath(pattern string) bool {
+	if !strings.HasPrefix(pattern, "/") || strings.ContainsAny(pattern, "?#") || pattern == "/api" || strings.HasPrefix(pattern, "/api/") {
+		return false
+	}
+	_, err := path.Match(pattern, "")
+	return err == nil
+}
+
+func validateWebLLMsConfig(settings *WebLLMsConfig) {
+	if settings.CustomSections == nil {
+		settings.CustomSections = []WebLLMsCustomSection{}
+	}
+	sections := make([]WebLLMsCustomSection, 0, min(len(settings.CustomSections), 10))
+	for index, section := range settings.CustomSections {
+		section.Title = strings.Join(strings.Fields(section.Title), " ")
+		if len(sections) >= 10 || section.Title == "" || utf8.RuneCountInString(section.Title) > 80 || utf8.RuneCountInString(section.Content) > 4096 {
+			logConfigValidationWarningAtPath(
+				[]string{"web", "llms", "custom_sections", configPathIndex(index)},
+				"Warning: invalid web.llms.custom_sections entry; entry skipped",
+			)
+			continue
+		}
+		sections = append(sections, section)
+	}
+	settings.CustomSections = sections
 }
 
 func validateWebSecurityHeaders(web, defaults *WebConfig) {
@@ -4202,7 +4557,7 @@ func normalizeMetricBuckets(values, fallback []float64, key string) []float64 {
 	if valid {
 		return append([]float64(nil), values...)
 	}
-	logConfigValidationWarning("Warning: invalid server.metrics.%s; using defaults", key)
+	logConfigValidationWarning("Warning: invalid metrics.%s; using defaults", key)
 	return append([]float64(nil), fallback...)
 }
 

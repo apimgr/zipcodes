@@ -29,10 +29,8 @@ func TestSetSchedulerTaskEnabledWritesSettingToServerConfigAndAudit(t *testing.T
 	if err := yaml.Unmarshal(data, &values); err != nil {
 		t.Fatal(err)
 	}
-	server := values["server"].(map[string]any)
-	schedulerConfig := server["scheduler"].(map[string]any)
-	tasks := schedulerConfig["tasks"].(map[string]any)
-	task := tasks["backup_daily"].(map[string]any)
+	schedulerConfig := values["scheduler"].(map[string]any)
+	task := schedulerConfig["backup_daily"].(map[string]any)
 	if task["enabled"] != false {
 		t.Fatalf("written enabled value = %#v", task["enabled"])
 	}
@@ -49,7 +47,7 @@ func TestSetSchedulerTaskEnabledWritesSettingToServerConfigAndAudit(t *testing.T
 }
 
 func TestSetSchedulerTaskEnabledRejectsMandatoryTasksWithoutChanges(t *testing.T) {
-	for _, name := range []string{"ssl_renewal", "security_cleanup", "keyserver_retry", "token_cleanup", "ip_block_cleanup", "log_rotation", "healthcheck_self", "health_probe"} {
+	for _, name := range []string{"cookie_key_rotation", "ssl_renewal", "security_cleanup", "keyserver_retry", "token_cleanup", "ip_block_cleanup", "log_rotation", "healthcheck_self", "health_probe"} {
 		t.Run(name, func(t *testing.T) {
 			configDir, dataDir := t.TempDir(), t.TempDir()
 			cfg := config.DefaultConfig()

@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"time"
 
 	"github.com/apimgr/zipcodes/src/common/i18n"
 	graphqlapi "github.com/apimgr/zipcodes/src/graphql"
@@ -124,12 +123,7 @@ func (s *Server) handleGraphQLPlayground(w http.ResponseWriter, r *http.Request)
 			respondError(w, http.StatusBadRequest, "invalid GraphQL form")
 			return
 		}
-		cookie, err := r.Cookie("csrf_token")
-		submitted := r.Header.Get("X-CSRF-Token")
-		if submitted == "" {
-			submitted = r.Form.Get("csrf_token")
-		}
-		if err != nil || !validCSRFValues(cookie.Value, submitted, time.Now()) {
+		if !s.verifyFormCSRF(r) {
 			s.writeRequestError(w, r, http.StatusForbidden, "Invalid CSRF token")
 			return
 		}

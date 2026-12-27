@@ -14,6 +14,8 @@ import (
 // StartupSettings contains the small set of configuration values needed
 // before the server's full configuration is loaded.
 type StartupSettings struct {
+	LogDir    string
+	BackupDir string
 	Port      string
 	Address   string
 	Daemonize bool
@@ -49,15 +51,25 @@ func LoadStartupSettings(path string) StartupSettings {
 			return
 		}
 		var values struct {
+			Log struct {
+				Dir *string `yaml:"dir"`
+			} `yaml:"log"`
 			Server struct {
-				Port      *string             `yaml:"port"`
-				Address   *string             `yaml:"address"`
-				Daemonize startupBooleanValue `yaml:"daemonize"`
-				PIDFile   startupBooleanValue `yaml:"pidfile"`
+				Port          *string             `yaml:"port"`
+				Address       *string             `yaml:"address"`
+				Daemonize     startupBooleanValue `yaml:"daemonize"`
+				PID           startupBooleanValue `yaml:"pid"`
+				LegacyPIDFile startupBooleanValue `yaml:"pidfile"`
 			} `yaml:"server"`
+			Backup struct {
+				Dir *string `yaml:"dir"`
+			} `yaml:"backup"`
 		}
 		if yaml.Unmarshal(data, &values) != nil {
 			return
+		}
+		if values.Log.Dir != nil {
+			settings.LogDir = *values.Log.Dir
 		}
 		if values.Server.Port != nil {
 			settings.Port = *values.Server.Port
@@ -65,11 +77,16 @@ func LoadStartupSettings(path string) StartupSettings {
 		if values.Server.Address != nil {
 			settings.Address = *values.Server.Address
 		}
+		if values.Backup.Dir != nil {
+			settings.BackupDir = *values.Backup.Dir
+		}
 		if values.Server.Daemonize.present {
 			settings.Daemonize = parseStartupBoolean(values.Server.Daemonize.value, false)
 		}
-		if values.Server.PIDFile.present {
-			settings.PIDFile = parseStartupBoolean(values.Server.PIDFile.value, true)
+		if values.Server.PID.present {
+			settings.PIDFile = parseStartupBoolean(values.Server.PID.value, true)
+		} else if values.Server.LegacyPIDFile.present {
+			settings.PIDFile = parseStartupBoolean(values.Server.LegacyPIDFile.value, true)
 		}
 	}
 	read(path)
@@ -87,10 +104,6 @@ func LoadStartupSettings(path string) StartupSettings {
 		file := filepath.Join(directory, name)
 		resolved, err := filepath.EvalSymlinks(file)
 		if err != nil {
-			continue
-		}
-		relative, err := filepath.Rel(directory, resolved)
-		if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 			continue
 		}
 		info, err := os.Stat(resolved)

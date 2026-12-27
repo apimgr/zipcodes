@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/apimgr/zipcodes/src/common/i18n"
@@ -21,6 +22,25 @@ func Handle(args []string, binaryName, language string, stdout, stderr io.Writer
 			return true, 2
 		}
 		command := args[index+1]
+		if command == "__complete" {
+			if index+3 >= len(args) {
+				return true, 0
+			}
+			cursor, err := strconv.Atoi(args[index+3])
+			if err != nil {
+				return true, 2
+			}
+			shellName := "bash"
+			if index+4 < len(args) {
+				shellName = args[index+4]
+			}
+			for _, candidate := range completionCandidates(binaryName, args[index+2], cursorByteOffset(args[index+2], cursor, shellName)) {
+				if _, err := fmt.Fprintln(stdout, candidate); err != nil {
+					return true, 74
+				}
+			}
+			return true, 0
+		}
 		if command == "--help" || command == "help" {
 			printHelp(stdout, binaryName, language)
 			return true, 0
@@ -58,21 +78,21 @@ func Handle(args []string, binaryName, language string, stdout, stderr io.Writer
 }
 
 func supportedShell(shellName string) bool {
-	switch shellName {
-	case "bash", "zsh", "fish", "sh", "dash", "ksh", "powershell", "pwsh":
-		return true
-	default:
-		return false
+	for _, supported := range supportedShellNames() {
+		if shellName == supported {
+			return true
+		}
 	}
+	return false
 }
 
 func hasProgrammableCompletions(shellName string) bool {
-	switch shellName {
-	case "bash", "zsh", "fish", "powershell", "pwsh":
-		return true
-	default:
-		return false
+	for _, supported := range programmableShellNames() {
+		if shellName == supported {
+			return true
+		}
 	}
+	return false
 }
 
 func detectShell() string {
@@ -83,29 +103,19 @@ func detectShell() string {
 }
 
 func printHelp(w io.Writer, binaryName, language string) {
-	_, _ = fmt.Fprintln(w, i18n.T(language, "cli.shell_help", map[string]any{"binary": binaryName}))
+	_, _ = fmt.Fprintln(w, HelpText(binaryName, language))
+}
+
+func HelpText(binaryName, language string) string {
+	return i18n.T(language, "cli.shell_help", map[string]any{"binary": binaryName})
 }
 
 func printCompletions(w io.Writer, shellName, binaryName string) error {
-	commands := shellQuote(binaryName)
-	words := "--help --version --server --token --token-file --config --output --theme --shell"
-	var script string
-	switch shellName {
-	case "bash":
-		script = fmt.Sprintf("complete -W '%s' -- %s\n", words, commands)
-	case "zsh":
-		functionName := "_" + shellIdentifier(filepath.Base(binaryName))
-		script = fmt.Sprintf("#compdef %s\n%s() { _arguments '*:command:(%s)' }\ncompdef %s %s\n", commands, functionName, words, functionName, commands)
-	case "fish":
-		for _, word := range strings.Fields(words) {
-			script += fmt.Sprintf("complete -c %s -f -l %s\n", commands, strings.TrimLeft(word, "-"))
-		}
-	case "powershell", "pwsh":
-		script = fmt.Sprintf("Register-ArgumentCompleter -CommandName %s -ScriptBlock { param($wordToComplete) '%s'.Split(' ') | Where-Object { $_.StartsWith($wordToComplete) } }\n", commands, words)
-	default:
-		return fmt.Errorf("unsupported shell %q", shellName)
+	script, err := completionScript(shellName, binaryName)
+	if err != nil {
+		return err
 	}
-	_, err := io.WriteString(w, script)
+	_, err = io.WriteString(w, script)
 	return err
 }
 

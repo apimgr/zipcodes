@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"strings"
@@ -18,8 +19,16 @@ type UpdateCheckState struct {
 
 // SaveUpdateCheckState replaces the singleton result after a successful check.
 func (db *DB) SaveUpdateCheckState(state UpdateCheckState) error {
+	return db.SaveUpdateCheckStateContext(context.Background(), state)
+}
+
+// SaveUpdateCheckStateContext replaces the singleton result using the supplied context.
+func (db *DB) SaveUpdateCheckStateContext(ctx context.Context, state UpdateCheckState) error {
 	if db == nil || db.conn == nil {
 		return errors.New("database is unavailable")
+	}
+	if ctx == nil {
+		return errors.New("update check context is unavailable")
 	}
 	state.Channel = strings.TrimSpace(state.Channel)
 	state.CurrentVersion = strings.TrimSpace(state.CurrentVersion)
@@ -31,7 +40,7 @@ func (db *DB) SaveUpdateCheckState(state UpdateCheckState) error {
 	if state.Available {
 		available = 1
 	}
-	_, err := db.conn.Exec(`INSERT INTO update_check_state(id,channel,current_version,latest_version,available,checked_at)
+	_, err := db.conn.ExecContext(ctx, `INSERT INTO update_check_state(id,channel,current_version,latest_version,available,checked_at)
 		VALUES('server',?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET channel=excluded.channel,current_version=excluded.current_version,
 		latest_version=excluded.latest_version,available=excluded.available,checked_at=excluded.checked_at`,

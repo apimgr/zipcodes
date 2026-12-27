@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -10,11 +11,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/apimgr/zipcodes/src/common/i18n"
 	"github.com/apimgr/zipcodes/src/config"
 	"github.com/apimgr/zipcodes/src/database"
+	"github.com/apimgr/zipcodes/src/logging"
 	"github.com/apimgr/zipcodes/src/paths"
 	projectsecurity "github.com/apimgr/zipcodes/src/security"
 	"github.com/apimgr/zipcodes/src/server"
@@ -51,7 +54,8 @@ func HandleSecretMaintenance(arguments []string, configDir, dataDir string, lang
 	if err != nil {
 		return fmt.Errorf("load server configuration: %w", err)
 	}
-	if err := authorizeSecretRotation(cfg, name, language); err != nil {
+	reason, err := authorizeSecretRotation(cfg, name, language)
+	if err != nil {
 		return err
 	}
 	db, _, err := openMaintenanceDatabase(cfg, dataDir)
@@ -84,51 +88,60 @@ func HandleSecretMaintenance(arguments []string, configDir, dataDir string, lang
 		return err
 	}
 	if name == "installation_secret" {
-		return rotateInstallationSecret(ctx, cfg, db, configDir)
+		return rotateInstallationSecret(ctx, cfg, db, configDir, reason)
 	}
-	return rotateEncryptionKey(ctx, cfg, db, configDir)
+	return rotateEncryptionKey(ctx, cfg, db, configDir, reason)
 }
 
-func authorizeSecretRotation(cfg *config.ServerConfig, name string, language ...string) error {
+func authorizeSecretRotation(cfg *config.ServerConfig, name string, language ...string) (string, error) {
 	resolvedLanguage := "en"
 	if len(language) > 0 {
 		resolvedLanguage = language[0]
 	}
 	if cfg == nil {
-		return errors.New(i18n.T(resolvedLanguage, "cli.secret_config_required", nil))
+		return "", errors.New(i18n.T(resolvedLanguage, "cli.secret_config_required", nil))
 	}
 	root := isElevatedAtStart()
 	if !root {
 		if cfg.Secrets.Unavailable || cfg.Secrets.InvalidToken || !config.ValidOperatorToken(cfg.Secrets.Server.Token) {
-			return errors.New(i18n.T(resolvedLanguage, "cli.secret_operator_confirmation_required", nil))
+			return "", errors.New(i18n.T(resolvedLanguage, "cli.secret_operator_confirmation_required", nil))
 		}
 		if !term.IsTerminal(int(os.Stdin.Fd())) {
-			return errors.New(i18n.T(resolvedLanguage, "cli.secret_operator_confirmation_required", nil))
+			return "", errors.New(i18n.T(resolvedLanguage, "cli.secret_operator_confirmation_required", nil))
 		}
 		fmt.Fprint(os.Stderr, i18n.T(resolvedLanguage, "cli.security_operator_token_prompt", nil))
 		provided, err := term.ReadPassword(int(os.Stdin.Fd()))
 		fmt.Fprintln(os.Stderr)
 		if err != nil {
-			return fmt.Errorf("read operator token: %w", err)
+			return "", fmt.Errorf("read operator token: %w", err)
 		}
 		if subtle.ConstantTimeCompare(provided, []byte(cfg.Secrets.Server.Token)) != 1 {
-			return errors.New(i18n.T(resolvedLanguage, "cli.operator_token_invalid", nil))
+			return "", errors.New(i18n.T(resolvedLanguage, "cli.operator_token_invalid", nil))
 		}
 	}
 	phrase := "ROTATE " + name
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		return errors.New(i18n.T(resolvedLanguage, "cli.secret_typed_confirmation_required", nil))
+		return "", errors.New(i18n.T(resolvedLanguage, "cli.secret_typed_confirmation_required", nil))
 	}
 	fmt.Fprint(os.Stderr, i18n.T(resolvedLanguage, "cli.secret_rotation_confirmation_prompt", map[string]any{"phrase": phrase}))
 	provided, err := term.ReadPassword(int(os.Stdin.Fd()))
 	fmt.Fprintln(os.Stderr)
 	if err != nil {
-		return fmt.Errorf("read rotation confirmation: %w", err)
+		return "", fmt.Errorf("read rotation confirmation: %w", err)
 	}
 	if subtle.ConstantTimeCompare(provided, []byte(phrase)) != 1 {
-		return errors.New(i18n.T(resolvedLanguage, "cli.secret_rotation_confirmation_mismatch", nil))
+		return "", errors.New(i18n.T(resolvedLanguage, "cli.secret_rotation_confirmation_mismatch", nil))
 	}
-	return nil
+	fmt.Fprint(os.Stderr, i18n.T(resolvedLanguage, "cli.secret_rotation_reason_prompt", nil))
+	reason, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil {
+		return "", fmt.Errorf("read secret rotation reason: %w", err)
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" || len(reason) > 1024 {
+		return "", errors.New(i18n.T(resolvedLanguage, "cli.secret_rotation_reason_invalid", nil))
+	}
+	return reason, nil
 }
 
 func rejectActivePreviousSecret(db *database.DB, name string) error {
@@ -145,7 +158,7 @@ func rejectActivePreviousSecret(db *database.DB, name string) error {
 	return nil
 }
 
-func rotateInstallationSecret(ctx context.Context, cfg *config.ServerConfig, db *database.DB, configDir string) error {
+func rotateInstallationSecret(ctx context.Context, cfg *config.ServerConfig, db *database.DB, configDir, reason string) error {
 	releasePGP, err := projectsecurity.LockProjectPGP(filepath.Join(configDir, "security"))
 	if err != nil {
 		return err
@@ -168,7 +181,7 @@ func rotateInstallationSecret(ctx context.Context, cfg *config.ServerConfig, db 
 	}
 	until := time.Now().UTC().Add(7 * 24 * time.Hour).Format(time.RFC3339Nano)
 	newValue := base64.StdEncoding.EncodeToString(newSecret)
-	if err := db.StoreInstallationSecretRotationRecovery(ctx, oldValue, newValue, until); err != nil {
+	if err := db.StoreInstallationSecretRotationRecovery(ctx, oldValue, newValue, until, reason); err != nil {
 		return fmt.Errorf("store previous installation secret: %w", err)
 	}
 	if err := db.SetAppSecret("installation_secret", newValue); err != nil {
@@ -177,10 +190,7 @@ func rotateInstallationSecret(ctx context.Context, cfg *config.ServerConfig, db 
 	if err := rebaseProjectPrivateKey(configDir, oldSecret, newSecret); err != nil {
 		return fmt.Errorf("re-encrypt project PGP private key: %w", err)
 	}
-	if err := db.DeleteAppSecret("installation_secret_rotation_pending"); err != nil {
-		return fmt.Errorf("clear installation-secret recovery state: %w", err)
-	}
-	if err := db.RecordAuditEventFromSource("security", "security.installation_secret_rotated", "cli", "local", "secret", "installation_secret", map[string]any{"grace_days": 7}, true); err != nil {
+	if err := db.CompleteAppSecretRotationWithAudit(ctx, "installation_secret_rotation_pending", secretRotationAuditEvent("installation_secret", 7, reason)); err != nil {
 		return fmt.Errorf("write installation-secret rotation audit event: %w", err)
 	}
 	return nil
@@ -206,7 +216,19 @@ func rebaseProjectPrivateKey(configDir string, oldSecret, newSecret []byte) erro
 	return atomicPrivateWrite(filename, reencrypted)
 }
 
-func rotateEncryptionKey(ctx context.Context, cfg *config.ServerConfig, db *database.DB, configDir string) error {
+func secretRotationAuditEvent(name string, graceDays int, reason ...string) logging.AuditEvent {
+	rotationReason := "recovered interrupted rotation"
+	if len(reason) > 0 && strings.TrimSpace(reason[0]) != "" {
+		rotationReason = strings.TrimSpace(reason[0])
+	}
+	return logging.AuditEvent{
+		Event: "security." + name + "_rotated", Category: "security", ActorType: "operator", Source: "cli",
+		TargetType: "secret", TargetID: name,
+		Details: map[string]any{"grace_days": graceDays, "reason": rotationReason}, Success: true,
+	}
+}
+
+func rotateEncryptionKey(ctx context.Context, cfg *config.ServerConfig, db *database.DB, configDir, reason string) error {
 	oldKey, err := hex.DecodeString(cfg.Secrets.Server.Security.EncryptionKey)
 	if err != nil || len(oldKey) != 32 {
 		return errors.New("current at-rest encryption key is invalid")
@@ -214,6 +236,11 @@ func rotateEncryptionKey(ctx context.Context, cfg *config.ServerConfig, db *data
 	newKey := make([]byte, 32)
 	if _, err := rand.Read(newKey); err != nil {
 		return fmt.Errorf("generate at-rest encryption key: %w", err)
+	}
+	secretsPath := filepath.Join(configDir, "secrets.yml")
+	rotatedDNSCredentials, err := config.StageAtRestEncryptionKey(secretsPath, newKey)
+	if err != nil {
+		return fmt.Errorf("stage new at-rest encryption key: %w", err)
 	}
 	warm, err := projectsecurity.EncryptAESGCM(newKey, oldKey)
 	if err != nil {
@@ -224,23 +251,19 @@ func rotateEncryptionKey(ctx context.Context, cfg *config.ServerConfig, db *data
 		return fmt.Errorf("prepare at-rest encryption-key recovery: %w", err)
 	}
 	until := time.Now().UTC().Add(30 * 24 * time.Hour).Format(time.RFC3339Nano)
-	if err := db.StoreEncryptionKeyRotationRecovery(ctx, base64.RawStdEncoding.EncodeToString(warm), base64.RawStdEncoding.EncodeToString(pending), until); err != nil {
+	if err := db.StoreEncryptionKeyRotationRecovery(ctx, base64.RawStdEncoding.EncodeToString(warm), base64.RawStdEncoding.EncodeToString(pending), until, reason); err != nil {
 		return fmt.Errorf("store previous at-rest encryption key: %w", err)
 	}
-	rotatedDNSCredentials, err := config.RotateAtRestEncryptionKey(filepath.Join(configDir, "secrets.yml"), newKey)
-	if err != nil {
-		return fmt.Errorf("persist new at-rest encryption key: %w", err)
+	if err := config.ActivateStagedAtRestEncryptionKey(secretsPath); err != nil {
+		return fmt.Errorf("activate staged at-rest encryption key: %w", err)
 	}
 	cfg.Secrets.Server.SSL.LetsEncrypt.DNSCredentials = rotatedDNSCredentials
 	cfg.Server.SSL.LetsEncrypt.DNSCredentials = rotatedDNSCredentials
 	cfg.Secrets.Server.Security.EncryptionKey = hex.EncodeToString(newKey)
-	if err := db.DeleteAppSecret("encryption_key_rotation_pending"); err != nil {
-		return fmt.Errorf("clear at-rest encryption-key recovery state: %w", err)
-	}
 	if _, err := db.ReencryptAtRest(ctx, newKey, oldKey); err != nil {
 		return fmt.Errorf("re-encrypt at-rest data: %w", err)
 	}
-	if err := db.RecordAuditEventFromSource("security", "security.encryption_key_rotated", "cli", "local", "secret", "encryption_key", map[string]any{"grace_days": 30}, true); err != nil {
+	if err := db.CompleteAppSecretRotationWithAudit(ctx, "encryption_key_rotation_pending", secretRotationAuditEvent("encryption_key", 30, reason)); err != nil {
 		return fmt.Errorf("write encryption-key rotation audit event: %w", err)
 	}
 	return nil
@@ -282,8 +305,21 @@ func atomicPrivateWrite(filename string, contents []byte) error {
 
 func previousEncryptionKey(db *database.DB, current []byte) ([]byte, bool, error) {
 	value, found, err := db.GetAppSecret("encryption_key_previous")
-	if err != nil || !found {
+	if err != nil {
 		return nil, false, err
+	}
+	until, hasUntil, err := db.GetAppSecret("encryption_key_previous_until")
+	if err != nil {
+		return nil, false, err
+	}
+	if found != hasUntil {
+		return nil, false, errors.New("incomplete previous at-rest encryption-key rotation state")
+	}
+	if !found {
+		return nil, false, nil
+	}
+	if _, err := time.Parse(time.RFC3339Nano, until); err != nil {
+		return nil, false, errors.New("previous at-rest encryption-key expiry is invalid")
 	}
 	warm, err := base64.RawStdEncoding.DecodeString(value)
 	if err != nil {
@@ -296,10 +332,67 @@ func previousEncryptionKey(db *database.DB, current []byte) ([]byte, bool, error
 	return previous, true, nil
 }
 
+func ensureEncryptionKeyRecoveryState(ctx context.Context, db *database.DB, oldKey, newKey []byte, now time.Time) error {
+	previousValue, previousFound, err := db.GetAppSecret("encryption_key_previous")
+	if err != nil {
+		return err
+	}
+	untilValue, untilFound, err := db.GetAppSecret("encryption_key_previous_until")
+	if err != nil {
+		return err
+	}
+	if previousFound {
+		wrapped, decodeErr := base64.RawStdEncoding.DecodeString(previousValue)
+		previous, decryptErr := projectsecurity.DecryptAESGCM(newKey, wrapped)
+		if decodeErr == nil && decryptErr == nil && len(previous) == 32 {
+			if subtle.ConstantTimeCompare(previous, oldKey) != 1 {
+				return errors.New("staged encryption key does not match persisted previous-key state")
+			}
+			if untilFound {
+				if _, parseErr := time.Parse(time.RFC3339Nano, untilValue); parseErr == nil {
+					return nil
+				}
+			}
+		}
+	}
+
+	until := now.UTC().Add(30 * 24 * time.Hour)
+	if untilFound {
+		if parsed, parseErr := time.Parse(time.RFC3339Nano, untilValue); parseErr == nil {
+			until = parsed
+		}
+	}
+	warm, err := projectsecurity.EncryptAESGCM(newKey, oldKey)
+	if err != nil {
+		return fmt.Errorf("wrap previous at-rest encryption key: %w", err)
+	}
+	pending, err := projectsecurity.EncryptAESGCM(oldKey, newKey)
+	if err != nil {
+		return fmt.Errorf("prepare at-rest encryption-key recovery: %w", err)
+	}
+	if err := db.StoreEncryptionKeyRotationRecovery(ctx, base64.RawStdEncoding.EncodeToString(warm), base64.RawStdEncoding.EncodeToString(pending), until.Format(time.RFC3339Nano)); err != nil {
+		return fmt.Errorf("persist at-rest encryption-key recovery state: %w", err)
+	}
+	return nil
+}
+
 func previousInstallationSecret(db *database.DB) ([]byte, bool, error) {
 	value, found, err := db.GetAppSecret("installation_secret_previous")
-	if err != nil || !found {
+	if err != nil {
 		return nil, false, err
+	}
+	until, hasUntil, err := db.GetAppSecret("installation_secret_previous_until")
+	if err != nil {
+		return nil, false, err
+	}
+	if found != hasUntil {
+		return nil, false, errors.New("incomplete previous installation-secret rotation state")
+	}
+	if !found {
+		return nil, false, nil
+	}
+	if _, err := time.Parse(time.RFC3339Nano, until); err != nil {
+		return nil, false, errors.New("previous installation-secret expiry is invalid")
 	}
 	previous, err := base64.StdEncoding.DecodeString(value)
 	if err != nil || len(previous) != 32 {
@@ -311,21 +404,67 @@ func previousInstallationSecret(db *database.DB) ([]byte, bool, error) {
 func recoverSecretRotation(ctx context.Context, cfg *config.ServerConfig, db *database.DB, configDir string, now time.Time) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
+	installationRotationPending := false
 	currentKey, err := hex.DecodeString(cfg.Secrets.Server.Security.EncryptionKey)
 	if err != nil || len(currentKey) != 32 {
 		return nil, errors.New("current at-rest encryption key is invalid")
 	}
-	if pendingText, found, pendingErr := db.GetAppSecret("encryption_key_rotation_pending"); pendingErr != nil {
+	secretsPath := filepath.Join(configDir, "secrets.yml")
+	stagedKey, stagedDNSCredentials, hasStagedKey, err := config.LoadStagedAtRestEncryptionKey(secretsPath)
+	if err != nil {
+		return nil, err
+	}
+	if hasStagedKey {
+		if subtle.ConstantTimeCompare(stagedKey, currentKey) == 1 {
+			if err := config.RemoveStagedAtRestEncryptionKey(secretsPath); err != nil {
+				return nil, err
+			}
+		} else {
+			pendingText, pendingFound, pendingErr := db.GetAppSecret("encryption_key_rotation_pending")
+			if pendingErr != nil {
+				return nil, pendingErr
+			}
+			if pendingFound {
+				pending, decodeErr := base64.RawStdEncoding.DecodeString(pendingText)
+				if decodeErr != nil {
+					return nil, errors.New("pending encryption-key recovery value is invalid")
+				}
+				pendingKey, decryptErr := projectsecurity.DecryptAESGCM(currentKey, pending)
+				if decryptErr != nil || subtle.ConstantTimeCompare(pendingKey, stagedKey) != 1 {
+					return nil, errors.New("staged and persisted encryption-key recovery values disagree")
+				}
+			}
+			if err := ensureEncryptionKeyRecoveryState(ctx, db, currentKey, stagedKey, now); err != nil {
+				return nil, err
+			}
+			if err := config.ActivateStagedAtRestEncryptionKey(secretsPath); err != nil {
+				return nil, err
+			}
+			currentKey = stagedKey
+			cfg.Secrets.Server.Security.EncryptionKey = hex.EncodeToString(stagedKey)
+			cfg.Secrets.Server.SSL.LetsEncrypt.DNSCredentials = stagedDNSCredentials
+			cfg.Server.SSL.LetsEncrypt.DNSCredentials = stagedDNSCredentials
+		}
+	}
+	pendingText, pendingFound, pendingErr := db.GetAppSecret("encryption_key_rotation_pending")
+	if pendingErr != nil {
 		return nil, pendingErr
-	} else if found {
+	}
+	if pendingFound {
 		pending, decodeErr := base64.RawStdEncoding.DecodeString(pendingText)
 		if decodeErr != nil {
 			return nil, errors.New("pending encryption-key recovery value is invalid")
 		}
 		if newKey, decryptErr := projectsecurity.DecryptAESGCM(currentKey, pending); decryptErr == nil && len(newKey) == 32 {
-			rotatedDNSCredentials, rotateErr := config.RotateAtRestEncryptionKey(filepath.Join(configDir, "secrets.yml"), newKey)
+			if rotateErr := ensureEncryptionKeyRecoveryState(ctx, db, currentKey, newKey, now); rotateErr != nil {
+				return nil, fmt.Errorf("restore at-rest encryption-key recovery state: %w", rotateErr)
+			}
+			rotatedDNSCredentials, rotateErr := config.StageAtRestEncryptionKey(secretsPath, newKey)
 			if rotateErr != nil {
-				return nil, fmt.Errorf("finish atomic encryption-key rotation: %w", rotateErr)
+				return nil, fmt.Errorf("stage recovered encryption-key rotation: %w", rotateErr)
+			}
+			if rotateErr = config.ActivateStagedAtRestEncryptionKey(secretsPath); rotateErr != nil {
+				return nil, fmt.Errorf("activate recovered encryption-key rotation: %w", rotateErr)
 			}
 			currentKey = newKey
 			cfg.Secrets.Server.Security.EncryptionKey = hex.EncodeToString(newKey)
@@ -334,8 +473,22 @@ func recoverSecretRotation(ctx context.Context, cfg *config.ServerConfig, db *da
 		} else if _, hasPrevious, previousErr := previousEncryptionKey(db, currentKey); previousErr != nil || !hasPrevious {
 			return nil, errors.New("encryption-key rotation recovery state cannot be opened")
 		}
-		if err := db.DeleteAppSecret("encryption_key_rotation_pending"); err != nil {
-			return nil, fmt.Errorf("clear recovered encryption-key rotation state: %w", err)
+	}
+	if !hasStagedKey && !pendingFound {
+		wrappedPrevious, found, previousErr := db.GetAppSecret("encryption_key_previous")
+		if previousErr != nil {
+			return nil, previousErr
+		}
+		if found {
+			wrapped, decodeErr := base64.RawStdEncoding.DecodeString(wrappedPrevious)
+			previous, decryptErr := projectsecurity.DecryptAESGCM(currentKey, wrapped)
+			if decodeErr != nil || decryptErr != nil || len(previous) != 32 {
+				for _, name := range []string{"encryption_key_previous", "encryption_key_previous_until"} {
+					if err := db.DeleteAppSecret(name); err != nil {
+						return nil, fmt.Errorf("discard incomplete encryption-key recovery state: %w", err)
+					}
+				}
+			}
 		}
 	}
 	previousKey, hasPreviousKey, err := previousEncryptionKey(db, currentKey)
@@ -350,6 +503,17 @@ func recoverSecretRotation(ctx context.Context, cfg *config.ServerConfig, db *da
 			return nil, fmt.Errorf("retire previous encryption key: %w", err)
 		}
 	}
+	if _, found, err := db.GetAppSecret("encryption_key_rotation_pending"); err != nil {
+		return nil, err
+	} else if found {
+		reason, reasonErr := secretRotationReason(db, "encryption_key")
+		if reasonErr != nil {
+			return nil, reasonErr
+		}
+		if err := db.CompleteAppSecretRotationWithAudit(ctx, "encryption_key_rotation_pending", secretRotationAuditEvent("encryption_key", 30, reason)); err != nil {
+			return nil, fmt.Errorf("complete recovered at-rest encryption-key rotation: %w", err)
+		}
+	}
 	if pending, found, pendingErr := db.GetAppSecret("installation_secret_rotation_pending"); pendingErr != nil {
 		return nil, pendingErr
 	} else if found {
@@ -360,9 +524,7 @@ func recoverSecretRotation(ctx context.Context, cfg *config.ServerConfig, db *da
 		if err := db.SetAppSecret("installation_secret", pending); err != nil {
 			return nil, fmt.Errorf("finish installation-secret rotation: %w", err)
 		}
-		if err := db.DeleteAppSecret("installation_secret_rotation_pending"); err != nil {
-			return nil, fmt.Errorf("clear recovered installation-secret state: %w", err)
-		}
+		installationRotationPending = true
 	}
 	currentInstallation, found, err := db.GetAppSecret("installation_secret")
 	if err != nil {
@@ -382,6 +544,15 @@ func recoverSecretRotation(ctx context.Context, cfg *config.ServerConfig, db *da
 	if hasPreviousSecret {
 		if err := recoverProjectPrivateKey(configDir, currentSecret, previousSecret); err != nil {
 			return nil, err
+		}
+		if installationRotationPending {
+			reason, reasonErr := secretRotationReason(db, "installation_secret")
+			if reasonErr != nil {
+				return nil, reasonErr
+			}
+			if err := db.CompleteAppSecretRotationWithAudit(ctx, "installation_secret_rotation_pending", secretRotationAuditEvent("installation_secret", 7, reason)); err != nil {
+				return nil, fmt.Errorf("complete recovered installation-secret rotation: %w", err)
+			}
 		}
 		if _, err := db.RemoveExpiredPreviousSecret(ctx, "installation_secret", now); err != nil {
 			return nil, fmt.Errorf("retire previous installation secret: %w", err)
@@ -410,12 +581,20 @@ func rotateDueHMACSecrets(ctx context.Context, db *database.DB, now time.Time, f
 		age   time.Duration
 		force bool
 	}{
-		{name: "cookie_signing_key", age: 90 * 24 * time.Hour},
 		{name: "csrf_token_secret", age: 180 * 24 * time.Hour, force: forceCSRF},
 	} {
-		if until, found, err := db.GetAppSecret(item.name + "_previous_until"); err != nil {
+		_, hasPrevious, err := db.GetAppSecret(item.name + "_previous")
+		if err != nil {
+			return fmt.Errorf("check previous %s secret: %w", item.name, err)
+		}
+		until, hasUntil, err := db.GetAppSecret(item.name + "_previous_until")
+		if err != nil {
 			return err
-		} else if found {
+		}
+		if hasPrevious != hasUntil {
+			return fmt.Errorf("incomplete %s previous-secret rotation state", item.name)
+		}
+		if hasUntil {
 			expires, err := time.Parse(time.RFC3339Nano, until)
 			if err != nil {
 				return fmt.Errorf("invalid %s previous-secret expiry", item.name)
@@ -445,12 +624,106 @@ func rotateDueHMACSecrets(ctx context.Context, db *database.DB, now time.Time, f
 		if _, err := rand.Read(secret); err != nil {
 			return fmt.Errorf("generate %s: %w", item.name, err)
 		}
-		until := now.Add(7 * 24 * time.Hour).Format(time.RFC3339Nano)
-		if err := db.RotateAppSecret(ctx, item.name, previous, base64.StdEncoding.EncodeToString(secret), until); err != nil {
+		graceUntil := now.Add(7 * 24 * time.Hour).Format(time.RFC3339Nano)
+		action := "security." + item.name + "_rotated"
+		event := logging.AuditEvent{Event: action, Category: "security", ActorType: "system", Source: "scheduler", TargetType: "secret", TargetID: item.name, Details: map[string]any{"grace_days": 7, "automatic": true}, Success: true}
+		if err := db.RotateAppSecretWithAudit(ctx, item.name, previous, base64.StdEncoding.EncodeToString(secret), graceUntil, event); err != nil {
 			return fmt.Errorf("rotate %s atomically: %w", item.name, err)
 		}
-		if err := db.RecordAuditEventFromSource("security", "security."+item.name+"_rotated", "scheduler", "", "secret", item.name, map[string]any{"grace_days": 7, "automatic": true}, true); err != nil {
-			return fmt.Errorf("audit automatic %s rotation: %w", item.name, err)
+	}
+	return nil
+}
+
+func rotateDueCookieSigningKey(ctx context.Context, db *database.DB, now time.Time) error {
+	if db == nil {
+		return errors.New("database is required for cookie signing key rotation")
+	}
+	return rotateDueCookieSigningKeyWithDegradedState(ctx, db, now, db.IsDegraded())
+}
+
+func rotateDueCookieSigningKeyWithDegradedState(ctx context.Context, db *database.DB, now time.Time, degraded bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if degraded {
+		return nil
+	}
+	_, previousExists, err := db.GetAppSecret("cookie_signing_key_previous")
+	if err != nil {
+		return fmt.Errorf("check previous cookie signing key: %w", err)
+	}
+	previousUntil, expiryExists, err := db.GetAppSecret("cookie_signing_key_previous_until")
+	if err != nil {
+		return fmt.Errorf("check previous cookie signing key expiry: %w", err)
+	}
+	if previousExists != expiryExists {
+		return errors.New("incomplete cookie signing-key previous-secret rotation state")
+	}
+	if expiryExists {
+		if _, err := time.Parse(time.RFC3339Nano, previousUntil); err != nil {
+			return errors.New("invalid cookie signing-key previous-secret expiry")
+		}
+		return nil
+	}
+	updated, found, err := db.GetAppSecretUpdatedAt("cookie_signing_key")
+	if err != nil {
+		return fmt.Errorf("read cookie signing key age: %w", err)
+	}
+	if !found {
+		return errors.New("cookie signing key is missing")
+	}
+	if !cookieSigningKeyRotationDue(now, updated, found, previousExists, degraded) {
+		return nil
+	}
+	previous, found, err := db.GetAppSecret("cookie_signing_key")
+	if err != nil {
+		return fmt.Errorf("load cookie signing key for automatic rotation: %w", err)
+	}
+	if !found {
+		return errors.New("cookie signing key is missing")
+	}
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		return fmt.Errorf("generate cookie signing key: %w", err)
+	}
+	event := logging.AuditEvent{Event: "security.cookie_signing_key_rotated", Category: "security", ActorType: "system", Source: "scheduler", TargetType: "secret", TargetID: "cookie_signing_key", Details: map[string]any{"reason": "scheduled 90-day rotation", "grace_days": 7, "automatic": true, "recovered": false}, Success: true}
+	if err := db.RotateAppSecretWithAudit(ctx, "cookie_signing_key", previous, base64.StdEncoding.EncodeToString(secret), now.Add(7*24*time.Hour).Format(time.RFC3339Nano), event); err != nil {
+		return fmt.Errorf("rotate cookie signing key atomically: %w", err)
+	}
+	return nil
+}
+
+func cookieSigningKeyRotationDue(now, updated time.Time, keyFound, previousKeyExists, degraded bool) bool {
+	return keyFound && !previousKeyExists && !degraded && now.Sub(updated) >= 90*24*time.Hour
+}
+
+func cleanupExpiredHMACPreviousSecrets(ctx context.Context, db *database.DB, now time.Time) error {
+	for _, name := range []string{"cookie_signing_key", "csrf_token_secret"} {
+		_, previousExists, err := db.GetAppSecret(name + "_previous")
+		if err != nil {
+			return fmt.Errorf("read %s previous secret: %w", name, err)
+		}
+		until, found, err := db.GetAppSecret(name + "_previous_until")
+		if err != nil {
+			return fmt.Errorf("read %s previous-secret expiry: %w", name, err)
+		}
+		if previousExists != found {
+			return fmt.Errorf("incomplete %s previous-secret rotation state", name)
+		}
+		if !previousExists {
+			continue
+		}
+		expires, err := time.Parse(time.RFC3339Nano, until)
+		if err != nil {
+			return fmt.Errorf("invalid %s previous-secret expiry", name)
+		}
+		if !now.Before(expires) {
+			if _, err := db.RemoveExpiredPreviousSecret(ctx, name, now); err != nil {
+				return fmt.Errorf("retire expired %s secret: %w", name, err)
+			}
 		}
 	}
 	return nil
@@ -458,6 +731,14 @@ func rotateDueHMACSecrets(ctx context.Context, db *database.DB, now time.Time, f
 
 func refreshCSRFSecretKeys(db *database.DB, now time.Time) error {
 	return refreshCSRFSecretKeysContext(context.Background(), db, now)
+}
+
+func refreshRuntimeCSRFSecretKeys(db *database.DB, now time.Time) error {
+	if err := refreshCSRFSecretKeys(db, now); err != nil {
+		server.ConfigureCSRFSecrets(nil, nil, time.Time{})
+		return err
+	}
+	return nil
 }
 
 func refreshCSRFSecretKeysContext(ctx context.Context, db *database.DB, now time.Time) error {
@@ -484,16 +765,19 @@ func refreshCSRFSecretKeysContext(ctx context.Context, db *database.DB, now time
 		if err != nil || len(previous) != 32 {
 			return errors.New("previous CSRF secret is invalid")
 		}
-		if untilValue, hasUntil, untilErr := db.GetAppSecret("csrf_token_secret_previous_until"); untilErr != nil {
+		untilValue, hasUntil, untilErr := db.GetAppSecret("csrf_token_secret_previous_until")
+		if untilErr != nil {
 			return untilErr
-		} else if hasUntil {
-			until, err = time.Parse(time.RFC3339Nano, untilValue)
-			if err != nil {
-				return errors.New("previous CSRF secret expiry is invalid")
-			}
-			if !now.Before(until) {
-				previous = nil
-			}
+		}
+		if !hasUntil {
+			return errors.New("previous CSRF secret expiry is missing")
+		}
+		until, err = time.Parse(time.RFC3339Nano, untilValue)
+		if err != nil {
+			return errors.New("previous CSRF secret expiry is invalid")
+		}
+		if !now.Before(until) {
+			previous = nil
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -524,4 +808,15 @@ func recoverProjectPrivateKey(configDir string, currentSecret, previousSecret []
 		return fmt.Errorf("re-encrypt PGP private key with current installation secret: %w", err)
 	}
 	return atomicPrivateWrite(filename, reencrypted)
+}
+
+func secretRotationReason(db *database.DB, name string) (string, error) {
+	reason, found, err := db.GetAppSecret(name + "_rotation_reason")
+	if err != nil {
+		return "", fmt.Errorf("load %s rotation reason: %w", name, err)
+	}
+	if !found || strings.TrimSpace(reason) == "" {
+		return "recovered interrupted rotation", nil
+	}
+	return strings.TrimSpace(reason), nil
 }

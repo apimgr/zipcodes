@@ -39,16 +39,21 @@ var configSecretPaths = [][]string{
 	{"server", "security", "encryption_key"},
 	{"server", "security", "encryption_key_version"},
 	{"server", "notifications", "email", "smtp", "password"},
+	{"notify", "email", "smtp_password"},
 	{"server", "cache", "password"},
-	{"server", "database", "token"},
+	{"db", "password"},
+	{"db", "token"},
 	{"server", "pages", "contact", "captcha_secret_key"},
 	{"server", "ssl", "letsencrypt", "dns_credentials"},
 	{"data", "cve", "api_key"},
-	{"server", "backup", "encryption_password"},
+	{"backup", "encryption", "password"},
 	{"server", "metrics", "auth", "tokens"},
-	{"server", "logs", "remote", "loki", "auth", "bearer_token"},
-	{"server", "logs", "remote", "loki", "auth", "username"},
-	{"server", "logs", "remote", "loki", "auth", "password"},
+	{"metrics", "loki", "token", "push"},
+	{"metrics", "loki", "token", "pull"},
+	{"metrics", "loki", "username"},
+	{"metrics", "loki", "password"},
+	{"metrics", "prometheus", "token"},
+	{"metrics", "grafana", "token"},
 }
 
 // MigrateConfiguration renames legacy keys in their existing source files and moves
@@ -74,7 +79,7 @@ func MigrateConfiguration(serverPath string, encryptionKeys ...[]byte) (bool, er
 
 	configDir := filepath.Dir(serverPath)
 	dropinDir := projectpaths.ResolveConfigDropInDir(configDir, false)
-	dropins, err := migrationDropins(dropinDir)
+	dropins, err := writableMigrationDropins(dropinDir)
 	if err != nil {
 		return false, err
 	}
@@ -98,7 +103,8 @@ func MigrateConfiguration(serverPath string, encryptionKeys ...[]byte) (bool, er
 	dropins = validDropins
 
 	serverChanged := false
-	legacyScheduleWarning := false
+	legacyWarnings := &legacyMigrationWarnings{}
+	legacyScheduleWarningPaths := make(map[string][][]string)
 	secretsPath := filepath.Join(configDir, "secrets.yml")
 	secretValues, err := readMigrationMap(secretsPath)
 	if err != nil {
@@ -111,7 +117,16 @@ func MigrateConfiguration(serverPath string, encryptionKeys ...[]byte) (bool, er
 	} else if err != nil {
 		return false, err
 	}
-	secretChanged := false
+	originalSecretValues := cloneYAMLMap(secretValues)
+	secretWarnings := &legacyMigrationWarnings{}
+	if err := migrateLegacyKeys(secretValues, secretWarnings); err != nil {
+		return false, err
+	}
+	secretChanged := !yamlMapsEqual(secretValues, originalSecretValues)
+	if secretWarnings.schedule {
+		legacyWarnings.schedule = true
+		legacyScheduleWarningPaths[secretsPath] = secretWarnings.paths
+	}
 	secretSources := append([]string{serverPath}, dropins...)
 	secretMaps := make(map[string]map[string]any, len(secretSources))
 	originalDropinData := make(map[string][]byte, len(dropins))
@@ -136,15 +151,24 @@ func MigrateConfiguration(serverPath string, encryptionKeys ...[]byte) (bool, er
 		originalMaps[sourcePath] = cloneYAMLMap(secretMaps[sourcePath])
 	}
 	for _, sourcePath := range secretSources {
-		if err := migrateLegacyKeys(secretMaps[sourcePath], &legacyScheduleWarning); err != nil {
+		var sourceWarnings legacyMigrationWarnings
+		if err := migrateLegacyKeys(secretMaps[sourcePath], &sourceWarnings); err != nil {
 			return false, err
+		}
+		if sourceWarnings.schedule {
+			legacyWarnings.schedule = true
+			legacyScheduleWarningPaths[sourcePath] = sourceWarnings.paths
 		}
 	}
 	applyLegacyCanonicalPrecedence(secretMaps, originalMaps, secretSources, secretValues)
 	server = secretMaps[serverPath]
 	serverChanged = !yamlMapsEqual(server, mustDecodeYAMLMap(original))
-	if legacyScheduleWarning {
-		log.Printf("Warning: configuration migration retained unknown or malformed server.schedule entries")
+	if legacyWarnings.schedule {
+		for _, sourcePath := range secretSources {
+			for _, path := range legacyScheduleWarningPaths[sourcePath] {
+				logConfigValidationWarningAtPathWithSources(path, []string{sourcePath}, "Warning: invalid legacy schedule; retaining the value")
+			}
+		}
 	}
 	for index := len(secretSources) - 1; index >= 0; index-- {
 		sourcePath := secretSources[index]
@@ -227,8 +251,7 @@ func MigrateConfiguration(serverPath string, encryptionKeys ...[]byte) (bool, er
 			changed = true
 		}
 	}
-	preserveScheduleBackup := !changed && legacyScheduleWarning
-	if !changed && !preserveScheduleBackup {
+	if !changed && !legacyWarnings.schedule {
 		return false, nil
 	}
 	if !migrationWritable(configDir, serverPath, secretsPath) {
@@ -237,7 +260,8 @@ func MigrateConfiguration(serverPath string, encryptionKeys ...[]byte) (bool, er
 	}
 	backupSources := make(map[string][]byte)
 	for _, path := range dropins {
-		if yamlMapsEqual(secretMaps[path], mustDecodeYAMLMap(originalDropinData[path])) {
+		sourceChanged := !yamlMapsEqual(secretMaps[path], mustDecodeYAMLMap(originalDropinData[path]))
+		if !sourceChanged && len(legacyScheduleWarningPaths[path]) == 0 {
 			continue
 		}
 		info, statErr := os.Stat(path)
@@ -247,19 +271,17 @@ func MigrateConfiguration(serverPath string, encryptionKeys ...[]byte) (bool, er
 		}
 		backupSources[path] = originalDropinData[path]
 	}
+	backupCreated := false
 	if serverChanged {
 		if err := writeMigrationBackup(serverPath, original); err != nil {
 			return false, migrationReadOnly(err)
 		}
-	} else if preserveScheduleBackup {
+	} else if len(legacyScheduleWarningPaths[serverPath]) > 0 {
 		written, err := ensureMigrationBackup(serverPath, original)
 		if err != nil {
 			return false, migrationReadOnly(err)
 		}
-		if !written {
-			return false, nil
-		}
-		return true, nil
+		backupCreated = backupCreated || written
 	}
 	backupPaths := make([]string, 0, len(backupSources))
 	for path := range backupSources {
@@ -267,8 +289,16 @@ func MigrateConfiguration(serverPath string, encryptionKeys ...[]byte) (bool, er
 	}
 	sort.Strings(backupPaths)
 	for _, path := range backupPaths {
-		if err := writeMigrationBackup(path, backupSources[path]); err != nil {
-			return false, migrationReadOnly(err)
+		if yamlMapsEqual(secretMaps[path], mustDecodeYAMLMap(originalDropinData[path])) && len(legacyScheduleWarningPaths[path]) > 0 {
+			written, err := ensureMigrationBackup(path, backupSources[path])
+			if err != nil {
+				return false, migrationReadOnly(err)
+			}
+			backupCreated = backupCreated || written
+		} else {
+			if err := writeMigrationBackup(path, backupSources[path]); err != nil {
+				return false, migrationReadOnly(err)
+			}
 		}
 	}
 	if secretChanged {
@@ -307,7 +337,7 @@ func MigrateConfiguration(serverPath string, encryptionKeys ...[]byte) (bool, er
 			return false, migrationReadOnly(err)
 		}
 	}
-	return true, nil
+	return changed || backupCreated, nil
 }
 
 type appSecretStore interface {
@@ -325,7 +355,8 @@ func MigrateLegacyAppSecrets(serverPath string, store appSecretStore) error {
 		return err
 	}
 	paths := append([]string{serverPath}, dropins...)
-	paths = append(paths, filepath.Join(filepath.Dir(serverPath), "secrets.yml"))
+	secretsPath := filepath.Join(filepath.Dir(serverPath), "secrets.yml")
+	paths = append(paths, secretsPath)
 	legacy := []struct{ source, target string }{
 		{"installation_secret", "installation_secret"},
 		{"installation_secret_previous", "installation_secret_previous"},
@@ -338,6 +369,7 @@ func MigrateLegacyAppSecrets(serverPath string, store appSecretStore) error {
 		values   map[string]any
 		original []byte
 		changed  bool
+		readOnly bool
 	}
 	files := make([]fileValue, 0, len(paths))
 	winners := make(map[string]string)
@@ -354,6 +386,10 @@ func MigrateLegacyAppSecrets(serverPath string, store appSecretStore) error {
 			continue
 		}
 		file := fileValue{path: path, values: values, original: data}
+		if info, statErr := os.Lstat(path); statErr == nil {
+			isTopLevel := filepath.Clean(path) == filepath.Clean(serverPath) || filepath.Clean(path) == filepath.Clean(secretsPath)
+			file.readOnly = info.Mode()&os.ModeSymlink != 0 && !isTopLevel
+		}
 		for _, mapping := range legacy {
 			value, ok := takePath(values, []string{"server", "security", mapping.source})
 			if !ok {
@@ -389,7 +425,7 @@ func MigrateLegacyAppSecrets(serverPath string, store appSecretStore) error {
 		}
 	}
 	for _, file := range files {
-		if !file.changed {
+		if !file.changed || file.readOnly {
 			continue
 		}
 		if err := writeMigrationBackup(file.path, file.original); err != nil {
@@ -415,10 +451,6 @@ func migrationDropins(directory string) ([]string, error) {
 		return nil, err
 	}
 	paths := make([]string, 0, len(entries))
-	root, err := filepath.Abs(directory)
-	if err != nil {
-		return nil, err
-	}
 	for _, entry := range entries {
 		name := entry.Name()
 		if strings.HasPrefix(name, ".") || (!strings.HasSuffix(name, ".yml") && !strings.HasSuffix(name, ".yaml")) || strings.HasSuffix(name, ".bak") {
@@ -429,12 +461,8 @@ func migrationDropins(directory string) ([]string, error) {
 		if statErr != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		resolved, resolveErr := filepath.EvalSymlinks(path)
+		_, resolveErr := filepath.EvalSymlinks(path)
 		if resolveErr != nil {
-			continue
-		}
-		resolved, _ = filepath.Abs(resolved)
-		if resolved != root && !strings.HasPrefix(resolved, root+string(os.PathSeparator)) {
 			continue
 		}
 		paths = append(paths, path)
@@ -443,7 +471,54 @@ func migrationDropins(directory string) ([]string, error) {
 	return paths, nil
 }
 
-func migrateLegacyKeys(root map[string]any, warningFlags ...*bool) error {
+func writableMigrationDropins(directory string) ([]string, error) {
+	paths, err := migrationDropins(directory)
+	if err != nil {
+		return nil, err
+	}
+	writable := make([]string, 0, len(paths))
+	for _, path := range paths {
+		info, err := os.Lstat(path)
+		if err == nil && info.Mode().IsRegular() {
+			writable = append(writable, path)
+		}
+	}
+	return writable, nil
+}
+
+type legacyMigrationWarnings struct {
+	schedule bool
+	paths    [][]string
+}
+
+func migrateLegacyKeys(root map[string]any, warningFlags ...*legacyMigrationWarnings) error {
+	if value, ok := takePath(root, []string{"server", "backup", "retention"}); ok {
+		putLegacyPath(root, []string{"backup", "retention"}, value)
+	}
+	if value, ok := takePath(root, []string{"server", "backup", "encryption_password"}); ok {
+		putLegacyPath(root, []string{"backup", "encryption", "password"}, value)
+	}
+	for _, path := range [][]string{
+		{"scheduler", "log_rotation", "compress"},
+		{"scheduler", "tasks", "log_rotation", "compress"},
+		{"server", "scheduler", "log_rotation", "compress"},
+		{"server", "scheduler", "tasks", "log_rotation", "compress"},
+	} {
+		if value, ok := takePath(root, path); ok {
+			_, globalExists := getPath(root, []string{"log", "compress"})
+			_, auditExists := getPath(root, []string{"log", "audit", "compress"})
+			if !globalExists && !auditExists {
+				putPath(root, []string{"log", "compress"}, value)
+			}
+			if len(path) == 4 {
+				if legacyTask, exists := getPath(root, path[:3]); exists {
+					if taskValues, ok := legacyTask.(map[string]any); ok && len(taskValues) == 0 {
+						takePath(root, path[:3])
+					}
+				}
+			}
+		}
+	}
 	if value, ok := takePath(root, []string{"server", "logging", "access_format"}); ok {
 		putPath(root, []string{"server", "logs", "access", "format"}, value)
 	}
@@ -464,16 +539,20 @@ func migrateLegacyKeys(root map[string]any, warningFlags ...*bool) error {
 	}
 	for _, move := range []struct{ from, to string }{
 		{"server.logging", "server.logs"},
+		{"server.pidfile", "server.pid"},
+		{"server.metrics", "metrics"},
 		{"server.web", "web"},
 		{"server.security.hsts", "web.hsts"},
 		{"server.security.nel", "web.headers.nel"},
-		{"server.security.csrf", "server.csrf"},
-		{"web.csrf", "server.csrf"},
+		{"server.security.csrf", "web.csrf"},
+		{"server.csrf", "web.csrf"},
 		{"server.admin.email", "server.contact.admin.email"},
 		{"server.title", "server.branding.title"},
 		{"server.description", "server.branding.description"},
 		{"server.seo.opengraph.image", "server.seo.og_image"},
 		{"server.seo.twitter.site", "server.seo.twitter_handle"},
+		{"server.backup.retention", "backup.retention"},
+		{"server.backup.encryption_password", "backup.encryption.password"},
 		{"server.branding.logo_url", "server.branding.logo"},
 		{"server.branding.favicon_url", "server.branding.favicon"},
 		{"server.branding.primary_color", "web.ui.accent"},
@@ -504,6 +583,8 @@ func migrateLegacyKeys(root map[string]any, warningFlags ...*bool) error {
 		{"server.geoip.country_mode", ""},
 		{"server.geoip.enabled", ""},
 		{"server.database.sqlite", ""},
+		{"server.database.cache.enabled", ""},
+		{"server.database.cache.offline_mode", ""},
 		{"server.metrics.endpoint", ""},
 		{"server.notifications.email_enabled", ""},
 		{"server.notifications.webhook_enabled", ""},
@@ -560,21 +641,21 @@ func migrateLegacyKeys(root map[string]any, warningFlags ...*bool) error {
 	}
 	takePath(root, []string{"server", "security_headers"})
 	takePath(root, []string{"server", "security", "headers"})
+	migrateLegacySchedulerKeys(root)
 	if legacy, ok := getPath(root, []string{"server", "schedule"}); ok {
 		if schedules, ok := legacy.(map[string]any); ok {
 			defaults := DefaultConfig().Server.Scheduler.Tasks
-			malformed := false
 			for id, value := range schedules {
 				if _, known := defaults[id]; !known {
-					malformed = true
+					recordLegacyScheduleWarning(warningFlags, []string{"server", "schedule", id})
 					continue
 				}
 				schedule, ok := value.(string)
 				if !ok || strings.TrimSpace(schedule) == "" {
-					malformed = true
+					recordLegacyScheduleWarning(warningFlags, []string{"server", "schedule", id})
 					continue
 				}
-				canonical := []string{"server", "scheduler", "tasks", id, "schedule"}
+				canonical := []string{"scheduler", id, "schedule"}
 				if _, exists := getPath(root, canonical); !exists {
 					putPath(root, canonical, schedule)
 				}
@@ -583,29 +664,27 @@ func migrateLegacyKeys(root map[string]any, warningFlags ...*bool) error {
 			if len(schedules) == 0 {
 				takePath(root, []string{"server", "schedule"})
 			}
-			if malformed {
-				if len(warningFlags) > 0 && warningFlags[0] != nil {
-					*warningFlags[0] = true
-				} else {
-					log.Printf("Warning: configuration migration retained unknown or malformed server.schedule entries")
-				}
-			}
+		} else if !emptyMigrationValue(legacy) {
+			recordLegacyScheduleWarning(warningFlags, []string{"server", "schedule"})
 		}
 	}
-	if value, ok := takePath(root, []string{"database"}); ok {
-		if legacy, ok := value.(map[string]any); ok {
-			if primary, ok := legacy["primary"].(map[string]any); ok {
-				delete(legacy, "primary")
-				mergeMigrationMaps(legacy, primary)
-			}
-			if driver, ok := legacy["type"]; ok {
-				delete(legacy, "type")
-				if _, exists := legacy["driver"]; !exists {
-					legacy["driver"] = driver
-				}
-			}
-			putLegacyPath(root, []string{"server", "database"}, legacy)
+	legacyServerDatabase, hasLegacyServerDatabase := takePath(root, []string{"server", "database"})
+	legacyDatabase, hasLegacyDatabase := takePath(root, []string{"database"})
+	if hasLegacyServerDatabase || hasLegacyDatabase {
+		canonical, _ := getPath(root, []string{"db"})
+		merged, _ := canonical.(map[string]any)
+		if merged == nil {
+			merged = map[string]any{}
 		}
+		if values, ok := legacyServerDatabase.(map[string]any); ok {
+			normalizeLegacyDatabaseMap(values, false)
+			mergeMigrationMaps(merged, values)
+		}
+		if values, ok := legacyDatabase.(map[string]any); ok {
+			normalizeLegacyDatabaseMap(values, true)
+			mergeMigrationMaps(merged, values)
+		}
+		putReplacementPath(root, []string{"db"}, merged)
 	}
 	if value, ok := takePath(root, []string{"server", "https_port"}); ok {
 		port, portOK := getPath(root, []string{"server", "port"})
@@ -629,9 +708,33 @@ func migrateLegacyKeys(root map[string]any, warningFlags ...*bool) error {
 			delete(privacyMap, "content")
 		}
 	}
-	for _, removed := range []string{"server.schedule.enabled", "server.scheduler.enabled", "server.rate_limit.enabled", "server.rate_limit.requests", "server.rate_limit.window"} {
+	for _, removed := range []string{
+		"server.schedule.enabled",
+		"server.scheduler.enabled",
+		"server.rate_limit.enabled",
+		"server.rate_limit.requests",
+		"server.rate_limit.window",
+		"server.rate_limit.auth",
+		"server.limits.auth",
+		"server.logs.include_debug",
+	} {
 		takePath(root, strings.Split(removed, "."))
 	}
+	if legacy, ok := takePath(root, []string{"server", "rate_limit"}); ok {
+		if legacyValues, ok := legacy.(map[string]any); ok {
+			canonical, _ := getPath(root, []string{"limit"})
+			if canonicalValues, ok := canonical.(map[string]any); ok {
+				merged := cloneYAMLMap(canonicalValues)
+				mergeMigrationMaps(merged, legacyValues)
+				legacyValues = merged
+			}
+			putReplacementPath(root, []string{"limit"}, legacyValues)
+		}
+	}
+	migrateLegacyLoggingKeys(root)
+	migrateLegacySyslogTLSKeys(root)
+	migrateLegacyNotifications(root)
+	migrateLegacyMetricsKeys(root)
 	if admin, ok := getPath(root, []string{"server", "admin"}); ok {
 		if adminMap, ok := admin.(map[string]any); ok && len(adminMap) == 0 {
 			takePath(root, []string{"server", "admin"})
@@ -662,10 +765,362 @@ func migrateLegacyKeys(root map[string]any, warningFlags ...*bool) error {
 	return nil
 }
 
+func migrateLegacySyslogTLSKeys(root map[string]any) {
+	legacy, ok := takePath(root, []string{"log", "syslog", "tls"})
+	if !ok {
+		return
+	}
+	values, ok := legacy.(map[string]any)
+	if !ok {
+		return
+	}
+	for oldName, newName := range map[string]string{
+		"verify_peer": "tls_verify_peer", "ca_file": "tls_ca_file",
+		"client_cert_file": "tls_client_cert_file", "client_key_file": "tls_client_key_file",
+	} {
+		if value, exists := values[oldName]; exists {
+			if _, canonicalExists := getPath(root, []string{"log", "syslog", newName}); !canonicalExists {
+				putLegacyPath(root, []string{"log", "syslog", newName}, value)
+			}
+		}
+	}
+}
+
+func migrateLegacySchedulerKeys(root map[string]any) {
+	knownTasks := DefaultConfig().Server.Scheduler.Tasks
+	moveTasks := func(tasks map[string]any, legacyPath []string) {
+		for name, value := range tasks {
+			defaultTask, known := knownTasks[name]
+			if !known {
+				continue
+			}
+			if task, isMap := value.(map[string]any); isMap {
+				for key := range task {
+					if key != "enabled" && key != "schedule" && key != "retry_on_fail" && key != "retry_delay" && key != "timeout" {
+						delete(task, key)
+					}
+				}
+			}
+			if task, isMap := value.(map[string]any); isMap && taskMatchesDefault(task, defaultTask.Enabled, defaultTask.Schedule) {
+				delete(tasks, name)
+				continue
+			}
+			putSchedulerValue(root, name, value)
+			delete(tasks, name)
+		}
+		if len(tasks) == 0 {
+			takePath(root, legacyPath)
+		}
+	}
+	if tasks, ok := getPath(root, []string{"scheduler", "tasks"}); ok {
+		if values, valid := tasks.(map[string]any); valid {
+			moveTasks(values, []string{"scheduler", "tasks"})
+		}
+	}
+	if legacy, ok := getPath(root, []string{"server", "scheduler"}); ok {
+		if values, valid := legacy.(map[string]any); valid {
+			for _, key := range []string{"timezone", "catch_up_window"} {
+				if value, exists := values[key]; exists {
+					putSchedulerValue(root, key, value)
+					delete(values, key)
+				}
+			}
+			if tasks, exists := values["tasks"].(map[string]any); exists {
+				moveTasks(tasks, []string{"server", "scheduler", "tasks"})
+				if len(tasks) == 0 {
+					delete(values, "tasks")
+				}
+			}
+			moveTasks(values, []string{"server", "scheduler"})
+			if len(values) == 0 {
+				takePath(root, []string{"server", "scheduler"})
+			}
+		}
+	}
+}
+
+func putSchedulerValue(root map[string]any, name string, value any) {
+	scheduler, ok := getPath(root, []string{"scheduler"})
+	if !ok {
+		scheduler = map[string]any{}
+		putLegacyPath(root, []string{"scheduler"}, scheduler)
+	}
+	schedulerMap, ok := scheduler.(map[string]any)
+	if !ok {
+		return
+	}
+	if legacyTask, isMap := value.(map[string]any); isMap {
+		if existing, exists := schedulerMap[name]; exists {
+			canonicalTask, canonicalIsMap := existing.(map[string]any)
+			if !canonicalIsMap {
+				return
+			}
+			for key, legacyValue := range legacyTask {
+				if _, canonicalExists := canonicalTask[key]; !canonicalExists {
+					canonicalTask[key] = legacyValue
+				}
+			}
+			return
+		}
+	}
+	if _, exists := schedulerMap[name]; !exists {
+		schedulerMap[name] = value
+	}
+}
+
+func migrateLegacyNotifications(root map[string]any) {
+	canonical, _ := getPath(root, []string{"notify"})
+	canonicalMap, ok := canonical.(map[string]any)
+	if !ok {
+		canonicalMap = map[string]any{}
+	}
+	legacyPaths := [][]string{{"server", "notifications"}, {"server", "email"}}
+	for _, path := range legacyPaths {
+		legacy, exists := takePath(root, path)
+		if !exists {
+			continue
+		}
+		values, valid := legacy.(map[string]any)
+		if !valid {
+			continue
+		}
+		normalizeNotifyMap(values)
+		mergeMigrationMaps(canonicalMap, values)
+	}
+	if existing, ok := getPath(root, []string{"notify"}); ok {
+		if values, isMap := existing.(map[string]any); isMap {
+			normalizeNotifyMap(values)
+			mergeMigrationMaps(values, canonicalMap)
+			canonicalMap = values
+		}
+	}
+	if len(canonicalMap) > 0 {
+		putLegacyPath(root, []string{"notify"}, canonicalMap)
+	}
+}
+
+func normalizeNotifyMap(values map[string]any) {
+	email, ok := values["email"].(map[string]any)
+	if !ok {
+		return
+	}
+	for oldName, newName := range map[string]string{
+		"smtp.host": "smtp_host", "smtp.port": "smtp_port", "smtp.username": "smtp_username", "smtp.tls": "smtp_tls", "smtp.password": "smtp_password",
+		"from.name": "from_name", "from.email": "from_email",
+	} {
+		parts := strings.Split(oldName, ".")
+		nested, exists := email[parts[0]].(map[string]any)
+		if !exists {
+			continue
+		}
+		if value, exists := nested[parts[1]]; exists {
+			if _, canonicalExists := email[newName]; !canonicalExists {
+				email[newName] = value
+			}
+			delete(nested, parts[1])
+		}
+		if len(nested) == 0 {
+			delete(email, parts[0])
+		}
+	}
+	if events, exists := email["events"].(map[string]any); exists {
+		knownEvents := map[string]struct{}{
+			"startup": {}, "shutdown": {}, "backup_complete": {}, "backup_failed": {},
+			"ssl_expiring": {}, "ssl_renewed": {}, "ssl_renewal_failed": {}, "security_alert": {},
+			"ip_blocked": {}, "scheduler_error": {}, "update_available": {}, "update_installed": {},
+			"update_failed": {}, "update_staged": {},
+		}
+		for name := range knownEvents {
+			if value, exists := events[name]; exists {
+				canonical := "events_" + name
+				if _, exists := email[canonical]; !exists {
+					email[canonical] = value
+				}
+				delete(events, name)
+			}
+		}
+		if len(events) == 0 {
+			delete(email, "events")
+		}
+	}
+}
+
+func migrateLegacyLoggingKeys(root map[string]any) {
+	legacy, ok := takePath(root, []string{"server", "logs"})
+	if !ok {
+		return
+	}
+	legacyMap, ok := legacy.(map[string]any)
+	if !ok {
+		return
+	}
+	for kind, raw := range legacyMap {
+		file, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if value, exists := file["format"]; exists {
+			delete(file, "format")
+			if _, canonicalExists := file["type"]; !canonicalExists {
+				file["type"] = value
+			}
+		}
+		if value, exists := file["filename"]; exists {
+			delete(file, "filename")
+			if _, canonicalExists := file["file"]; !canonicalExists {
+				file["file"] = value
+			}
+		}
+		legacyMap[kind] = file
+	}
+	if defaults, ok := legacyMap["defaults"].(map[string]any); ok {
+		delete(legacyMap, "defaults")
+		for _, key := range []string{"custom", "rotate", "keep"} {
+			if value, exists := defaults[key]; exists {
+				if _, canonicalExists := legacyMap[key]; !canonicalExists {
+					legacyMap[key] = value
+				}
+			}
+		}
+	}
+	if remote, ok := legacyMap["remote"].(map[string]any); ok {
+		delete(legacyMap, "remote")
+		if syslog, exists := remote["syslog"]; exists {
+			if _, canonicalExists := legacyMap["syslog"]; !canonicalExists {
+				legacyMap["syslog"] = syslog
+			}
+		}
+		if loki, exists := remote["loki"]; exists {
+			migrateLokiSettings(root, loki)
+		}
+	}
+	putLegacyPath(root, []string{"log"}, legacyMap)
+}
+
+func migrateLegacyMetricsKeys(root map[string]any) {
+	if legacy, ok := takePath(root, []string{"log", "remote", "loki"}); ok {
+		migrateLokiSettings(root, legacy)
+	}
+	if value, ok := getPath(root, []string{"metrics", "loki", "token"}); ok {
+		if _, isMap := value.(map[string]any); !isMap {
+			takePath(root, []string{"metrics", "loki", "token"})
+			putLegacyPath(root, []string{"metrics", "loki", "token", "push"}, value)
+		}
+	}
+	if value, ok := takePath(root, []string{"metrics", "loki", "push_url"}); ok {
+		putLegacyPath(root, []string{"metrics", "loki", "url"}, value)
+	}
+	if value, ok := takePath(root, []string{"metrics", "loki", "tenant_id"}); ok {
+		putLegacyPath(root, []string{"metrics", "loki", "tenant"}, value)
+	}
+	if value, ok := takePath(root, []string{"metrics", "loki", "auth_bearer_token"}); ok {
+		putLegacyPath(root, []string{"metrics", "loki", "token", "push"}, value)
+	}
+	if legacy, ok := takePath(root, []string{"metrics", "auth", "tokens"}); ok {
+		if tokens, ok := legacy.(map[string]any); ok {
+			for name, value := range tokens {
+				switch name {
+				case "prometheus", "grafana":
+					putLegacyPath(root, []string{"metrics", name, "token"}, value)
+				case "loki":
+					putLegacyPath(root, []string{"metrics", "loki", "token", "pull"}, value)
+				}
+			}
+		}
+	}
+	if value, ok := takePath(root, []string{"metrics", "auth", "allow_unauthenticated"}); ok {
+		putLegacyPath(root, []string{"metrics", "allow_unauthenticated"}, value)
+	}
+}
+
+func migrateLokiSettings(root map[string]any, raw any) {
+	legacy, ok := raw.(map[string]any)
+	if !ok {
+		return
+	}
+	canonical := map[string]any{}
+	for _, key := range []string{"enabled", "debug", "labels", "environment"} {
+		if value, exists := legacy[key]; exists {
+			canonical[key] = value
+		}
+	}
+	if value, exists := legacy["push_url"]; exists {
+		canonical["url"] = value
+	}
+	if value, exists := legacy["url"]; exists {
+		canonical["url"] = value
+	}
+	if value, exists := legacy["tenant_id"]; exists {
+		canonical["tenant"] = value
+	}
+	if value, exists := legacy["tenant"]; exists {
+		canonical["tenant"] = value
+	}
+	if auth, ok := legacy["auth"].(map[string]any); ok {
+		if value, exists := auth["bearer_token"]; exists {
+			putLegacyPath(root, []string{"metrics", "loki", "token", "push"}, value)
+		}
+		if value, exists := auth["username"]; exists {
+			putLegacyPath(root, []string{"metrics", "loki", "username"}, value)
+		}
+		if value, exists := auth["password"]; exists {
+			putLegacyPath(root, []string{"metrics", "loki", "password"}, value)
+		}
+	}
+	if value, exists := legacy["username"]; exists {
+		putLegacyPath(root, []string{"metrics", "loki", "username"}, value)
+	}
+	if value, exists := legacy["password"]; exists {
+		putLegacyPath(root, []string{"metrics", "loki", "password"}, value)
+	}
+	putLegacyPath(root, []string{"metrics", "loki"}, canonical)
+}
+
+func recordLegacyScheduleWarning(warnings []*legacyMigrationWarnings, path []string) {
+	if len(warnings) > 0 && warnings[0] != nil {
+		warnings[0].schedule = true
+		warnings[0].paths = append(warnings[0].paths, path)
+		return
+	}
+	log.Printf("Warning: invalid legacy schedule entry %q", strings.Join(path, "."))
+}
+
+func normalizeLegacyDatabaseMap(values map[string]any, flattenPrimary bool) {
+	if flattenPrimary {
+		if primary, ok := values["primary"].(map[string]any); ok {
+			delete(values, "primary")
+			mergeMigrationMaps(values, primary)
+		}
+	}
+	if driver, ok := values["type"]; ok {
+		delete(values, "type")
+		if _, exists := values["driver"]; !exists {
+			values["driver"] = driver
+		}
+	}
+}
+
 func applyLegacyCanonicalPrecedence(sources, originals map[string]map[string]any, order []string, secrets map[string]any) {
+	canonicalGlobalCompression := false
+	canonicalAuditCompression := false
+	for _, sourcePath := range order {
+		if _, exists := getPath(originals[sourcePath], []string{"log", "compress"}); exists {
+			canonicalGlobalCompression = true
+		}
+		if _, exists := getPath(originals[sourcePath], []string{"log", "audit", "compress"}); exists {
+			canonicalAuditCompression = true
+		}
+	}
+	if canonicalAuditCompression && !canonicalGlobalCompression {
+		for _, sourcePath := range order {
+			if hasLegacyLogCompression(originals[sourcePath]) {
+				takePath(sources[sourcePath], []string{"log", "compress"})
+			}
+		}
+	}
 	type rename struct{ destination []string }
 	renames := []rename{
-		{[]string{"server", "logs"}},
+		{[]string{"log"}},
 		{[]string{"server", "privacy", "consent", "message"}},
 		{[]string{"server", "privacy", "consent", "policy", "url"}},
 		{[]string{"web", "hsts", "enabled"}},
@@ -679,6 +1134,8 @@ func applyLegacyCanonicalPrecedence(sources, originals map[string]map[string]any
 		{[]string{"server", "branding", "description"}},
 		{[]string{"server", "seo", "og_image"}},
 		{[]string{"server", "seo", "twitter_handle"}},
+		{[]string{"backup", "retention"}},
+		{[]string{"backup", "encryption", "password"}},
 		{[]string{"server", "branding", "logo"}},
 		{[]string{"server", "branding", "favicon"}},
 		{[]string{"web", "ui", "accent"}},
@@ -696,10 +1153,24 @@ func applyLegacyCanonicalPrecedence(sources, originals map[string]map[string]any
 			applyLegacyPrecedenceAtPath(current, originals[sourcePath], originals, order, secrets, item.destination)
 		}
 		for id := range DefaultConfig().Server.Scheduler.Tasks {
-			path := []string{"server", "scheduler", "tasks", id, "schedule"}
+			path := []string{"scheduler", id, "schedule"}
 			applyLegacyPrecedenceAtPath(current, originals[sourcePath], originals, order, nil, path)
 		}
 	}
+}
+
+func hasLegacyLogCompression(root map[string]any) bool {
+	for _, path := range [][]string{
+		{"scheduler", "log_rotation", "compress"},
+		{"scheduler", "tasks", "log_rotation", "compress"},
+		{"server", "scheduler", "log_rotation", "compress"},
+		{"server", "scheduler", "tasks", "log_rotation", "compress"},
+	} {
+		if _, exists := getPath(root, path); exists {
+			return true
+		}
+	}
+	return false
 }
 
 func applyLegacyPrecedenceAtPath(current, original map[string]any, originals map[string]map[string]any, order []string, secrets map[string]any, path []string) {
@@ -1024,13 +1495,13 @@ func extractSecrets(source, destination map[string]any) bool {
 		if !ok {
 			continue
 		}
-		if pathEqual(path, []string{"server", "database", "token"}) || pathEqual(path, []string{"server", "cache", "password"}) {
+		if pathEqual(path, []string{"db", "token"}) || pathEqual(path, []string{"server", "cache", "password"}) {
 			if !nonEmpty(value) {
 				putPath(source, path, value)
 				continue
 			}
 		}
-		if pathEqual(path, []string{"server", "database", "url"}) || pathEqual(path, []string{"server", "cache", "url"}) {
+		if pathEqual(path, []string{"db", "url"}) || pathEqual(path, []string{"server", "cache", "url"}) {
 			text, ok := value.(string)
 			if !ok || !migrationURLHasCredential(text) {
 				putPath(source, path, value)
@@ -1054,7 +1525,7 @@ func extractSecrets(source, destination map[string]any) bool {
 		changed = true
 	}
 	// The URL credentials are migrated as a whole URL to preserve driver options.
-	for _, path := range [][]string{{"server", "database", "url"}, {"server", "cache", "url"}} {
+	for _, path := range [][]string{{"db", "url"}, {"server", "cache", "url"}} {
 		value, ok := getPath(source, path)
 		if !ok {
 			continue
@@ -1314,7 +1785,11 @@ func migrationWritable(configDir, serverPath, secretsPath string) bool {
 }
 
 func writeMigrationBackup(path string, data []byte) error {
-	directory := filepath.Dir(path)
+	target, err := projectpaths.ResolveAppFileTarget(path)
+	if err != nil {
+		return err
+	}
+	directory := filepath.Dir(target)
 	tmp, err := os.CreateTemp(directory, ".server-yml-backup-*")
 	if err != nil {
 		return err
@@ -1336,7 +1811,7 @@ func writeMigrationBackup(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	backupPath := path + ".bak"
+	backupPath := target + ".bak"
 	if err := os.Remove(backupPath); err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -1358,7 +1833,11 @@ func writeMigrationBackup(path string, data []byte) error {
 }
 
 func ensureMigrationBackup(path string, data []byte) (bool, error) {
-	backupPath := path + ".bak"
+	target, err := projectpaths.ResolveAppFileTarget(path)
+	if err != nil {
+		return false, err
+	}
+	backupPath := target + ".bak"
 	info, err := os.Lstat(backupPath)
 	if err == nil {
 		if info.Mode().IsRegular() && info.Mode().Perm() == 0o600 {
@@ -1575,7 +2054,11 @@ func migrationReadOnly(err error) error {
 }
 
 func writeMigrationAtomic(path string, data []byte) error {
-	directory := filepath.Dir(path)
+	target, err := projectpaths.ResolveAppFileTarget(path)
+	if err != nil {
+		return err
+	}
+	directory := filepath.Dir(target)
 	if err := os.Chmod(directory, 0o700); err != nil {
 		return err
 	}
@@ -1600,10 +2083,10 @@ func writeMigrationAtomic(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := os.Rename(tmpPath, target); err != nil {
 		return err
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
+	if err := os.Chmod(target, 0o600); err != nil {
 		return err
 	}
 	dir, err := os.Open(directory)

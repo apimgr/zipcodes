@@ -565,12 +565,15 @@ func BuildOpenAPISpec(r *http.Request, apiBasePath string, routeDefinitions []ro
 						"ok": map[string]interface{}{"type": "boolean", "enum": []bool{true}},
 						"data": map[string]interface{}{
 							"type":     "object",
-							"required": []string{"title", "description", "actions", "sections"},
+							"required": []string{"title", "description", "badge", "lead_component", "actions", "stats", "sections"},
 							"properties": map[string]interface{}{
-								"title":       map[string]string{"type": "string"},
-								"description": map[string]string{"type": "string"},
-								"actions":     map[string]interface{}{"type": "array", "maxItems": 2, "items": map[string]interface{}{"$ref": "#/components/schemas/HomepageAction"}},
-								"sections":    map[string]interface{}{"type": "array", "items": map[string]interface{}{"$ref": "#/components/schemas/HomepageSection"}},
+								"title":          map[string]string{"type": "string"},
+								"description":    map[string]string{"type": "string"},
+								"badge":          map[string]interface{}{"allOf": []map[string]string{{"$ref": "#/components/schemas/HomepageBadge"}}, "nullable": true},
+								"lead_component": map[string]interface{}{"type": "string", "nullable": true},
+								"actions":        map[string]interface{}{"type": "array", "maxItems": 2, "items": map[string]interface{}{"$ref": "#/components/schemas/HomepageAction"}},
+								"stats":          map[string]interface{}{"type": "array", "items": map[string]interface{}{"$ref": "#/components/schemas/HomepageStat"}},
+								"sections":       map[string]interface{}{"type": "array", "items": map[string]interface{}{"$ref": "#/components/schemas/HomepageSection"}},
 							},
 							"additionalProperties": false,
 						},
@@ -588,14 +591,46 @@ func BuildOpenAPISpec(r *http.Request, apiBasePath string, routeDefinitions []ro
 					},
 					"additionalProperties": false,
 				},
+				"HomepageBadge": map[string]interface{}{
+					"type":     "object",
+					"required": []string{"label", "status"},
+					"properties": map[string]interface{}{
+						"label":  map[string]string{"type": "string"},
+						"status": map[string]interface{}{"type": "string", "enum": []string{"ok", "info", "warning", "neutral"}},
+					},
+					"additionalProperties": false,
+				},
+				"HomepageCommand": map[string]interface{}{
+					"type":     "object",
+					"required": []string{"id", "lang", "command"},
+					"properties": map[string]interface{}{
+						"id":      map[string]string{"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"},
+						"lang":    map[string]interface{}{"type": "string", "minLength": 1},
+						"command": map[string]interface{}{"type": "string", "minLength": 1},
+					},
+					"additionalProperties": false,
+				},
+				"HomepageStat": map[string]interface{}{
+					"type":     "object",
+					"required": []string{"id", "label", "value"},
+					"properties": map[string]interface{}{
+						"id":    map[string]string{"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"},
+						"label": map[string]string{"type": "string"},
+						"value": map[string]string{"type": "string"},
+					},
+					"additionalProperties": false,
+				},
 				"HomepageSection": map[string]interface{}{
 					"type":     "object",
-					"required": []string{"id", "title", "description", "items"},
+					"required": []string{"id", "title", "description"},
+					"oneOf":    []map[string][]string{{"required": []string{"items"}}, {"required": []string{"commands"}}, {"required": []string{"component"}}},
 					"properties": map[string]interface{}{
 						"id":          map[string]string{"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"},
 						"title":       map[string]string{"type": "string"},
 						"description": map[string]string{"type": "string"},
 						"items":       map[string]interface{}{"type": "array", "items": map[string]interface{}{"$ref": "#/components/schemas/HomepageItem"}},
+						"commands":    map[string]interface{}{"type": "array", "items": map[string]interface{}{"$ref": "#/components/schemas/HomepageCommand"}},
+						"component":   map[string]string{"type": "string"},
 					},
 					"additionalProperties": false,
 				},
@@ -605,7 +640,7 @@ func BuildOpenAPISpec(r *http.Request, apiBasePath string, routeDefinitions []ro
 					"properties": map[string]interface{}{
 						"id":          map[string]string{"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"},
 						"label":       map[string]string{"type": "string"},
-						"url":         map[string]string{"type": "string", "format": "uri-reference"},
+						"url":         map[string]interface{}{"type": "string", "format": "uri-reference", "nullable": true},
 						"description": map[string]string{"type": "string"},
 					},
 					"additionalProperties": false,
@@ -953,8 +988,14 @@ func ServedOpenAPISpec(r *http.Request, apiBasePath string, buildURL func(*http.
 	if !ok {
 		return nil, fmt.Errorf("embedded OpenAPI server entry is invalid")
 	}
-	server["url"] = buildURL(r, apiBasePath)
-	server["description"] = "API " + strings.TrimPrefix(apiBasePath, "/api/")
+	serverURL := buildURL(r, apiBasePath)
+	parsedServerURL, parseErr := url.Parse(serverURL)
+	if parseErr != nil || !parsedServerURL.IsAbs() || parsedServerURL.Host == "" {
+		delete(specification, "servers")
+	} else {
+		server["url"] = serverURL
+		server["description"] = "API " + strings.TrimPrefix(apiBasePath, "/api/")
+	}
 	if tor {
 		if info, ok := specification["info"].(map[string]interface{}); ok {
 			if contact, ok := info["contact"].(map[string]interface{}); ok {

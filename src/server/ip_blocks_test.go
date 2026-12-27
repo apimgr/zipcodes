@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -92,11 +92,6 @@ func TestRateLimitFloodCountsRejectedRequestsAndCreatesTemporaryBlock(t *testing
 	}
 	cfg.Server.RateLimit.Read = config.RateLimitRule{Requests: 1, Window: 60}
 	cfg.Server.RateLimit.GlobalBurst = 0
-	cfg.Server.Security.AbuseDetection = config.AbuseDetectionConfig{
-		RequestFlood: config.RequestFloodConfig{Multiplier: 2, Window: "1m", BlockDuration: "1h"},
-		AutoBlockIP:  true,
-		AutoAlert:    true,
-	}
 	alertCount := 0
 	middleware := rateLimitMiddlewareWithAlert(db, nil, func(address, details string) {
 		alertCount++
@@ -106,8 +101,14 @@ func TestRateLimitFloodCountsRejectedRequestsAndCreatesTemporaryBlock(t *testing
 	})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
-	wants := []int{http.StatusNoContent, http.StatusTooManyRequests, http.StatusForbidden}
-	for index, want := range wants {
+	for index := range 11 {
+		want := http.StatusTooManyRequests
+		switch index {
+		case 0:
+			want = http.StatusNoContent
+		case 10:
+			want = http.StatusForbidden
+		}
 		request := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
 		request.RemoteAddr = "203.0.113.8:1234"
 		response := httptest.NewRecorder()
@@ -125,94 +126,60 @@ func TestRateLimitFloodCountsRejectedRequestsAndCreatesTemporaryBlock(t *testing
 	}
 }
 
-func TestAutomaticIPBlockRespectsAutoAlert(t *testing.T) {
-	for _, test := range []struct {
-		autoAlert   bool
-		wantNotices int
-	}{
-		{autoAlert: false, wantNotices: 0},
-		{autoAlert: true, wantNotices: 1},
-	} {
-		t.Run(strconv.FormatBool(test.autoAlert), func(t *testing.T) {
-			db, err := database.Initialize(":memory:")
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = db.Close() })
-			cfg := config.DefaultConfig()
-			cfg.Server.RateLimit.Read = config.RateLimitRule{Requests: 1, Window: 60}
-			cfg.Server.RateLimit.GlobalBurst = 0
-			cfg.Server.Security.AbuseDetection = config.AbuseDetectionConfig{
-				RequestFlood: config.RequestFloodConfig{Multiplier: 1, Window: "1m", BlockDuration: "1h"},
-				AutoBlockIP:  true,
-				AutoAlert:    test.autoAlert,
-			}
-			notices := 0
-			alert := func(address, details string) {
-				notices++
-				if address != "203.0.113.18" || !strings.HasPrefix(details, "IP blocked: request flood blocked for ") {
-					t.Errorf("IP-block notification = %q, %q", address, details)
-				}
-			}
-			for index, want := range []bool{false, true} {
-				request := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
-				request.RemoteAddr = "203.0.113.18:1234"
-				if got := blockRequestFlood(db, cfg, request, "read", cfg.Server.RateLimit.Read, time.Now().Add(time.Duration(index)*time.Second), alert); got != want {
-					t.Fatalf("request %d flood=%t, want %t", index+1, got, want)
-				}
-			}
-			if notices != test.wantNotices {
-				t.Fatalf("IP-block notifications=%d, want %d", notices, test.wantNotices)
-			}
-			blocked, err := db.IsTemporaryIPBlocked("203.0.113.18", time.Now())
-			if err != nil || !blocked {
-				t.Fatalf("temporary block active=%t err=%v", blocked, err)
-			}
-		})
-	}
-}
-
-func TestRequestFloodIsThrottledAndAlertsWhenAutoBlockIsDisabled(t *testing.T) {
+func TestRequestFloodAlwaysBlocksAndAlerts(t *testing.T) {
 	db, err := database.Initialize(":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	cfg, err := config.LoadFile(filepath.Join(t.TempDir(), "server.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := config.DefaultConfig()
 	cfg.Server.RateLimit.Read = config.RateLimitRule{Requests: 1, Window: 60}
 	cfg.Server.RateLimit.GlobalBurst = 0
-	cfg.Server.Security.AbuseDetection = config.AbuseDetectionConfig{
-		RequestFlood: config.RequestFloodConfig{Multiplier: 2, Window: "1m", BlockDuration: "1h"},
-		AutoBlockIP:  false,
-		AutoAlert:    true,
-	}
-	alertCount := 0
-	middleware := rateLimitMiddlewareWithAlert(db, nil, func(address, details string) {
-		alertCount++
-		if address != "203.0.113.9" || details != "request flood throttled" {
-			t.Errorf("abuse alert = %q, %q", address, details)
+	notices := 0
+	alert := func(address, details string) {
+		notices++
+		if address != "203.0.113.18" || details != "IP blocked: request flood blocked for 1h0m0s" {
+			t.Errorf("IP-block notification = %q, %q", address, details)
 		}
-	})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	for index, want := range []int{http.StatusNoContent, http.StatusTooManyRequests, http.StatusTooManyRequests, http.StatusTooManyRequests} {
+	}
+	started := time.Now()
+	for index := range 11 {
 		request := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
-		request.RemoteAddr = "203.0.113.9:1234"
-		response := httptest.NewRecorder()
-		middleware.ServeHTTP(response, request)
-		if response.Code != want {
-			t.Fatalf("request %d status=%d want=%d body=%s", index+1, response.Code, want, response.Body.String())
+		request.RemoteAddr = "203.0.113.18:1234"
+		got := blockRequestFlood(db, cfg, request, "read", cfg.Server.RateLimit.Read, started.Add(time.Duration(index)*time.Second), alert)
+		if got != (index == 10) {
+			t.Fatalf("request %d flood=%t, want %t", index+1, got, index == 10)
 		}
 	}
-	if alertCount != 1 {
-		t.Fatalf("abuse alert count=%d, want 1", alertCount)
+	if notices != 1 {
+		t.Fatalf("IP-block notifications=%d, want 1", notices)
 	}
-	blocked, err := db.IsTemporaryIPBlocked("203.0.113.9", time.Now())
+	blocked, err := db.IsTemporaryIPBlocked("203.0.113.18", started.Add(10*time.Second))
+	if err != nil || !blocked {
+		t.Fatalf("temporary block active=%t err=%v", blocked, err)
+	}
+	blocked, err = db.IsTemporaryIPBlocked("203.0.113.18", started.Add(61*time.Minute))
 	if err != nil || blocked {
-		t.Fatalf("temporary block active=%t err=%v, want no block", blocked, err)
+		t.Fatalf("temporary block after fixed one-hour expiry=%t err=%v", blocked, err)
+	}
+}
+
+func TestNormalizedClassLimitUsesFixedSixtySecondWindow(t *testing.T) {
+	for _, test := range []struct {
+		requests int
+		window   int
+		want     int
+	}{
+		{requests: 60, window: 60, want: 60},
+		{requests: 10, window: 300, want: 2},
+		{requests: 10, window: 90, want: 7},
+		{requests: 1, window: 120, want: 1},
+		{requests: 0, window: 60, want: 0},
+	} {
+		limit := config.RateLimitRule{Requests: test.requests, Window: test.window}
+		if got := normalizedClassRequests(limit, time.Minute); got != test.want {
+			t.Errorf("normalizedClassRequests(%+v) = %d, want %d", limit, got, test.want)
+		}
 	}
 }
 
@@ -220,11 +187,6 @@ func TestTokenAbuseCountsRejectedRequestsAcrossIPsWithoutBlockingThem(t *testing
 	srv, db := newTestServer(t, func(cfg *config.ServerConfig) {
 		cfg.Server.RateLimit.Read = config.RateLimitRule{Requests: 1, Window: 60}
 		cfg.Server.RateLimit.GlobalBurst = 0
-		cfg.Server.Security.AbuseDetection = config.AbuseDetectionConfig{
-			RequestFlood: config.RequestFloodConfig{Multiplier: 1000, Window: "1m", BlockDuration: "1h"},
-			AutoBlockIP:  true,
-			AutoAlert:    true,
-		}
 	})
 	_, rawToken, _, err := srv.issueOwner()
 	if err != nil {
@@ -255,6 +217,14 @@ func TestTokenAbuseCountsRejectedRequestsAcrossIPsWithoutBlockingThem(t *testing
 			t.Fatalf("request %d status=%d, want rate limit response", index+1, response.Code)
 		}
 	}
+	otherClass := httptest.NewRequest(http.MethodPost, "http://example.test/api/v1/server/preferences", nil)
+	otherClass.RemoteAddr = "203.0.113.23:1234"
+	otherClass.Header.Set("Authorization", "Bearer "+rawToken)
+	otherClassResponse := httptest.NewRecorder()
+	middleware.ServeHTTP(otherClassResponse, otherClass)
+	if otherClassResponse.Code != http.StatusTooManyRequests || alertCount != 1 {
+		t.Fatalf("cross-class abuse response = %d, alerts=%d; want 429 and one token-wide alert", otherClassResponse.Code, alertCount)
+	}
 	for _, address := range []string{"203.0.113.21", "203.0.113.22"} {
 		blocked, err := db.IsTemporaryIPBlocked(address, time.Now())
 		if err != nil || blocked {
@@ -263,15 +233,62 @@ func TestTokenAbuseCountsRejectedRequestsAcrossIPsWithoutBlockingThem(t *testing
 	}
 }
 
+func TestTokenAbuseThrottleIsFifteenMinutesAndTokenScoped(t *testing.T) {
+	srv, db := newTestServer(t, func(cfg *config.ServerConfig) {
+		cfg.Server.RateLimit.Read = config.RateLimitRule{Requests: 1, Window: 60}
+		cfg.Server.RateLimit.GlobalBurst = 0
+	})
+	_, firstRaw, _, err := srv.issueOwner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, secondRaw, _, err := srv.issueOwner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstIdentity := "token:" + tokenHash(firstRaw)
+	secondIdentity := "token:" + tokenHash(secondRaw)
+	limit := config.RateLimitRule{Requests: 1, Window: 60}
+	started := time.Date(2026, time.December, 26, 12, 0, 0, 0, time.UTC)
+	for index := range 10 {
+		if wait, detected, err := consumeTokenAbuse(db, firstIdentity, "read", limit, started.Add(time.Duration(index)*time.Second)); err != nil || detected || wait != 0 {
+			t.Fatalf("request %d abuse state = (%s, %t, %v), want (0, false, nil)", index+1, wait, detected, err)
+		}
+	}
+	throttleStart := started.Add(10 * time.Second)
+	if wait, detected, err := consumeTokenAbuse(db, firstIdentity, "read", limit, throttleStart); err != nil || !detected || wait != tokenAbuseThrottleDuration {
+		t.Fatalf("threshold abuse state = (%s, %t, %v), want (15m, true, nil)", wait, detected, err)
+	}
+	if wait, detected, err := consumeTokenAbuse(db, firstIdentity, "read", limit, throttleStart.Add(time.Second)); err != nil || !detected || wait <= 0 {
+		t.Fatalf("active throttle state = (%s, %t, %v), want a positive retry", wait, detected, err)
+	}
+	if wait, detected, err := consumeTokenAbuse(db, secondIdentity, "read", limit, throttleStart.Add(time.Second)); err != nil || detected || wait != 0 {
+		t.Fatalf("other token state = (%s, %t, %v), want (0, false, nil)", wait, detected, err)
+	}
+	if wait, detected, err := consumeTokenAbuse(db, firstIdentity, "read", limit, throttleStart.Add(16*time.Minute)); err != nil || detected || wait != 0 {
+		t.Fatalf("expired throttle state = (%s, %t, %v), want (0, false, nil)", wait, detected, err)
+	}
+}
+
+func TestTokenAbuseAlertIntervalIsOneHour(t *testing.T) {
+	reported := make(map[string]time.Time)
+	var mu sync.Mutex
+	now := time.Date(2026, time.December, 26, 12, 0, 0, 0, time.UTC)
+	if !markTokenAbuseReported(reported, &mu, "token-hash:read", now) {
+		t.Fatal("first abuse alert was suppressed")
+	}
+	if markTokenAbuseReported(reported, &mu, "token-hash:read", now.Add(59*time.Minute)) {
+		t.Fatal("abuse alert repeated before one hour")
+	}
+	if !markTokenAbuseReported(reported, &mu, "token-hash:read", now.Add(time.Hour)) {
+		t.Fatal("abuse alert remained suppressed after one hour")
+	}
+}
+
 func TestTokenAbuseRejectedRequestsStillCountTowardIPFlood(t *testing.T) {
 	srv, db := newTestServer(t, func(cfg *config.ServerConfig) {
 		cfg.Server.RateLimit.Read = config.RateLimitRule{Requests: 1, Window: 60}
 		cfg.Server.RateLimit.GlobalBurst = 0
-		cfg.Server.Security.AbuseDetection = config.AbuseDetectionConfig{
-			RequestFlood: config.RequestFloodConfig{Multiplier: 11, Window: "1m", BlockDuration: "1h"},
-			AutoBlockIP:  true,
-			AutoAlert:    false,
-		}
 	})
 	_, rawToken, _, err := srv.issueOwner()
 	if err != nil {
@@ -280,7 +297,7 @@ func TestTokenAbuseRejectedRequestsStillCountTowardIPFlood(t *testing.T) {
 	middleware := rateLimitMiddlewareWithAlert(db, nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
-	for index := range 12 {
+	for index := range 11 {
 		request := httptest.NewRequest(http.MethodGet, "http://example.test/api/v1/zipcodes/90210", nil)
 		request.RemoteAddr = "203.0.113.31:1234"
 		request.Header.Set("Authorization", "Bearer "+rawToken)
@@ -290,7 +307,7 @@ func TestTokenAbuseRejectedRequestsStillCountTowardIPFlood(t *testing.T) {
 		switch index {
 		case 0:
 			want = http.StatusNoContent
-		case 11:
+		case 10:
 			want = http.StatusForbidden
 		}
 		if response.Code != want {
@@ -300,10 +317,10 @@ func TestTokenAbuseRejectedRequestsStillCountTowardIPFlood(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read temporary IP block: %v", err)
 		}
-		if index < 11 && blocked {
+		if index < 10 && blocked {
 			t.Fatalf("IP was blocked before the independent flood threshold on request %d", index+1)
 		}
-		if index == 11 && !blocked {
+		if index == 10 && !blocked {
 			t.Fatal("token-throttled request did not count toward the independent IP flood threshold")
 		}
 	}
@@ -317,11 +334,6 @@ func TestTorRequestFloodIsThrottledWithoutClearnetIPBlock(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	cfg := config.DefaultConfig()
 	cfg.Server.RateLimit.Read = config.RateLimitRule{Requests: 1, Window: 60}
-	cfg.Server.Security.AbuseDetection = config.AbuseDetectionConfig{
-		RequestFlood: config.RequestFloodConfig{Multiplier: 1, Window: "1m", BlockDuration: "1h"},
-		AutoBlockIP:  true,
-		AutoAlert:    true,
-	}
 	alertCount := 0
 	alert := func(address, details string) {
 		alertCount++
@@ -331,11 +343,11 @@ func TestTorRequestFloodIsThrottledWithoutClearnetIPBlock(t *testing.T) {
 	}
 	request := httptest.NewRequest(http.MethodGet, "http://example.onion/", nil)
 	request.RemoteAddr = "tor:circuit-1"
-	if blockRequestFlood(db, cfg, request, "read", cfg.Server.RateLimit.Read, time.Now(), alert) {
-		t.Fatal("first Tor request was treated as a flood")
-	}
-	if !blockRequestFlood(db, cfg, request, "read", cfg.Server.RateLimit.Read, time.Now().Add(time.Millisecond), alert) {
-		t.Fatal("Tor flood did not throttle the circuit")
+	for index := range 11 {
+		got := blockRequestFlood(db, cfg, request, "read", cfg.Server.RateLimit.Read, time.Now().Add(time.Duration(index)*time.Millisecond), alert)
+		if got != (index == 10) {
+			t.Fatalf("Tor request %d flood=%t, want %t", index+1, got, index == 10)
+		}
 	}
 	if alertCount != 1 {
 		t.Fatalf("Tor abuse alert count=%d, want 1", alertCount)

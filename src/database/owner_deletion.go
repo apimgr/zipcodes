@@ -118,7 +118,7 @@ func (db *DB) DeleteOwnerWithAudit(ctx context.Context, prefix, eventName string
 			details["deleted_count"] = target.TokenCount + 1 + target.ResourceCount
 			details["anonymized_count"] = 0
 		}
-		entry := logging.AuditEvent{Event: eventName, Category: eventCategory(eventName), ActorType: "operator", ActorIP: "local", TargetType: "owner", TargetID: target.OwnerID, Details: details, Source: "cli", Success: true}
+		entry := logging.AuditEvent{Event: eventName, Category: eventCategory(eventName), ActorType: "operator", TargetType: "owner", TargetID: target.OwnerID, Details: details, Source: "cli", Success: true}
 		if err := stageAuditOutbox(ctx, tx, entry); err != nil {
 			return err
 		}
@@ -150,7 +150,7 @@ func (db *DB) RevokeTokenWithAudit(ctx context.Context, prefix string) (OwnerDel
 		target = found
 		if target.TokenKind == "primary" {
 			details := map[string]any{"scope": "owner", "source": "cli", "tokens_deleted": target.TokenCount, "resources_deleted": target.ResourceCount}
-			entry := logging.AuditEvent{Event: "token.revoked", Category: "security", ActorType: "operator", ActorIP: "local", TargetType: "owner", TargetID: target.OwnerID, Details: details, Source: "cli", Success: true}
+			entry := logging.AuditEvent{Event: "token.revoked", Category: "security", ActorType: "operator", TargetType: "owner", TargetID: target.OwnerID, Details: details, Source: "cli", Success: true}
 			if err := stageAuditOutbox(ctx, tx, entry); err != nil {
 				return err
 			}
@@ -161,7 +161,7 @@ func (db *DB) RevokeTokenWithAudit(ctx context.Context, prefix string) (OwnerDel
 			return errors.New("unsupported token kind")
 		}
 		details := map[string]any{"scope": "linked", "source": "cli", "owner_id": target.OwnerID, "token_prefix": target.TokenPrefix}
-		entry := logging.AuditEvent{Event: "token.revoked", Category: "security", ActorType: "operator", ActorIP: "local", TargetType: "token", TargetID: target.TokenPrefix, Details: details, Source: "cli", Success: true}
+		entry := logging.AuditEvent{Event: "token.revoked", Category: "security", ActorType: "operator", TargetType: "token", TargetID: target.TokenPrefix, Details: details, Source: "cli", Success: true}
 		if err := stageAuditOutbox(ctx, tx, entry); err != nil {
 			return err
 		}

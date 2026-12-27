@@ -264,7 +264,7 @@ func setSchedulerTaskEnabled(configDir, dataDir string, cfg *config.ServerConfig
 	if !enabled && !schedulerTaskCanBeDisabled(name, cfg) {
 		return errors.New(i18n.T(language, "cli.scheduler_task_cannot_disable", map[string]any{"task": name}))
 	}
-	if err := config.PersistSetting(configDir, []string{"server", "scheduler", "tasks", name, "enabled"}, enabled); err != nil {
+	if err := config.PersistSetting(configDir, []string{"scheduler", name, "enabled"}, enabled); err != nil {
 		return err
 	}
 	db, _, err := openMaintenanceDatabase(cfg, dataDir)
@@ -281,7 +281,7 @@ func setSchedulerTaskEnabled(configDir, dataDir string, cfg *config.ServerConfig
 
 func schedulerTaskCanBeDisabled(name string, cfg *config.ServerConfig) bool {
 	switch name {
-	case "ssl_renewal", "security_cleanup", "keyserver_retry", "token_cleanup", "ip_block_cleanup", "log_rotation", "healthcheck_self", "health_probe":
+	case "cookie_key_rotation", "ssl_renewal", "security_cleanup", "keyserver_retry", "token_cleanup", "ip_block_cleanup", "log_rotation", "healthcheck_self", "health_probe":
 		return false
 	case "tor_health":
 		if _, err := overlay.ResolveTorBinary(cfg.Server.Tor.Binary); err == nil {

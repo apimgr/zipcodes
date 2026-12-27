@@ -186,16 +186,16 @@ func registerExternalUpdateTask(tasks *scheduler.Scheduler, db *database.DB, cfg
 		started := time.Now()
 		updateErr := update(ctx)
 		finished := time.Now()
-		if err := db.SaveScheduledTaskWithSchedule(name, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); err != nil && updateErr == nil {
+		if err := db.SaveScheduledTaskWithScheduleContext(ctx, name, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); err != nil && updateErr == nil {
 			updateErr = err
 		}
-		if err := db.RecordScheduledTaskRun(name, started, finished, updateErr); err != nil && updateErr == nil {
+		if err := db.RecordScheduledTaskRunContext(ctx, name, started, finished, updateErr); err != nil && updateErr == nil {
 			updateErr = err
 		}
 		return updateErr
 	})
-	tasks.SetNextRunHandler(name, func(nextRun time.Time) {
-		if err := db.SaveScheduledTaskWithSchedule(name, task.Schedule, nextRun, true); err != nil {
+	tasks.SetNextRunHandlerContext(name, func(ctx context.Context, nextRun time.Time) {
+		if err := db.SaveScheduledTaskWithScheduleContext(ctx, name, task.Schedule, nextRun, true); err != nil {
 			logSchedulerf("WARN could not persist %s next run: %v", name, err)
 		}
 	})

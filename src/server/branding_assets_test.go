@@ -38,7 +38,7 @@ func TestBrandingAssetDataURIAndLocalFile(t *testing.T) {
 	if err := os.WriteFile(path, png, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	server := &Server{configDir: root}
+	server := &Server{assetsDir: assets}
 	asset, err = server.brandingAsset(context.Background(), "logo.png")
 	if err != nil || asset.contentType != "image/png" {
 		t.Fatalf("local branding asset = %#v, %v", asset, err)
@@ -80,10 +80,39 @@ func TestBrandingLogoHandlerUsesConfiguredAsset(t *testing.T) {
 	}
 	cfg := config.DefaultConfig()
 	cfg.Server.Branding.Logo = "logo.png"
-	server := &Server{config: cfg, configDir: root}
+	server := &Server{config: cfg, assetsDir: assets}
 	response := httptest.NewRecorder()
 	server.handleBrandingLogo(response, httptest.NewRequest("GET", "/server/branding/logo", nil))
 	if response.Code != 200 || response.Header().Get("Content-Type") != "image/png" || !strings.HasPrefix(response.Body.String(), "\x89PNG") {
 		t.Fatalf("logo response = status %d type %q body %q", response.Code, response.Header().Get("Content-Type"), response.Body.String())
+	}
+}
+
+func TestBrandingAssetReadsExternalFileSymlinkWithoutChangingIt(t *testing.T) {
+	root := t.TempDir()
+	assetsDir := filepath.Join(root, "assets")
+	external := filepath.Join(root, "external.png")
+	if err := os.Mkdir(assetsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	contents := []byte("\x89PNG\r\n\x1a\n")
+	if err := os.WriteFile(external, contents, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(assetsDir, "logo.png")
+	if err := os.Symlink(external, link); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	server := &Server{assetsDir: assetsDir}
+	asset, err := server.brandingAsset(context.Background(), "logo.png")
+	if err != nil || asset.contentType != "image/png" || string(asset.data) != string(contents) {
+		t.Fatalf("external symlink asset = %#v, %v", asset, err)
+	}
+	info, err := os.Stat(external)
+	if err != nil || info.Mode().Perm() != 0o644 {
+		t.Fatalf("external asset mode = %v, %v; want unchanged 0644", info, err)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("asset link info = %v, %v; want preserved symlink", info, err)
 	}
 }

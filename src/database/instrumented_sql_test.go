@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -125,6 +126,31 @@ func TestQueryTimeoutClassifications(t *testing.T) {
 		if got := queryTimeout(test.query); got != test.want {
 			t.Errorf("queryTimeout(%q) = %s, want %s", test.query, got, test.want)
 		}
+	}
+}
+
+func TestDatabaseConnectionErrorClassification(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "refused", err: syscall.ECONNREFUSED, want: true},
+		{name: "closed database handle", err: errors.New("sql: database is closed"), want: true},
+		{name: "connection reset text", err: errors.New("remote connection reset by peer"), want: true},
+		{name: "query canceled", err: context.Canceled},
+		{name: "query deadline", err: context.DeadlineExceeded},
+		{name: "remote ping deadline", err: remoteConnectionFailure{cause: context.DeadlineExceeded, message: "remote ping deadline", connection: true}, want: true},
+		{name: "remote authentication rejection", err: remoteConnectionFailure{cause: errors.New("unauthorized"), message: "unauthorized", connection: false}},
+		{name: "missing row", err: sql.ErrNoRows},
+		{name: "constraint", err: errors.New("constraint failed")},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := isDatabaseConnectionError(test.err); got != test.want {
+				t.Fatalf("isDatabaseConnectionError(%v) = %v, want %v", test.err, got, test.want)
+			}
+		})
 	}
 }
 
@@ -255,6 +281,32 @@ func TestBeginTxTimeoutCoversCommitSpan(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatalf("timed-out transaction committed %d rows", count)
+	}
+}
+
+func TestDatabaseWritesAreRejectedDuringMirrorReconciliation(t *testing.T) {
+	db, err := InitializeWithPool(":memory:", 1, 1, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.conn.ExecContext(context.Background(), `CREATE TABLE sync_guard_probe(value TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	db.conn.cacheMu.Lock()
+	db.conn.syncing = true
+	db.conn.cacheMu.Unlock()
+	if _, err := db.conn.ExecContext(context.Background(), `INSERT INTO sync_guard_probe(value) VALUES(?)`, "blocked"); !errors.Is(err, ErrDatabaseSync) {
+		t.Fatalf("direct write during reconciliation error=%v, want ErrDatabaseSync", err)
+	}
+	if err := db.Transaction(context.Background(), time.Second, func(tx *instrumentedTx) error {
+		_, err := tx.ExecContext(context.Background(), `INSERT INTO sync_guard_probe(value) VALUES(?)`, "blocked")
+		return err
+	}); !errors.Is(err, ErrDatabaseSync) {
+		t.Fatalf("transaction during reconciliation error=%v, want ErrDatabaseSync", err)
+	}
+	if _, err := db.conn.BeginTx(context.Background(), nil); !errors.Is(err, ErrDatabaseSync) {
+		t.Fatalf("BeginTx during reconciliation error=%v, want ErrDatabaseSync", err)
 	}
 }
 

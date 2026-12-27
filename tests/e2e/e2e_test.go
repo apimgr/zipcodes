@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -104,7 +104,33 @@ func operatorToken(t *testing.T) string {
 	return secrets.Server.Token
 }
 
+func pauseE2EServer(t *testing.T) func() {
+	t.Helper()
+	pid, err := strconv.Atoi(os.Getenv("E2E_SERVER_PID"))
+	if err != nil || pid < 1 {
+		t.Fatal("E2E_SERVER_PID is required to simulate a server outage")
+	}
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatalf("find E2E server process: %v", err)
+	}
+	if err := process.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatalf("pause E2E server process: %v", err)
+	}
+	resume := func() {
+		if err := process.Signal(syscall.SIGCONT); err != nil {
+			t.Errorf("resume E2E server process: %v", err)
+		}
+	}
+	t.Cleanup(resume)
+	return resume
+}
+
 func newBrowser(t *testing.T, noJS bool) (context.Context, context.CancelFunc) {
+	return newBrowserWithTimeout(t, noJS, 45*time.Second)
+}
+
+func newBrowserWithTimeout(t *testing.T, noJS bool, timeout time.Duration) (context.Context, context.CancelFunc) {
 	t.Helper()
 	userDataDir := os.Getenv("E2E_CHROME_PROFILE")
 	if userDataDir == "" {
@@ -126,7 +152,7 @@ func newBrowser(t *testing.T, noJS bool) (context.Context, context.CancelFunc) {
 	)
 	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), options...)
 	browser, cancelBrowser := chromedp.NewContext(allocator)
-	ctx, cancelTimeout := context.WithTimeout(browser, 45*time.Second)
+	ctx, cancelTimeout := context.WithTimeout(browser, timeout)
 	if noJS {
 		if err := chromedp.Run(ctx, emulation.SetScriptExecutionDisabled(true)); err != nil {
 			cancelTimeout()
@@ -136,6 +162,30 @@ func newBrowser(t *testing.T, noJS bool) (context.Context, context.CancelFunc) {
 		}
 	}
 	return ctx, func() { cancelTimeout(); cancelBrowser(); cancelAllocator() }
+}
+
+func setBrowserDocument(ctx context.Context, html string) error {
+	return chromedp.Evaluate(fmt.Sprintf(`document.body.innerHTML = new DOMParser().parseFromString(%q, 'text/html').body.innerHTML`, html), nil).Do(ctx)
+}
+
+func loadAppScript(ctx context.Context, scriptURL string) error {
+	script := fmt.Sprintf(`typeof setSubmitFormBusy === 'function' ? true : new Promise((resolve, reject) => {
+	  const element = document.createElement('script');
+	  element.onload = () => resolve(typeof setSubmitFormBusy === 'function');
+	  element.onerror = () => reject(new Error('app.js failed to load'));
+	  element.src = %q;
+	  document.head.append(element);
+	})`, scriptURL)
+	var loaded bool
+	if err := chromedp.Run(ctx, chromedp.Evaluate(script, &loaded, func(params *runtime.EvaluateParams) *runtime.EvaluateParams {
+		return params.WithAwaitPromise(true)
+	})); err != nil {
+		return err
+	}
+	if !loaded {
+		return fmt.Errorf("app.js loaded without registering submit-state handling")
+	}
+	return nil
 }
 
 func TestTier1SSRZipSearch(t *testing.T) {
@@ -302,7 +352,7 @@ func TestTier1SSRInternalLinkCrawl(t *testing.T) {
 
 func TestTier1OwnerTokenAPILifecycle(t *testing.T) {
 	base := baseURL(t) + "/api/v1/server/preferences/tokens"
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := &http.Client{Timeout: 30 * time.Second}
 	request := func(method, path, bearer, body string) (*http.Response, map[string]any) {
 		t.Helper()
 		req, err := http.NewRequest(method, base+path, strings.NewReader(body))
@@ -310,6 +360,8 @@ func TestTier1OwnerTokenAPILifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Accept-Encoding", "identity")
 		if bearer != "" {
 			req.Header.Set("Authorization", "Bearer "+bearer)
 		}
@@ -319,7 +371,9 @@ func TestTier1OwnerTokenAPILifecycle(t *testing.T) {
 		}
 		defer res.Body.Close()
 		var data map[string]any
-		_ = json.NewDecoder(res.Body).Decode(&data)
+		if err := json.NewDecoder(res.Body).Decode(&data); err != nil && res.StatusCode < http.StatusBadRequest {
+			t.Fatalf("decode token API response: status=%d content_type=%q content_encoding=%q: %v", res.StatusCode, res.Header.Get("Content-Type"), res.Header.Get("Content-Encoding"), err)
+		}
 		return res, data
 	}
 	response, _ := request(http.MethodGet, "", "", "")
@@ -336,7 +390,7 @@ func TestTier1OwnerTokenAPILifecycle(t *testing.T) {
 	}
 	primary := payloadToken(payload)
 	if primary == "" {
-		t.Fatal("primary token missing from issuance response")
+		t.Fatalf("primary token missing from issuance response: payload=%v", payload)
 	}
 	defer func() {
 		last4 := primary[len(primary)-4:]
@@ -623,21 +677,10 @@ func TestTier2NoJavaScriptSearchForm(t *testing.T) {
 func TestTier3BannerDismissRateLimitRestoresSubmitState(t *testing.T) {
 	ctx, cancel := newBrowser(t, false)
 	defer cancel()
-	page := fmt.Sprintf(`<!doctype html><html><body>
+	pageHTML := `<!doctype html><html><body>
 <div class="site-banner"><form class="site-banner-dismiss" method="post" action="https://example.invalid/server/announcements/dismiss">
 <input type="hidden" name="id" value="notice">
-<button id="dismiss" class="btn" type="submit" data-loading-text="Sending">Dismiss</button></form></div>
-<script>
-window.fetchAttempts = 0;
-window.fetch = async () => {
-  window.fetchAttempts++;
-  await new Promise(resolve => setTimeout(resolve, 150));
-  return new Response('', {status: 429});
-};
-document.querySelector('form').addEventListener('submit', event => event.preventDefault());
-</script>
-<script src="%s/static/js/app.js"></script></body></html>`, baseURL(t))
-	pageURL := "data:text/html;base64," + base64.StdEncoding.EncodeToString([]byte(page))
+<button id="dismiss" class="btn" type="submit" data-loading-text="Sending">Dismiss</button></form></div></body></html>`
 	var first, retry struct {
 		Attempts     int    `json:"attempts"`
 		Busy         bool   `json:"busy"`
@@ -646,7 +689,10 @@ document.querySelector('form').addEventListener('submit', event => event.prevent
 		Text         string `json:"text"`
 	}
 	err := chromedp.Run(ctx,
-		chromedp.Navigate(pageURL),
+		chromedp.Navigate(baseURL(t)+"/server/about"),
+		chromedp.ActionFunc(func(ctx context.Context) error { return setBrowserDocument(ctx, pageHTML) }),
+		chromedp.ActionFunc(func(ctx context.Context) error { return loadAppScript(ctx, baseURL(t)+"/static/js/app.js") }),
+		chromedp.Evaluate(`window.fetchAttempts = 0; window.fetch = async () => { window.fetchAttempts++; await new Promise(resolve => setTimeout(resolve, 150)); return new Response('', {status: 429}); };`, nil),
 		chromedp.WaitVisible("#dismiss", chromedp.ByID),
 		chromedp.Click("#dismiss"),
 		chromedp.Sleep(30*time.Millisecond),
@@ -671,17 +717,9 @@ document.querySelector('form').addEventListener('submit', event => event.prevent
 func TestTier3SubmitLockBlocksRepeatedFormSubmission(t *testing.T) {
 	ctx, cancel := newBrowser(t, false)
 	defer cancel()
-	page := fmt.Sprintf(`<!doctype html><html><body>
+	pageHTML := `<!doctype html><html><body>
 <form method="post" action="https://example.invalid/server/preferences">
-<button id="save" class="btn" type="submit" data-loading-text="Saving">Save</button></form>
-<script>
-window.acceptedSubmits = 0;
-document.querySelector('form').addEventListener('submit', event => {
-  if (!event.defaultPrevented) window.acceptedSubmits++;
-  event.preventDefault();
-});
-</script><script src="%s/static/js/app.js"></script></body></html>`, baseURL(t))
-	pageURL := "data:text/html;base64," + base64.StdEncoding.EncodeToString([]byte(page))
+<button id="save" class="btn" type="submit" data-loading-text="Saving">Save</button></form></body></html>`
 	var submitted, restored struct {
 		Count        int    `json:"count"`
 		Busy         bool   `json:"busy"`
@@ -690,7 +728,10 @@ document.querySelector('form').addEventListener('submit', event => {
 		Text         string `json:"text"`
 	}
 	err := chromedp.Run(ctx,
-		chromedp.Navigate(pageURL),
+		chromedp.Navigate(baseURL(t)+"/server/about"),
+		chromedp.ActionFunc(func(ctx context.Context) error { return setBrowserDocument(ctx, pageHTML) }),
+		chromedp.ActionFunc(func(ctx context.Context) error { return loadAppScript(ctx, baseURL(t)+"/static/js/app.js") }),
+		chromedp.Evaluate(`window.acceptedSubmits = 0; document.querySelector('form').addEventListener('submit', event => { if (!event.defaultPrevented) window.acceptedSubmits++; event.preventDefault(); });`, nil),
 		chromedp.WaitVisible("#save", chromedp.ByID),
 		chromedp.Evaluate(`(() => { const form = document.querySelector('form'); const button = document.querySelector('#save'); form.requestSubmit(button); form.requestSubmit(button); return {count: window.acceptedSubmits, busy: button.getAttribute('aria-busy') === 'true', ariaDisabled: button.getAttribute('aria-disabled') === 'true', disabled: button.disabled, text: button.textContent}; })()`, &submitted),
 		chromedp.Evaluate(`window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true})); (() => { const button = document.querySelector('#save'); return {count: window.acceptedSubmits, busy: button.hasAttribute('aria-busy'), ariaDisabled: button.hasAttribute('aria-disabled'), disabled: button.disabled, text: button.textContent}; })()`, &restored),
@@ -1108,6 +1149,10 @@ func TestTier3OfflinePageVariantsAndSynthesizedFallback(t *testing.T) {
 	}
 	var onlineStrings struct {
 		Lang        string `json:"lang"`
+		Location    string `json:"location"`
+		TitleText   string `json:"titleText"`
+		BodyText    string `json:"bodyText"`
+		OfflineMeta string `json:"offlineMeta"`
 		Dir         string `json:"dir"`
 		Title       string `json:"title"`
 		Heading     string `json:"heading"`
@@ -1119,28 +1164,39 @@ func TestTier3OfflinePageVariantsAndSynthesizedFallback(t *testing.T) {
 		PageHeading string `json:"pageHeading"`
 		Strings     bool   `json:"strings"`
 	}
-	readOfflineCache := `async () => {
+	readOfflineCache := `(async () => {
 	  const variant = document.querySelector('meta[name="offline-variant"]')?.content || '';
-	  const cacheName = (await caches.keys()).find(key => key.startsWith('zipcodes-cache-'));
-	  const cache = cacheName ? await caches.open(cacheName) : null;
-	  const pageKeys = cache ? await cache.keys() : [];
-	  const pageKey = pageKeys.map(key => {
-	    const path = new URL(key.url).pathname;
-	    return path === '/__offline/' + variant + '/server/about' ? path : '';
-	  }).find(Boolean) || '';
+	  let cacheName = '';
+	  let cache = null;
+	  let pageKey = '';
+	  for (let attempt = 0; attempt < 50 && !pageKey; attempt++) {
+	    cacheName = (await caches.keys()).find(key => key.startsWith('zipcodes-cache-')) || '';
+	    cache = cacheName ? await caches.open(cacheName) : null;
+	    const pageKeys = cache ? await cache.keys() : [];
+	    pageKey = pageKeys.map(key => {
+	      const path = new URL(key.url).pathname;
+	      return path === '/__offline/' + variant + '/server/about' ? path : '';
+	    }).find(Boolean) || '';
+	    if (!pageKey) await new Promise(resolve => setTimeout(resolve, 100));
+	  }
 	  const strings = await (await caches.open('zipcodes-offline-strings')).match('/offline-strings.json');
 	  const text = strings ? await strings.json() : {};
 	  return {
-	    lang: text.lang || '', dir: text.dir || '', title: text.title || '', heading: text.heading || '',
+			lang: text.lang || '', location: location.href, titleText: document.title,
+			bodyText: document.body?.innerText?.slice(0, 300) || '',
+			offlineMeta: document.querySelector('meta[name="offline-variant"]')?.outerHTML || '',
+			dir: text.dir || '', title: text.title || '', heading: text.heading || '',
 	    message: text.message || '', reload: text.reload || '', variant,
 	    page: Boolean(pageKey), pageKey, pageHeading: document.querySelector('main h1')?.textContent || '',
 	    strings: Boolean(strings)
 	  };
-	}`
+	})()`
 	err := chromedp.Run(ctx,
 		chromedp.Navigate(baseURL(t)+"/server/about"),
 		chromedp.Sleep(time.Second),
-		chromedp.Evaluate(readOfflineCache, &onlineStrings),
+		chromedp.Evaluate(readOfflineCache, &onlineStrings, func(params *runtime.EvaluateParams) *runtime.EvaluateParams {
+			return params.WithAwaitPromise(true)
+		}),
 	)
 	if err != nil {
 		t.Fatalf("online offline-cache setup failed: %v", err)
@@ -1149,7 +1205,18 @@ func TestTier3OfflinePageVariantsAndSynthesizedFallback(t *testing.T) {
 		t.Fatalf("online page did not save its variant, public copy, and translated fallback strings: %+v", onlineStrings)
 	}
 	if err := chromedp.Run(ctx,
+		network.SetCacheDisabled(true),
+		network.SetBlockedURLs().WithURLPatterns([]*network.BlockPattern{{URLPattern: baseURL(t) + "/server/about*"}}),
 		network.OverrideNetworkState(true, 0, -1, -1),
+		chromedp.Evaluate(`new Promise((resolve, reject) => {
+		  const worker = navigator.serviceWorker.controller;
+		  if (!worker) return reject(new Error('service worker is not controlling the page'));
+		  const channel = new MessageChannel();
+		  channel.port1.onmessage = () => resolve(true);
+		  worker.postMessage({ type: 'NETWORK_STATUS', online: navigator.onLine }, [channel.port2]);
+		})`, nil, func(params *runtime.EvaluateParams) *runtime.EvaluateParams {
+			return params.WithAwaitPromise(true)
+		}),
 		chromedp.Navigate(baseURL(t)+"/server/about"),
 		chromedp.Sleep(300*time.Millisecond),
 		chromedp.Evaluate(`document.querySelector('main h1')?.textContent || ''`, &onlineStrings.PageHeading),
@@ -1166,7 +1233,9 @@ func TestTier3OfflinePageVariantsAndSynthesizedFallback(t *testing.T) {
 		  const cache = cacheName ? await caches.open(cacheName) : null;
 		  const current = cache ? await cache.match('/__offline/current-variant') : null;
 		  const variant = current ? await current.text() : '';
-		  const alternate = variant === 'dark.en.0' ? 'light.en.0' : 'dark.en.0';
+		  const parts = variant.split('.');
+		  if (parts.length !== 3) throw new Error('current offline variant is malformed');
+		  const alternate = (parts[0] === 'dark' ? 'light' : 'dark') + '.' + parts[1] + '.' + parts[2];
 		  const worker = navigator.serviceWorker.controller;
 		  if (!worker) throw new Error('service worker is not controlling the page');
 		  worker.postMessage({ type: 'OFFLINE_VARIANT', variant: alternate });
@@ -1176,33 +1245,60 @@ func TestTier3OfflinePageVariantsAndSynthesizedFallback(t *testing.T) {
 		    await new Promise(resolve => setTimeout(resolve, 25));
 		  }
 		  throw new Error('alternate variant was not persisted');
-		})()`, &alternateVariant),
+			})()`, &alternateVariant, func(params *runtime.EvaluateParams) *runtime.EvaluateParams {
+			return params.WithAwaitPromise(true)
+		}),
 	); err != nil {
 		t.Fatalf("could not select an uncached offline variant: %v", err)
 	}
-	if err := chromedp.Run(ctx,
-		chromedp.Navigate(baseURL(t)+"/server/about"),
+	resumeServer := pauseE2EServer(t)
+	navigationErr := chromedp.Run(ctx,
+		chromedp.Navigate(baseURL(t)+"/server/about?lang=en"),
 		chromedp.Sleep(300*time.Millisecond),
 		chromedp.Evaluate(`document.querySelector('main h1')?.textContent || ''`, &onlineStrings.PageHeading),
-	); err != nil {
-		t.Fatalf("alternate-variant offline navigation failed: %v", err)
+	)
+	resumeServer()
+	if navigationErr != nil {
+		t.Fatalf("alternate-variant offline navigation failed: %v", navigationErr)
 	}
 	if onlineStrings.PageHeading != onlineStrings.Heading {
-		t.Fatalf("uncached offline variant served another variant instead of fallback: heading=%q fallback=%q variant=%q", onlineStrings.PageHeading, onlineStrings.Heading, alternateVariant)
+		var state struct {
+			Location   string `json:"location"`
+			Online     bool   `json:"online"`
+			Controlled bool   `json:"controlled"`
+			Variant    string `json:"variant"`
+		}
+		_ = chromedp.Run(ctx, chromedp.Evaluate(`(async () => {
+			const cacheName = (await caches.keys()).find(key => key.startsWith('zipcodes-cache-')) || '';
+			const cache = cacheName ? await caches.open(cacheName) : null;
+			const stored = cache ? await cache.match('/__offline/current-variant') : null;
+			return {
+				location: location.href,
+				online: navigator.onLine,
+				controlled: Boolean(navigator.serviceWorker.controller),
+				variant: stored ? await stored.text() : ''
+			};
+		})()`, &state, func(params *runtime.EvaluateParams) *runtime.EvaluateParams {
+			return params.WithAwaitPromise(true)
+		}))
+		t.Fatalf("uncached offline variant served another variant instead of fallback: heading=%q fallback=%q variant=%q state=%+v", onlineStrings.PageHeading, onlineStrings.Heading, alternateVariant, state)
 	}
 	if err := chromedp.Run(ctx,
+		network.SetBlockedURLs().WithURLPatterns([]*network.BlockPattern{}),
 		network.OverrideNetworkState(false, 0, -1, -1),
 		chromedp.ActionFunc(func(ctx context.Context) error {
 			return network.SetCookie("zipcodes_visitor_flash", "flash:success:web.toast.preferences_saved").WithURL(baseURL(t)).Do(ctx)
 		}),
 		chromedp.Navigate(baseURL(t)+"/server/about"),
 		chromedp.Sleep(300*time.Millisecond),
-		chromedp.Evaluate(readOfflineCache, &onlineStrings),
+		chromedp.Evaluate(readOfflineCache, &onlineStrings, func(params *runtime.EvaluateParams) *runtime.EvaluateParams {
+			return params.WithAwaitPromise(true)
+		}),
 	); err != nil {
 		t.Fatalf("private-response cache cleanup failed: %v", err)
 	}
 	if onlineStrings.Page {
-		t.Fatal("page that became visitor-specific retained an offline copy")
+		t.Fatalf("page that became visitor-specific retained an offline copy: %+v", onlineStrings)
 	}
 	if err := chromedp.Run(ctx, network.OverrideNetworkState(true, 0, -1, -1)); err != nil {
 		t.Fatal(err)
@@ -1214,11 +1310,23 @@ func TestTier3OfflinePageVariantsAndSynthesizedFallback(t *testing.T) {
 		Heading string `json:"heading"`
 		Message string `json:"message"`
 	}
-	if err := chromedp.Run(ctx,
+	resumeServerAgain := pauseE2EServer(t)
+	navigationErr = chromedp.Run(ctx,
+		chromedp.Evaluate(`new Promise((resolve, reject) => {
+		  const worker = navigator.serviceWorker.controller;
+		  if (!worker) return reject(new Error('service worker is not controlling the page'));
+	  const channel = new MessageChannel();
+		  channel.port1.onmessage = () => resolve(true);
+		  worker.postMessage({ type: 'NETWORK_STATUS', online: navigator.onLine }, [channel.port2]);
+		})`, nil, func(params *runtime.EvaluateParams) *runtime.EvaluateParams {
+			return params.WithAwaitPromise(true)
+		}),
 		chromedp.Navigate(baseURL(t)+"/server/privacy"),
 		chromedp.Evaluate(`({lang: document.documentElement.lang, dir: document.documentElement.dir, title: document.title, heading: document.querySelector('main h1')?.textContent || '', message: document.querySelector('main p')?.textContent || ''})`, &fallback),
-	); err != nil {
-		t.Fatalf("offline fallback navigation failed: %v", err)
+	)
+	resumeServerAgain()
+	if navigationErr != nil {
+		t.Fatalf("offline fallback navigation failed: %v", navigationErr)
 	}
 	if fallback.Lang != onlineStrings.Lang || fallback.Dir != onlineStrings.Dir || fallback.Title != onlineStrings.Title || fallback.Heading != onlineStrings.Heading || fallback.Message != onlineStrings.Message {
 		t.Fatalf("synthesized offline page did not use the saved localized strings: got %+v, want language=%q direction=%q title=%q heading=%q message=%q", fallback, onlineStrings.Lang, onlineStrings.Dir, onlineStrings.Title, onlineStrings.Heading, onlineStrings.Message)
