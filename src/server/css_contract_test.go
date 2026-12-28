@@ -479,6 +479,8 @@ func TestCSSRejectsElementMovementInHoverOrFocusRules(t *testing.T) {
 		{property: "inset-block-start", selector: ".btn:focus-visible", want: true},
 		{property: "margin-block", selector: ".btn:hover", want: true},
 		{property: "margin-inline-end", selector: ".btn:focus-visible", want: true},
+		{property: "margin-top", selector: ".btn:hover", want: true},
+		{property: "margin-left", selector: ".btn:focus-visible", want: true},
 		{property: "transform", selector: ".panel"},
 		{property: "translate", selector: ".panel:hover", want: true},
 		{property: "bottom", selector: ".panel"},
@@ -919,7 +921,7 @@ func cssMovesElementOnHoverOrFocus(propertyName, selector string) bool {
 		return false
 	}
 	switch propertyName {
-	case "transform", "translate", "top", "right", "bottom", "left", "inset", "inset-block", "inset-block-start", "inset-block-end", "inset-inline", "inset-inline-start", "inset-inline-end", "margin", "margin-block", "margin-block-start", "margin-block-end", "margin-inline", "margin-inline-start", "margin-inline-end":
+	case "transform", "translate", "top", "right", "bottom", "left", "inset", "inset-block", "inset-block-start", "inset-block-end", "inset-inline", "inset-inline-start", "inset-inline-end", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left", "margin-block", "margin-block-start", "margin-block-end", "margin-inline", "margin-inline-start", "margin-inline-end":
 		return true
 	default:
 		return false
