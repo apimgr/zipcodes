@@ -3,23 +3,30 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Never add unpinned third-party workflow actions or bypass security scans.
-- Never use Dependabot or inline tool installation in workflow jobs.
-- Never treat local success as proof that pushed provider CI passed.
+- Never add an unpinned third-party workflow action, disable required security gates, or install tools inline in jobs.
+- Never make CI invoke a Makefile target; every job states its commands explicitly.
+- Never give fork pull requests repository secrets or publishing credentials.
+- Never publish a release from a branch or accept a tag-name input that can create/move a release tag.
+- Never let the rolling `devel` binary workflow publish a container image, or let unrelated release refs cancel each other.
+- Never claim a pushed change is complete before checking its actual provider run.
 
 ## CRITICAL - ALWAYS DO
-- Keep supported GitHub, GitLab, Gitea, Forgejo, and Jenkins pipelines aligned.
-- Run equivalent test, lint, security, and cross-platform build gates per provider.
-- Pin actions/images as required and use Renovate for dependency updates.
-- Keep stable/beta release workflows on an existing selected tag; manual dispatch must not accept a tag input or publish from a branch.
-- Keep rolling devel binary artifacts separate from the Docker pipeline's `:devel` image, and checksum every release asset except the checksum manifests themselves.
-- Check the real CI run after push and fix failures before completion.
+- Keep the supported GitHub, Gitea, Forgejo, GitLab, and Jenkins workflow sets aligned with their provider-specific syntax and security rules.
+- Use the configured toolchain container for CI Go commands. GitHub container jobs run as numeric root for reliable runner cleanup; only jobs that need the host Docker daemon run on the host. Jenkins' labeled agents use the specified Docker toolchain invocation.
+- Run explicit build, test, lint, coverage, secret, vulnerability, workflow-policy, and image-scan gates as assigned by the provider matrix. Keep caches at canonical per-job paths; never mount an arbitrary runner cache into a job container.
+- For every artifact or image build, set `VERSION`, `COMMIT_ID`, and `BUILD_EPOCH`; derive `BUILD_DATE` from the epoch for Docker metadata, pass the required build args, and apply OCI labels/manifest annotations. This includes scan-only image builds.
+- Pin actions by full commit SHA and use the required pinned container/image references. Keep scheduled security scans and provider concurrency/ref policies intact.
+- Build every supported platform in release, beta, and rolling devel artifact workflows. Stable and beta releases run from immutable existing tags; devel is the only rolling tag.
+- Keep devel platform binaries separate from Docker image publication. The Docker workflow owns production, beta, and `:devel` images.
+- Filter documentation-only branch events where supported without creating skipped required checks; GitLab/Jenkins use their specified skip handling. Keep docs deployment separate and run its build gate when docs change.
+- After push, inspect all resulting CI/build workflow runs and fix failures before completion.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
 |---|---|---|
-| Which provider is primary here? | GitHub, inferred from the origin URL. | PART 27 |
-| Are pending CI runs complete? | No; completion requires a successful run. | PART 27 |
-| What does manual release dispatch do? | Re-run a release for the existing tag selected as the workflow ref; branch refs fail preflight. | PART 27 |
+| Which providers are supported? | GitHub Actions, Gitea Actions, Forgejo Actions, GitLab CI, and Jenkins. | PART 27 |
+| What does a fork PR receive? | CI checks only; no repository secrets, image publication, or release credentials. | PART 27 |
+| What can manual stable/beta dispatch do? | Re-run for the existing tag selected as the workflow ref; branch refs fail preflight. | PART 27 |
+| What is the devel release? | Rolling platform-binary artifacts; Docker `:devel` is built by the separate Docker workflow. | PART 27 |
 
-For complete details, see AI.md PART 27.
+For complete details, see AI.md PART 27. Provider-specific examples are normative only where their section says so; report any conflict between general and provider-specific cache rules instead of guessing.

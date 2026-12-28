@@ -39,7 +39,7 @@ The checked-in dataset contains 33,100 geographic ZIP records from Ready APIs cu
 - [Development](development.md)
 - [Translating](translating.md)
 
-The project is MIT licensed. The ZIP dataset is separately licensed CC BY 4.0; see the [project license](https://github.com/apimgr/zipcodes/blob/main/LICENSE.md) and [dataset attribution](dataset-attribution.md).
+Source code is MIT licensed; built binaries are GPL-3.0-or-later. The ZIP dataset is separately licensed CC BY 4.0; see the [project license](https://github.com/apimgr/zipcodes/blob/main/LICENSE.md) and [dataset attribution](dataset-attribution.md).
 
 ## Links
 

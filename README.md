@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/apimgr/zipcodes/actions/workflows/ci.yml/badge.svg)](https://github.com/apimgr/zipcodes/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/apimgr/zipcodes)](https://github.com/apimgr/zipcodes/releases)
-[![License](https://img.shields.io/github/license/apimgr/zipcodes)](LICENSE.md)
+[![License](https://img.shields.io/badge/license-MIT%20source%20%7C%20GPL--3.0%20binaries-blue.svg)](LICENSE.md)
 
 ## About
 
@@ -144,4 +144,4 @@ By using this software, you acknowledge that you have read and understood this d
 
 ## License
 
-The application is MIT licensed. The embedded ZIP dataset is separately licensed CC BY 4.0. See [LICENSE.md](LICENSE.md) for project and third-party attribution.
+Source code is MIT licensed; built binaries are GPL-3.0-or-later. The embedded ZIP dataset is separately licensed CC BY 4.0. See [LICENSE.md](LICENSE.md) for project and third-party attribution.
