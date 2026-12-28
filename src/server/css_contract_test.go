@@ -467,7 +467,7 @@ func TestCSSFlatControlsRejectPaletteColoredGlowShadows(t *testing.T) {
 	}
 }
 
-func TestCSSRejectsTransformAndTranslateInHoverOrFocusRules(t *testing.T) {
+func TestCSSRejectsElementMovementInHoverOrFocusRules(t *testing.T) {
 	for _, test := range []struct {
 		property string
 		selector string
@@ -475,8 +475,13 @@ func TestCSSRejectsTransformAndTranslateInHoverOrFocusRules(t *testing.T) {
 	}{
 		{property: "transform", selector: ".btn:hover", want: true},
 		{property: "translate", selector: ".btn:focus-visible", want: true},
+		{property: "top", selector: ".btn:hover", want: true},
+		{property: "inset-block-start", selector: ".btn:focus-visible", want: true},
+		{property: "margin-block", selector: ".btn:hover", want: true},
+		{property: "margin-inline-end", selector: ".btn:focus-visible", want: true},
 		{property: "transform", selector: ".panel"},
 		{property: "translate", selector: ".panel:hover", want: true},
+		{property: "bottom", selector: ".panel"},
 		{property: "scale", selector: ".btn:hover"},
 	} {
 		if got := cssMovesElementOnHoverOrFocus(test.property, test.selector); got != test.want {
@@ -909,11 +914,16 @@ func checkCSSDeclaration(t *testing.T, stylesheet string, source []byte, parser 
 }
 
 func cssMovesElementOnHoverOrFocus(propertyName, selector string) bool {
-	if propertyName != "transform" && propertyName != "translate" {
+	selector = strings.ToLower(selector)
+	if !strings.Contains(selector, ":hover") && !strings.Contains(selector, ":focus") {
 		return false
 	}
-	selector = strings.ToLower(selector)
-	return strings.Contains(selector, ":hover") || strings.Contains(selector, ":focus")
+	switch propertyName {
+	case "transform", "translate", "top", "right", "bottom", "left", "inset", "inset-block", "inset-block-start", "inset-block-end", "inset-inline", "inset-inline-start", "inset-inline-end", "margin", "margin-block", "margin-block-start", "margin-block-end", "margin-inline", "margin-inline-start", "margin-inline-end":
+		return true
+	default:
+		return false
+	}
 }
 
 func checkCSSRuleset(t *testing.T, stylesheet string, source []byte, offset int, layer, selector string) {
