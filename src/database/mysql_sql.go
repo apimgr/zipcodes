@@ -19,6 +19,7 @@ import (
 var (
 	mysqlPragmaTableInfo  = regexp.MustCompile(`(?i)^\s*PRAGMA\s+table_info\(["']?([A-Za-z_][A-Za-z0-9_]*)["']?\)\s*$`)
 	mysqlAutoIncrement    = regexp.MustCompile(`(?i)INTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT`)
+	mysqlDateTimeType     = regexp.MustCompile(`(?i)(\s|,)TIMESTAMP(\s*(?:\(\s*\d+\s*\))?\s*(?:NOT\s+NULL|NULL|DEFAULT\b|,|\)|$))`)
 	mysqlTextTimestamp    = regexp.MustCompile(`(?i)\b(created_at|updated_at)\s+TEXT(\s+NOT\s+NULL)?\s+DEFAULT\s+CURRENT_TIMESTAMP`)
 	mysqlIndexedText      = regexp.MustCompile(`(?i)\b(key|identity_key|ip|id|task_id|filename|name|owner_id|token_hash|token_prefix|tracking_id|category|actor_ip|target_type|target_id|status|created_at|state|city)\s+TEXT\b`)
 	mysqlKeyDeclaration   = regexp.MustCompile(`(?i)(^|[,(])(\s*)key(\s+)(TEXT|VARCHAR|INTEGER|BIGINT)\b`)
@@ -48,6 +49,7 @@ func rewriteMySQLSQL(query string) string {
 		query = `SELECT ordinal_position - 1, column_name, data_type, CASE WHEN is_nullable = 'NO' THEN 1 ELSE 0 END, column_default, CASE WHEN column_key = 'PRI' THEN 1 ELSE 0 END FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = '` + table + `' AND extra NOT LIKE '%GENERATED%' ORDER BY ordinal_position`
 	}
 	query = mysqlAutoIncrement.ReplaceAllString(query, "BIGINT PRIMARY KEY AUTO_INCREMENT")
+	query = mysqlDateTimeType.ReplaceAllString(query, "${1}DATETIME${2}")
 	query = mysqlTextTimestamp.ReplaceAllString(query, "$1 DATETIME$2 DEFAULT CURRENT_TIMESTAMP")
 	query = mysqlIndexedText.ReplaceAllString(query, "$1 VARCHAR(255)")
 	query = mysqlKeyDeclaration.ReplaceAllString(query, "$1$2`key`$3$4")

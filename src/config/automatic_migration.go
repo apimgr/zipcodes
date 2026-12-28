@@ -537,6 +537,9 @@ func migrateLegacyKeys(root map[string]any, warningFlags ...*legacyMigrationWarn
 		}
 	}
 	if value, ok := takePath(root, []string{"server", "logging", "access_format"}); ok {
+		if format, isString := value.(string); isString && format == "common" {
+			value = "apache_common"
+		}
 		putPath(root, []string{"server", "logs", "access", "format"}, value)
 	}
 	if value, ok := takePath(root, []string{"server", "web", "cookie_consent", "message"}); ok {

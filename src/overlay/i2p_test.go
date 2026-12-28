@@ -64,7 +64,7 @@ func TestB32AddressShape(t *testing.T) {
 }
 
 func TestI2PDConfigDisablesUnmanagedServices(t *testing.T) {
-	config := i2pdConfig(64001, "/var/log/apimgr/zipcodes/i2pd.log")
+	config := i2pdConfig(64001)
 	for _, service := range []string{"[http]\nenabled = false", "[httpproxy]\nenabled = false", "[socksproxy]\nenabled = false", "[bob]\nenabled = false", "[i2cp]\nenabled = false", "[i2pcontrol]\nenabled = false", "[upnp]\nenabled = false"} {
 		if !strings.Contains(config, service) {
 			t.Errorf("i2pd.conf missing disabled service %q", service)
@@ -72,6 +72,9 @@ func TestI2PDConfigDisablesUnmanagedServices(t *testing.T) {
 	}
 	if !strings.Contains(config, "notransit = true") || !strings.Contains(config, "floodfill = false") {
 		t.Fatal("i2pd.conf must disable transit and floodfill")
+	}
+	if !strings.Contains(config, "log = stdout") || strings.Contains(config, "logfile =") {
+		t.Fatal("i2pd logs must flow through the configured protocol log stream")
 	}
 }
 

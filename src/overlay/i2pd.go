@@ -10,14 +10,13 @@ import (
 	"time"
 )
 
-func i2pdConfig(samPort int, logPath string) string {
+func i2pdConfig(samPort int) string {
 	return fmt.Sprintf(`daemon = false
 ipv4 = true
 ipv6 = false
 notransit = true
 floodfill = false
-log = file
-logfile = %s
+log = stdout
 loglevel = warn
 
 [http]
@@ -38,7 +37,7 @@ enabled = false
 enabled = false
 [upnp]
 enabled = false
-`, logPath, samPort)
+`, samPort)
 }
 
 func (s *I2PService) startI2PD(binary string) (string, error) {
@@ -79,7 +78,7 @@ func (s *I2PService) startI2PDAttempt(binary string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := atomicPrivateWrite(configPath, []byte(i2pdConfig(samPort, filepath.Join(s.paths.Logs, "i2pd.log")))); err != nil {
+	if err := atomicPrivateWrite(configPath, []byte(i2pdConfig(samPort))); err != nil {
 		return "", fmt.Errorf("write i2pd.conf: %w", err)
 	}
 	if err := atomicPrivateWrite(tunnelConfig, nil); err != nil {
@@ -95,12 +94,18 @@ func (s *I2PService) startI2PDAttempt(binary string) (string, error) {
 		return "", err
 	}
 	cmd := exec.Command(binary, "--conf", configPath, "--tunconf", tunnelConfig, "--tunnelsdir", tunnelDir, "--datadir", dataDir, "--pidfile", pidPath)
+	protocolLog := newProtocolLogWriter("protocol.i2p.daemon")
+	cmd.Stdout, cmd.Stderr = protocolLog, protocolLog
 	setParentDeathSignal(cmd)
 	if err := cmd.Start(); err != nil {
 		return "", fmt.Errorf("start dedicated i2pd: %w", err)
 	}
 	exited := make(chan struct{})
-	go func() { _ = cmd.Wait(); close(exited) }()
+	go func() {
+		_ = cmd.Wait()
+		protocolLog.Flush()
+		close(exited)
+	}()
 	s.i2pd, s.i2pdExited = cmd, exited
 	address := fmt.Sprintf("127.0.0.1:%d", samPort)
 	deadline := time.Now().Add(60 * time.Second)
@@ -122,7 +127,7 @@ func (s *I2PService) startI2PDAttempt(binary string) (string, error) {
 		}
 		if time.Now().After(deadline) {
 			stopI2PD(cmd, exited)
-			return "", fmt.Errorf("%w: inspect %s", errI2PSAMReadinessTimeout, filepath.Join(s.paths.Logs, "i2pd.log"))
+			return "", fmt.Errorf("%w: inspect protocol.i2p.daemon", errI2PSAMReadinessTimeout)
 		}
 	}
 }

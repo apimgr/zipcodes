@@ -77,7 +77,7 @@ export DOCKER_MEM DOCKER_CPUS DOCKER_CPU_SHARES DOCKER_TIMEOUT
 GO_DOCKER_RUN := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
 	--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
-	-v "$(CURDIR):/app" \
+	-v "$(CURDIR):/app:ro" \
 	-v "$(PROJECT_TMP_DIR):$(PROJECT_TMP_DIR)" \
 	-v "$(GO_CACHE):/usr/local/share/go/pkg/mod" \
 	-v "$(GO_BUILD):/usr/local/share/go/cache" \
@@ -89,10 +89,14 @@ GO_DOCKER := $(GO_DOCKER_RUN) casjaysdev/go:latest
 
 # Build debug server, client, and optional agent binaries for the local platform and all eight targets.
 build: clean
-	@mkdir -p "$(PROJECT_TMP_DIR)" "$(BINDIR)" "$(GO_CACHE)" "$(GO_BUILD)"
+	@mkdir -p "$(PROJECT_TMP_DIR)/runs" "$(BINDIR)" "$(GO_CACHE)" "$(GO_BUILD)"
 	@echo "Building debug binaries, version $(VERSION)..."
 	@$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(DEBUG_LDFLAGS)" -e BUILD_CLI_LDFLAGS="$(DEBUG_CLI_LDFLAGS)" -e BUILD_GCFLAGS="$(DEBUG_GCFLAGS)" -e BUILD_GUI="$(BUILD_GUI)" casjaysdev/go:latest sh -c ' \
 		set -e; \
+		SOURCE_COPY=$$(mktemp -d "$(PROJECT_TMP_DIR)/runs/$(INTERNAL_NAME)-build-source-XXXXXX"); \
+		trap '\''rm -rf "$$SOURCE_COPY"'\'' EXIT; \
+		cp -a /app/. "$$SOURCE_COPY/"; \
+		cd "$$SOURCE_COPY"; \
 		go mod tidy; \
 		go mod download; \
 		go generate ./src/swagger; \
@@ -157,11 +161,15 @@ endif
 
 # Build stripped production binaries and metadata locally; never tag or publish.
 release:
-	@mkdir -p "$(PROJECT_TMP_DIR)" "$(RELDIR)" "$(GO_CACHE)" "$(GO_BUILD)"
+	@mkdir -p "$(PROJECT_TMP_DIR)/runs" "$(RELDIR)" "$(GO_CACHE)" "$(GO_BUILD)"
 	@find "$(RELDIR)" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
 	@echo "Building production binaries, version $(VERSION)..."
 	@$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(LDFLAGS)" -e BUILD_CLI_LDFLAGS="$(CLI_LDFLAGS)" casjaysdev/go:latest sh -c ' \
 		set -e; \
+		SOURCE_COPY=$$(mktemp -d "$(PROJECT_TMP_DIR)/runs/$(INTERNAL_NAME)-release-source-XXXXXX"); \
+		trap '\''rm -rf "$$SOURCE_COPY"'\'' EXIT; \
+		cp -a /app/. "$$SOURCE_COPY/"; \
+		cd "$$SOURCE_COPY"; \
 		go mod tidy; \
 		go mod download; \
 		go generate ./src/swagger; \

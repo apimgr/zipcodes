@@ -632,6 +632,58 @@ func TestLoggingConfigValidationFallsBackToDefaults(t *testing.T) {
 	}
 }
 
+func TestLoggingConfigValidationAcceptsApacheCommon(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Logs.Access.Format = "apache_common"
+	defaults := DefaultConfig().Server.Logs
+	validateLoggingConfig(&cfg.Server.Logs, &defaults)
+	if cfg.Server.Logs.Access.Format != "apache_common" {
+		t.Fatalf("apache_common access format = %q", cfg.Server.Logs.Access.Format)
+	}
+}
+
+func TestProtocolLoggingValidationKeepsKnownStreamsAndRejectsUnsafeSettings(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Logs.Protocol["tor"]["daemon"] = LogFileConfig{Filename: "tor-current.log", Format: "json"}
+	cfg.Server.Logs.Protocol["tor"]["access"] = LogFileConfig{Filename: "i2pd.log", Format: "text"}
+	cfg.Server.Logs.Protocol["i2p"]["daemon"] = LogFileConfig{Filename: `..\outside.log`, Format: "text"}
+	cfg.Server.Logs.Protocol["tor"]["unknown"] = LogFileConfig{Filename: "unknown.log", Format: "text"}
+	cfg.Server.Logs.Protocol["smtp"] = map[string]LogFileConfig{"delivery": {Filename: "mail.log", Format: "text"}}
+	defaults := DefaultConfig().Server.Logs
+	validateLoggingConfig(&cfg.Server.Logs, &defaults)
+	tor := cfg.Server.Logs.Protocol["tor"]["daemon"]
+	if tor.Filename != "tor-current.log" || tor.Format != "text" {
+		t.Fatalf("Tor protocol log config = %#v", tor)
+	}
+	if got := cfg.Server.Logs.Protocol["tor"]["access"].Filename; got != "tor-access.log" {
+		t.Fatalf("duplicate protocol filename = %q, want tor-access.log", got)
+	}
+	i2p := cfg.Server.Logs.Protocol["i2p"]["daemon"]
+	if i2p.Filename != "i2pd.log" || i2p.Format != "text" {
+		t.Fatalf("I2P protocol log config = %#v", i2p)
+	}
+	if _, exists := cfg.Server.Logs.Protocol["smtp"]; exists {
+		t.Fatal("unknown protocol service configuration was retained")
+	}
+	if _, exists := cfg.Server.Logs.Protocol["tor"]["unknown"]; exists {
+		t.Fatal("unknown protocol stream configuration was retained")
+	}
+}
+
+func TestProtocolLoggingValidationUsesEffectiveFilenamesForCollisions(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Logs.Protocol["email"]["delivery"] = LogFileConfig{Filename: "email-custom.log", Format: "text"}
+	cfg.Server.Logs.Protocol["tor"]["daemon"] = LogFileConfig{Filename: "mail.log", Format: "text"}
+	defaults := DefaultConfig().Server.Logs
+	validateLoggingConfig(&cfg.Server.Logs, &defaults)
+	if got := cfg.Server.Logs.Protocol["email"]["delivery"].Filename; got != "email-custom.log" {
+		t.Fatalf("renamed email stream = %q", got)
+	}
+	if got := cfg.Server.Logs.Protocol["tor"]["daemon"].Filename; got != "mail.log" {
+		t.Fatalf("Tor stream was compared against an obsolete default filename: %q", got)
+	}
+}
+
 func TestRemoteLoggingDefaultsAndValidation(t *testing.T) {
 	defaults := DefaultConfig().Server.Logs
 	if defaults.Remote.Loki.Enabled || defaults.Remote.Syslog.Enabled || defaults.Remote.Loki.QueueCapacity != 10000 || defaults.Remote.Syslog.QueueCapacity != 10000 || defaults.Remote.Syslog.TLSVerifyPeer != true {

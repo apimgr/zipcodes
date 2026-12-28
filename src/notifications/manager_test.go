@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/apimgr/zipcodes/src/logging"
 )
 
 type testTransport struct {
@@ -31,6 +33,49 @@ type testLogger struct{ warnings, infos int }
 
 func (logger *testLogger) Warn(string, ...any) { logger.warnings++ }
 func (logger *testLogger) Info(string, ...any) { logger.infos++ }
+
+func TestSMTPDeliveryWritesOnlyProtocolOutcome(t *testing.T) {
+	directory := t.TempDir()
+	logManager, err := logging.Configure(directory, logging.Config{Files: map[string]logging.FileConfig{
+		"protocol.email.delivery": {Filename: "mail.log", Format: "text", Enabled: true, Rotate: "never", Keep: "none"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = logManager.Close() })
+
+	templateDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(templateDir, "notice.tmpl"), []byte("Subject: private subject\n---\nprivate body"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	transport := &testTransport{}
+	manager := New(Config{SMTP: SMTPConfig{Host: "relay.example.test", Port: 25}, Sender: Sender{Email: "sender@example.test"}, TemplateDir: templateDir}, nil)
+	manager.transport = transport
+	if status := manager.Reload(context.Background(), manager.cfg); !status.Enabled {
+		t.Fatalf("SMTP status = %#v", status)
+	}
+	if err := manager.Notify(context.Background(), "notice", "recipient@example.test", nil); err != nil {
+		t.Fatal(err)
+	}
+	transport.sendErr = errors.New("relay rejected private subject")
+	if err := manager.Notify(context.Background(), "notice", "recipient@example.test", nil); err == nil {
+		t.Fatal("failed SMTP delivery returned no error")
+	}
+	contents, err := os.ReadFile(filepath.Join(directory, "mail.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"SMTP delivery succeeded", "SMTP delivery failed"} {
+		if !strings.Contains(string(contents), want) {
+			t.Errorf("SMTP log = %q; missing %q", contents, want)
+		}
+	}
+	for _, secret := range []string{"recipient@example.test", "private subject", "private body", "relay rejected private subject"} {
+		if strings.Contains(string(contents), secret) {
+			t.Errorf("SMTP log exposed message or recipient data %q: %q", secret, contents)
+		}
+	}
+}
 
 func TestManagerReloadNotifyAndSMTPDefaults(t *testing.T) {
 	logger := &testLogger{}

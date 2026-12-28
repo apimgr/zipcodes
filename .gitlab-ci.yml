@@ -196,7 +196,7 @@ image-scan:
         -t local/scan-target:ci \
         -f docker/Dockerfile .
     - docker save local/scan-target:ci -o image.tar
-    - docker run --rm -v "$CI_PROJECT_DIR:/workspace" docker.io/aquasec/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb image --exit-code 1 --severity CRITICAL,HIGH --input /workspace/image.tar
+    - docker run --rm -v "$CI_PROJECT_DIR:/workspace:ro" docker.io/aquasec/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb image --exit-code 1 --severity CRITICAL,HIGH --input /workspace/image.tar
   rules:
     - exists:
         - docker/Dockerfile
@@ -360,6 +360,18 @@ test:
     - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
     - if: $CI_COMMIT_BRANCH == "main"
     - if: $CI_COMMIT_TAG =~ /^\d{14}-beta$/
+
+database-compatibility:
+  stage: test
+  image: $BUILD_IMAGE
+  variables:
+    DATABASE_COMPATIBILITY_EXECUTION: "container"
+  before_script:
+    - mkdir -p "$GOMODCACHE" "$GOCACHE"
+  script:
+    - ./tests/database_compatibility.sh
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TARGET == "database_compatibility"
 
 # =============================================================================
 # RELEASE (GitLab Release)

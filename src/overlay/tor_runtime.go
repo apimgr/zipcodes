@@ -94,7 +94,7 @@ func StartTor(ctx context.Context, cfg TorConfig, dirs Paths) (*TorService, erro
 		_ = backend.Close()
 		return nil, err
 	}
-	service, err := spawnTor(ctx, binary, torrcPath, torDir, filepath.Join(dirs.Logs, "tor.log"), cfg.StartupTimeout)
+	service, err := spawnTor(ctx, binary, torrcPath, torDir, cfg.StartupTimeout)
 	if err != nil {
 		_ = backend.Close()
 		return nil, err
@@ -160,27 +160,16 @@ func allocateTorBackendListener() (net.Listener, int, error) {
 	return nil, 0, errors.New("no available Tor backend port in 64000-64999")
 }
 
-func spawnTor(ctx context.Context, binary, torrcPath, dataDir, logPath string, startupTimeout int) (*TorService, error) {
+func spawnTor(ctx context.Context, binary, torrcPath, dataDir string, startupTimeout int) (*TorService, error) {
 	controlFile := filepath.Join(dataDir, "control_port")
 	if err := os.Remove(controlFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("remove stale Tor control port file: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(logPath), 0o750); err != nil {
-		return nil, fmt.Errorf("create Tor log directory: %w", err)
-	}
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("open Tor log file: %w", err)
-	}
-	if err := enforceTorPrivate(logPath, 0o600); err != nil {
-		_ = logFile.Close()
-		return nil, fmt.Errorf("secure Tor log file: %w", err)
-	}
 	cmd := exec.Command(binary, "-f", torrcPath)
-	cmd.Stdout, cmd.Stderr = logFile, logFile
+	protocolLog := newProtocolLogWriter("protocol.tor.daemon")
+	cmd.Stdout, cmd.Stderr = protocolLog, protocolLog
 	setParentDeathSignal(cmd)
 	if err := cmd.Start(); err != nil {
-		_ = logFile.Close()
 		return nil, fmt.Errorf("start dedicated Tor process: %w", err)
 	}
 	exited := make(chan struct{})
@@ -188,7 +177,7 @@ func spawnTor(ctx context.Context, binary, torrcPath, dataDir, logPath string, s
 	service := &TorService{cmd: cmd, processExited: exited, pidPath: pidPath}
 	go func() {
 		service.setProcessError(cmd.Wait())
-		_ = logFile.Close()
+		protocolLog.Flush()
 		close(exited)
 	}()
 	if err := writePrivateTorFile(pidPath, []byte(strconv.Itoa(cmd.Process.Pid)+"\n")); err != nil {

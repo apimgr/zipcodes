@@ -109,7 +109,7 @@ else
   build_container_name="${project_name}-${build_container_suffix}"
   timeout -k 30 "$build_timeout" docker run --rm --no-healthcheck --name "$build_container_name" \
     --memory="$build_memory" --cpus="$build_cpus" --cpu-shares="$build_cpu_shares" \
-    -v "$project_dir:/app" \
+    -v "$project_dir:/app:ro" \
     -v "$project_tmp_dir:/project-tmp" \
     -v "$go_cache:/usr/local/share/go/pkg/mod" \
     -v "$go_build:/usr/local/share/go/cache" \

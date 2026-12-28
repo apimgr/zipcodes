@@ -964,6 +964,7 @@ func (s *Server) i2pRequestMiddleware(next http.Handler) http.Handler {
 }
 
 type i2pBackendRequestKey struct{}
+type torBackendRequestKey struct{}
 
 // I2PBackendHandler marks requests from the dedicated SAM backend listener and
 // strips router-supplied identity headers before application middleware runs.
@@ -979,9 +980,27 @@ func I2PBackendHandler(next http.Handler) http.Handler {
 	})
 }
 
+func TorBackendHandler(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(context.WithValue(r.Context(), torBackendRequestKey{}, true))
+		next.ServeHTTP(w, r)
+	})
+}
+
 func isI2PBackendRequest(r *http.Request) bool {
 	isI2P, _ := r.Context().Value(i2pBackendRequestKey{}).(bool)
 	return isI2P
+}
+
+func protocolServiceForRequest(r *http.Request) string {
+	if isI2PBackendRequest(r) {
+		return "i2p"
+	}
+	isTor, _ := r.Context().Value(torBackendRequestKey{}).(bool)
+	if isTor {
+		return "tor"
+	}
+	return ""
 }
 
 func (s *Server) databaseSyncMiddleware(next http.Handler) http.Handler {

@@ -18,6 +18,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -94,6 +95,8 @@ type Manager struct {
 var (
 	controls            = regexp.MustCompile(`[\x00-\x09\x0b\x0c\x0e-\x1f\x7f]`)
 	levelPattern        = regexp.MustCompile(`(?i)(?:^|[\s\[])(DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL)(?:[\]\s:]|$)`)
+	protocolKindPattern = regexp.MustCompile(`^protocol\.[a-z0-9_-]+\.[a-z0-9_-]+$`)
+	unsafeFilename      = regexp.MustCompile(`[\\/\x00-\x1f\x7f]`)
 	defaultManagerMu    sync.RWMutex
 	defaultManager      *Manager
 	fallbackConsoleMu   sync.Mutex
@@ -139,7 +142,16 @@ func Configure(directory string, cfg Config) (*Manager, error) {
 	}
 	m := &Manager{files: make(map[string]*fileWriter), console: console, level: level, done: make(chan struct{}), remoteSecrets: append([]string(nil), cfg.Remote.Secrets...), remoteShutdownTimeout: boundedShutdownTimeout(cfg.Remote.ShutdownTimeout), remoteWarningAt: make(map[string]time.Time)}
 	m.startRemoteWarningWorker()
-	for _, kind := range []string{"access", "server", "error", "audit", "security", "debug"} {
+	kinds := []string{"access", "server", "error", "audit", "security", "debug"}
+	protocolKinds := make([]string, 0)
+	for kind := range cfg.Files {
+		if strings.HasPrefix(kind, "protocol.") {
+			protocolKinds = append(protocolKinds, kind)
+		}
+	}
+	sort.Strings(protocolKinds)
+	kinds = append(kinds, protocolKinds...)
+	for _, kind := range kinds {
 		fileCfg, ok := cfg.Files[kind]
 		if !ok || !fileCfg.Enabled {
 			continue
@@ -147,9 +159,13 @@ func Configure(directory string, cfg Config) (*Manager, error) {
 		if fileCfg.Filename == "" {
 			fileCfg.Filename = kind + ".log"
 		}
-		if filepath.Base(fileCfg.Filename) != fileCfg.Filename {
+		if filepath.Base(fileCfg.Filename) != fileCfg.Filename || fileCfg.Filename == "." || fileCfg.Filename == ".." || unsafeFilename.MatchString(fileCfg.Filename) {
 			_ = m.Close()
 			return nil, fmt.Errorf("log filename for %s must be a basename", kind)
+		}
+		if strings.HasPrefix(kind, "protocol.") && !protocolKindPattern.MatchString(kind) {
+			_ = m.Close()
+			return nil, fmt.Errorf("invalid protocol log kind %q", kind)
 		}
 		if fileCfg.Format == "" {
 			fileCfg.Format = cfg.Defaults.Format

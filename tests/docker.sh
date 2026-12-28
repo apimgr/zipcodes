@@ -89,7 +89,7 @@ build_container_name="${project_name}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \
 # shellcheck disable=SC2016
 timeout -k 30 "$build_timeout" docker run --rm --no-healthcheck --name "$build_container_name" \
   --memory="$build_memory" --cpus="$build_cpus" --cpu-shares="$build_cpu_shares" \
-  -v "$project_dir:/app" \
+  -v "$project_dir:/app:ro" \
   -v "$project_tmp_dir:/project-tmp" \
   -v "$go_cache:/usr/local/share/go/pkg/mod" \
   -v "$go_build:/usr/local/share/go/cache" \

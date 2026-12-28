@@ -135,10 +135,10 @@ func TestLoadStartupSettingsMergesOnlyStartupKeysAndSkipsMalformedFiles(t *testi
 	if err := os.Mkdir(dropinDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(configPath, []byte("log:\n  dir: /var/log/base\nbackup:\n  dir: /backup/base\nserver:\n  port: '8080'\n  address: '127.0.0.1'\n  daemonize: false\n  pid: true\n  unrelated: [invalid-for-this-reader]\n"), 0o600); err != nil {
+	if err := os.WriteFile(configPath, []byte("log:\n  dir: /var/log/base\n  audit:\n    file: base-audit.log\nbackup:\n  dir: /backup/base\nserver:\n  port: '8080'\n  address: '127.0.0.1'\n  daemonize: false\n  pid: true\n  unrelated: [invalid-for-this-reader]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dropinDir, "10.yml"), []byte("log:\n  dir: /var/log/dropin\nbackup:\n  dir: /backup/dropin\nserver:\n  port: '9090'\n  daemonize: true\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dropinDir, "10.yml"), []byte("log:\n  dir: /var/log/dropin\n  audit:\n    file: dropin-audit.log\nbackup:\n  dir: /backup/dropin\nserver:\n  port: '9090'\n  daemonize: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dropinDir, "20.yaml"), []byte("server:\n  address: '::1'\n  pid: false\n"), 0o600); err != nil {
@@ -148,7 +148,7 @@ func TestLoadStartupSettingsMergesOnlyStartupKeysAndSkipsMalformedFiles(t *testi
 		t.Fatal(err)
 	}
 	settings := LoadStartupSettings(configPath)
-	if settings.LogDir != "/var/log/dropin" || settings.BackupDir != "/backup/dropin" || settings.Port != "9090" || settings.Address != "::1" || !settings.Daemonize || settings.PIDFile {
+	if settings.LogDir != "/var/log/dropin" || settings.AuditFile != "dropin-audit.log" || settings.BackupDir != "/backup/dropin" || settings.Port != "9090" || settings.Address != "::1" || !settings.Daemonize || settings.PIDFile {
 		t.Fatalf("startup settings = %+v", settings)
 	}
 	if info, err := os.Stat(filepath.Join(dropinDir, "10.yml")); err != nil || info.Mode().Perm() != 0o600 {
@@ -181,7 +181,7 @@ func TestLoadStartupSettingsPrefersCanonicalPIDAndReadsLegacyAlias(t *testing.T)
 
 func TestLoadStartupSettingsUsesSafeDefaults(t *testing.T) {
 	settings := LoadStartupSettings(filepath.Join(t.TempDir(), "server.yml"))
-	if settings.LogDir != "" || settings.Port != "" || settings.Address != "[::]" || settings.Daemonize || !settings.PIDFile {
+	if settings.LogDir != "" || settings.AuditFile != "audit.log" || settings.Port != "" || settings.Address != "[::]" || settings.Daemonize || !settings.PIDFile {
 		t.Fatalf("startup defaults = %+v", settings)
 	}
 }

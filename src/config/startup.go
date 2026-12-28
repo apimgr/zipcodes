@@ -15,6 +15,7 @@ import (
 // before the server's full configuration is loaded.
 type StartupSettings struct {
 	LogDir    string
+	AuditFile string
 	BackupDir string
 	Port      string
 	Address   string
@@ -44,7 +45,7 @@ func parseStartupBoolean(value any, defaultValue bool) bool {
 // ordered YAML drop-ins. Invalid YAML documents are skipped for this early
 // read; the regular configuration load reports them later.
 func LoadStartupSettings(path string) StartupSettings {
-	settings := StartupSettings{Address: "[::]", PIDFile: true}
+	settings := StartupSettings{AuditFile: "audit.log", Address: "[::]", PIDFile: true}
 	read := func(file string) {
 		data, err := os.ReadFile(file)
 		if err != nil {
@@ -52,7 +53,10 @@ func LoadStartupSettings(path string) StartupSettings {
 		}
 		var values struct {
 			Log struct {
-				Dir *string `yaml:"dir"`
+				Dir   *string `yaml:"dir"`
+				Audit struct {
+					File *string `yaml:"file"`
+				} `yaml:"audit"`
 			} `yaml:"log"`
 			Server struct {
 				Port          *string             `yaml:"port"`
@@ -70,6 +74,14 @@ func LoadStartupSettings(path string) StartupSettings {
 		}
 		if values.Log.Dir != nil {
 			settings.LogDir = *values.Log.Dir
+		}
+		if values.Log.Audit.File != nil {
+			filename := strings.TrimSpace(*values.Log.Audit.File)
+			if filename == "" || filepath.Base(filename) != filename || strings.ContainsAny(filename, "\\/\x00") {
+				settings.AuditFile = "audit.log"
+			} else {
+				settings.AuditFile = filename
+			}
 		}
 		if values.Server.Port != nil {
 			settings.Port = *values.Server.Port

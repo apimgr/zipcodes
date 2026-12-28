@@ -16,6 +16,8 @@ on:
   schedule:
     # Weekly security run (Monday 06:00 UTC) — only security jobs run on schedule
     - cron: '0 6 * * 1'
+    # SQL timestamp compatibility run on the first day of each quarter
+    - cron: '0 6 1 1,4,7,10 *'
   workflow_dispatch:
 
 permissions:
@@ -132,6 +134,21 @@ jobs:
             echo "::error::coverage $PCT% < threshold $THRESHOLD%"
             exit 1
           fi
+
+  database-compatibility:
+    if: forgejo.event_name == 'schedule' && forgejo.event.schedule == '0 6 1 1,4,7,10 *'
+    runs-on: ubuntu-26.04
+    env:
+      ZIPCODES_TEST_LIBSQL_URL: ${{ secrets.ZIPCODES_TEST_LIBSQL_URL }}
+      ZIPCODES_TEST_LIBSQL_TOKEN: ${{ secrets.ZIPCODES_TEST_LIBSQL_TOKEN }}
+      ZIPCODES_TEST_POSTGRES_URL: ${{ secrets.ZIPCODES_TEST_POSTGRES_URL }}
+      ZIPCODES_TEST_MYSQL_URL: ${{ secrets.ZIPCODES_TEST_MYSQL_URL }}
+      ZIPCODES_TEST_MARIADB_URL: ${{ secrets.ZIPCODES_TEST_MARIADB_URL }}
+      ZIPCODES_TEST_MSSQL_URL: ${{ secrets.ZIPCODES_TEST_MSSQL_URL }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Run remote database timestamp compatibility suite
+        run: ./tests/database_compatibility.sh
 
   build:
     if: forgejo.event_name != 'schedule'

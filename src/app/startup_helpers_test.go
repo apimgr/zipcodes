@@ -52,6 +52,32 @@ func TestDecodeAtRestEncryptionKey(t *testing.T) {
 	}
 }
 
+func TestConfigureLoggingRoutesProtocolStreamsThroughConfiguredFiles(t *testing.T) {
+	directory := t.TempDir()
+	configDir := t.TempDir()
+	cfg := config.DefaultConfig()
+	protocol := cfg.Server.Logs.Protocol["tor"]
+	stream := protocol["daemon"]
+	stream.Filename = "tor-custom.log"
+	protocol["daemon"] = stream
+	cfg.Server.Logs.Protocol["tor"] = protocol
+	manager, err := configureLogging(directory, cfg, RunConfig{}, configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logging.Record("protocol.tor.daemon", []byte("Tor bootstrap completed"))
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(filepath.Join(directory, "tor-custom.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(contents); got != "Tor bootstrap completed\n" {
+		t.Fatalf("configured Tor protocol log = %q", got)
+	}
+}
+
 func TestResolvePIDFilePathPrecedence(t *testing.T) {
 	tests := []struct {
 		name, flagValue, envValue, defaultValue, want string

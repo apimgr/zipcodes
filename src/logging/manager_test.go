@@ -38,6 +38,27 @@ func TestConfigureConsoleKeepsLogsAvailableWithoutFiles(t *testing.T) {
 	}
 }
 
+func TestProtocolRecordsUseConfiguredRotatingStream(t *testing.T) {
+	directory := t.TempDir()
+	manager, err := Configure(directory, Config{Defaults: FileConfig{Rotate: "never", Keep: "none"}, Files: map[string]FileConfig{
+		"protocol.tor.daemon": {Filename: "tor-current.log", Format: "text", Enabled: true, Rotate: "never", Keep: "none"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	Record("protocol.tor.daemon", []byte("Tor notice: bootstrap complete"))
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(filepath.Join(directory, "tor-current.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(contents); got != "Tor notice: bootstrap complete\n" {
+		t.Fatalf("protocol log contents = %q", got)
+	}
+}
+
 func TestSchedulerActivityIsKeptOffConsole(t *testing.T) {
 	var output bytes.Buffer
 	manager := &Manager{console: &output, files: make(map[string]*fileWriter), level: "debug"}

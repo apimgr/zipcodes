@@ -63,8 +63,10 @@ func accessLogMiddlewareWithConfig(next http.Handler, currentConfig func() acces
 			if err == nil {
 				logging.Record("access", line)
 			}
+		case "apache_common":
+			logging.Record("access", []byte(fmt.Sprintf("%s - - [%s] \"%s %s %s\" %d %d \"%s\"", remoteIP, time.Now().Format("02/Jan/2006:15:04:05 -0700"), escapeAccessQuoted(r.Method), escapeAccessQuoted(fullPath), escapeAccessQuoted(r.Proto), status, wrapped.BytesWritten(), requestID)))
 		case "nginx":
-			logging.Record("access", []byte(fmt.Sprintf("%s - - [%s] \"%s %s %s\" %d %d request_id=%s", remoteIP, time.Now().Format("02/Jan/2006:15:04:05 -0700"), escapeAccessQuoted(r.Method), escapeAccessQuoted(fullPath), escapeAccessQuoted(r.Proto), status, wrapped.BytesWritten(), requestID)))
+			logging.Record("access", []byte(fmt.Sprintf("%s - - [%s] \"%s %s %s\" %d %d \"%s\" \"%s\" \"%s\"", remoteIP, time.Now().Format("02/Jan/2006:15:04:05 -0700"), escapeAccessQuoted(r.Method), escapeAccessQuoted(fullPath), escapeAccessQuoted(r.Proto), status, wrapped.BytesWritten(), escapeAccessQuoted(referer), escapeAccessQuoted(r.UserAgent()), requestID)))
 		case "custom":
 			line := cfg.Custom
 			values := map[string]string{
@@ -109,7 +111,14 @@ func accessLogMiddlewareWithConfig(next http.Handler, currentConfig func() acces
 			}
 			logging.Record("access", []byte(line))
 		default:
-			logging.Record("access", []byte(fmt.Sprintf("%s - - [%s] \"%s %s %s\" %d %d \"%s\" \"%s\" request_id=%s", remoteIP, time.Now().Format("02/Jan/2006:15:04:05 -0700"), escapeAccessQuoted(r.Method), escapeAccessQuoted(fullPath), escapeAccessQuoted(r.Proto), status, wrapped.BytesWritten(), escapeAccessQuoted(referer), escapeAccessQuoted(r.UserAgent()), requestID)))
+			logging.Record("access", []byte(fmt.Sprintf("%s - - [%s] \"%s %s %s\" %d %d \"%s\" \"%s\" \"%s\"", remoteIP, time.Now().Format("02/Jan/2006:15:04:05 -0700"), escapeAccessQuoted(r.Method), escapeAccessQuoted(fullPath), escapeAccessQuoted(r.Proto), status, wrapped.BytesWritten(), escapeAccessQuoted(referer), escapeAccessQuoted(r.UserAgent()), requestID)))
+		}
+		if service := protocolServiceForRequest(r); service != "" {
+			line := fmt.Sprintf("%s access method=\"%s\" path=\"%s\" status=%d bytes=%d request_id=\"%s\"", service, escapeAccessQuoted(r.Method), escapeAccessQuoted(fullPath), status, wrapped.BytesWritten(), requestID)
+			logging.Record("protocol."+service+".access", []byte(line))
+			if status >= http.StatusBadRequest {
+				logging.Record("protocol."+service+".error", []byte(fmt.Sprintf("%s request failed method=\"%s\" path=\"%s\" status=%d request_id=\"%s\"", service, escapeAccessQuoted(r.Method), escapeAccessQuoted(fullPath), status, requestID)))
+			}
 		}
 		if status >= http.StatusInternalServerError {
 			log.Printf("ERROR HTTP request failed request_id=%s method=%s path=%s status=%d", requestID, r.Method, fullPath, status)

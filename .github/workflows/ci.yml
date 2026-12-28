@@ -16,6 +16,8 @@ on:
   schedule:
     # Weekly security run (Monday 06:00 UTC) — only security jobs run on schedule
     - cron: '0 6 * * 1'
+    # SQL timestamp compatibility run on the first day of each quarter
+    - cron: '0 6 1 1,4,7,10 *'
   workflow_dispatch:
 
 permissions:
@@ -60,12 +62,18 @@ jobs:
       # Empty base/head = full-history scan (schedule runs and new-branch pushes)
       - name: Determine scan range
         id: range
+        env:
+          CONTEXT_EVENT_BEFORE: ${{ github.event.before }}
+          CONTEXT_EVENT_NAME: ${{ github.event_name }}
+          CONTEXT_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CONTEXT_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CONTEXT_SHA: ${{ github.sha }}
         run: |
           BASE=""; HEAD=""
-          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
-            BASE="${{ github.event.before }}"; HEAD="${{ github.sha }}"
-          elif [ "${{ github.event_name }}" = "pull_request" ]; then
-            BASE="${{ github.event.pull_request.base.sha }}"; HEAD="${{ github.event.pull_request.head.sha }}"
+          if [ "${CONTEXT_EVENT_NAME}" = "push" ] && [ "${CONTEXT_EVENT_BEFORE}" != "0000000000000000000000000000000000000000" ]; then
+            BASE="${CONTEXT_EVENT_BEFORE}"; HEAD="${CONTEXT_SHA}"
+          elif [ "${CONTEXT_EVENT_NAME}" = "pull_request" ]; then
+            BASE="${CONTEXT_PR_BASE_SHA}"; HEAD="${CONTEXT_PR_HEAD_SHA}"
           fi
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "head=$HEAD" >> "$GITHUB_OUTPUT"
@@ -117,9 +125,11 @@ jobs:
       - name: Generate OpenAPI specification
         run: go generate ./src/swagger
       - name: Run tests with coverage
+        env:
+          CONTEXT_REPOSITORY_OWNER: ${{ github.repository_owner }}
         run: |
-          mkdir -p "${TMPDIR:-$HOME/.local/tmp}/${{ github.repository_owner }}/${{ env.INTERNAL_NAME }}/runs"
-          COVDIR=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/${{ github.repository_owner }}/${{ env.INTERNAL_NAME }}/runs/${{ env.INTERNAL_NAME }}-XXXXXX")
+          mkdir -p "${TMPDIR:-$HOME/.local/tmp}/${CONTEXT_REPOSITORY_OWNER}/${{ env.INTERNAL_NAME }}/runs"
+          COVDIR=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/${CONTEXT_REPOSITORY_OWNER}/${{ env.INTERNAL_NAME }}/runs/${{ env.INTERNAL_NAME }}-XXXXXX")
           echo "COVDIR=$COVDIR" >> "$GITHUB_ENV"
           mkdir -p "$COVDIR/data"
           TMPDIR="$COVDIR" go test -cover ./... -args -test.gocoverdir="$COVDIR/data"
@@ -132,6 +142,21 @@ jobs:
             echo "::error::coverage $PCT% < threshold $THRESHOLD%"
             exit 1
           fi
+
+  database-compatibility:
+    if: github.event_name == 'schedule' && github.event.schedule == '0 6 1 1,4,7,10 *'
+    runs-on: ubuntu-26.04
+    env:
+      ZIPCODES_TEST_LIBSQL_URL: ${{ secrets.ZIPCODES_TEST_LIBSQL_URL }}
+      ZIPCODES_TEST_LIBSQL_TOKEN: ${{ secrets.ZIPCODES_TEST_LIBSQL_TOKEN }}
+      ZIPCODES_TEST_POSTGRES_URL: ${{ secrets.ZIPCODES_TEST_POSTGRES_URL }}
+      ZIPCODES_TEST_MYSQL_URL: ${{ secrets.ZIPCODES_TEST_MYSQL_URL }}
+      ZIPCODES_TEST_MARIADB_URL: ${{ secrets.ZIPCODES_TEST_MARIADB_URL }}
+      ZIPCODES_TEST_MSSQL_URL: ${{ secrets.ZIPCODES_TEST_MSSQL_URL }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Run remote database timestamp compatibility suite
+        run: ./tests/database_compatibility.sh
 
   build:
     if: github.event_name != 'schedule'

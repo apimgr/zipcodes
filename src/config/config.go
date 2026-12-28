@@ -1197,21 +1197,22 @@ func runtimeLokiFromMetrics(source MetricsLoki) LokiLogConfig {
 
 // LoggingConfig contains logging settings
 type LoggingConfig struct {
-	Dir      string             `yaml:"dir"`
-	Level    string             `yaml:"level"`
-	Compress bool               `yaml:"compress"`
-	Custom   string             `yaml:"custom"`
-	Rotate   string             `yaml:"rotate"`
-	Keep     string             `yaml:"keep"`
-	Defaults LogDefaultsConfig  `yaml:"-"`
-	Access   LogFileConfig      `yaml:"access"`
-	Server   LogFileConfig      `yaml:"server"`
-	Error    LogFileConfig      `yaml:"error"`
-	Audit    LogFileConfig      `yaml:"audit"`
-	Security LogFileConfig      `yaml:"security"`
-	Debug    LogFileConfig      `yaml:"debug"`
-	Remote   RemoteLogConfig    `yaml:"-"`
-	Syslog   RemoteSyslogConfig `yaml:"syslog"`
+	Dir      string                              `yaml:"dir"`
+	Level    string                              `yaml:"level"`
+	Compress bool                                `yaml:"compress"`
+	Custom   string                              `yaml:"custom"`
+	Rotate   string                              `yaml:"rotate"`
+	Keep     string                              `yaml:"keep"`
+	Defaults LogDefaultsConfig                   `yaml:"-"`
+	Access   LogFileConfig                       `yaml:"access"`
+	Server   LogFileConfig                       `yaml:"server"`
+	Error    LogFileConfig                       `yaml:"error"`
+	Audit    LogFileConfig                       `yaml:"audit"`
+	Security LogFileConfig                       `yaml:"security"`
+	Debug    LogFileConfig                       `yaml:"debug"`
+	Protocol map[string]map[string]LogFileConfig `yaml:"protocol"`
+	Remote   RemoteLogConfig                     `yaml:"-"`
+	Syslog   RemoteSyslogConfig                  `yaml:"syslog"`
 }
 
 type RemoteLogConfig struct {
@@ -1315,9 +1316,10 @@ type WebSecurityConfig struct {
 }
 
 var (
-	current    *ServerConfig
-	mu         sync.RWMutex
-	configPath string
+	current                *ServerConfig
+	mu                     sync.RWMutex
+	configPath             string
+	unsafeProtocolFilename = regexp.MustCompile(`[\\/\x00-\x1f\x7f]`)
 )
 
 // DefaultConfig returns the default configuration
@@ -1428,14 +1430,27 @@ func DefaultConfig() *ServerConfig {
 				Rotate:   "weekly,50MB",
 				Keep:     "none",
 				Defaults: LogDefaultsConfig{Rotate: "weekly,50MB", Keep: "none"},
-				Access:   LogFileConfig{Format: "apache", Rotate: "monthly"},
-				Server:   LogFileConfig{Format: "text"},
-				Error:    LogFileConfig{Format: "text"},
+				Access:   LogFileConfig{Filename: "access.log", Format: "apache", Rotate: "monthly"},
+				Server:   LogFileConfig{Filename: "server.log", Format: "text"},
+				Error:    LogFileConfig{Filename: "error.log", Format: "text"},
 				Audit: LogFileConfig{Enabled: true, Format: "json", Rotate: "daily", Events: map[string]bool{
 					"configuration": true, "security": true, "backup": true, "server": true,
-				}, IncludeUserAgent: true},
-				Security: LogFileConfig{Format: "fail2ban"},
-				Debug:    LogFileConfig{Format: "text"},
+				}, IncludeUserAgent: true, Filename: "audit.log"},
+				Security: LogFileConfig{Filename: "security.log", Format: "fail2ban"},
+				Debug:    LogFileConfig{Filename: "debug.log", Format: "text"},
+				Protocol: map[string]map[string]LogFileConfig{
+					"tor": {
+						"access": {Filename: "tor-access.log", Format: "text"},
+						"daemon": {Filename: "tor.log", Format: "text"},
+						"error":  {Filename: "tor-error.log", Format: "text"},
+					},
+					"i2p": {
+						"access": {Filename: "i2pd-access.log", Format: "text"},
+						"daemon": {Filename: "i2pd.log", Format: "text"},
+						"error":  {Filename: "i2pd-error.log", Format: "text"},
+					},
+					"email": {"delivery": {Filename: "mail.log", Format: "text"}},
+				},
 				Remote: RemoteLogConfig{
 					Loki:   LokiLogConfig{Auth: LokiLogAuthConfig{Type: "none"}, Labels: map[string]string{"service": "zipcodes"}, BatchSize: 1000, FlushInterval: "1s", QueueCapacity: 10000},
 					Syslog: RemoteSyslogConfig{Transport: "udp", AppName: "zipcodes", Facility: "user", QueueCapacity: 10000, TLSVerifyPeer: true},
@@ -4022,7 +4037,9 @@ func validateLoggingConfig(logs, defaults *LoggingConfig) {
 			logConfigValidationWarning("Warning: invalid log.audit.type; audit log format must be json")
 			file.Format = "json"
 		}
-		if file.Filename != "" && filepath.Base(file.Filename) != file.Filename {
+		if file.Filename == "" {
+			file.Filename = fallback.Filename
+		} else if filepath.Base(file.Filename) != file.Filename {
 			logConfigValidationWarning("Warning: invalid log.%s.file; using default", name)
 			file.Filename = fallback.Filename
 		}
@@ -4038,7 +4055,7 @@ func validateLoggingConfig(logs, defaults *LoggingConfig) {
 			file.Events = fallback.Events
 		}
 	}
-	validate("access", &logs.Access, defaults.Access, []string{"apache", "nginx", "json", "custom"})
+	validate("access", &logs.Access, defaults.Access, []string{"apache", "apache_common", "nginx", "json", "custom"})
 	if logs.Access.Format == "custom" && logs.Defaults.Custom == "" {
 		logConfigValidationWarning("Warning: invalid log.custom; custom access format is empty, using apache")
 		logs.Access.Format = defaults.Access.Format
@@ -4048,10 +4065,89 @@ func validateLoggingConfig(logs, defaults *LoggingConfig) {
 	validate("audit", &logs.Audit, defaults.Audit, []string{"json"})
 	validate("security", &logs.Security, defaults.Security, []string{"fail2ban", "syslog", "cef", "json", "text"})
 	validate("debug", &logs.Debug, defaults.Debug, []string{"text", "json"})
+	validateProtocolLogConfig(logs, defaults)
 	validateRemoteLoggingConfig(logs, defaults)
 	logs.Custom = logs.Defaults.Custom
 	logs.Rotate = logs.Defaults.Rotate
 	logs.Keep = logs.Defaults.Keep
+}
+
+func validateProtocolLogConfig(logs, defaults *LoggingConfig) {
+	if logs.Protocol == nil {
+		logs.Protocol = make(map[string]map[string]LogFileConfig, len(defaults.Protocol))
+	}
+	for service, streams := range logs.Protocol {
+		defaultStreams, knownService := defaults.Protocol[service]
+		if !knownService {
+			logConfigValidationWarning("Warning: unknown log.protocol.%s; ignoring protocol log settings", service)
+			delete(logs.Protocol, service)
+			continue
+		}
+		for stream, file := range streams {
+			fallback, knownStream := defaultStreams[stream]
+			if !knownStream {
+				logConfigValidationWarning("Warning: unknown log.protocol.%s.%s; ignoring protocol log settings", service, stream)
+				delete(streams, stream)
+				continue
+			}
+			if file.Filename == "" || filepath.Base(file.Filename) != file.Filename || file.Filename == "." || file.Filename == ".." || unsafeProtocolFilename.MatchString(file.Filename) {
+				logConfigValidationWarning("Warning: invalid log.protocol.%s.%s.file; using default", service, stream)
+				file.Filename = fallback.Filename
+			}
+			file.Format = strings.ToLower(strings.TrimSpace(file.Format))
+			if file.Format == "" {
+				file.Format = fallback.Format
+			}
+			if file.Format != "text" {
+				logConfigValidationWarning("Warning: invalid log.protocol.%s.%s.type %q; using default", service, stream, file.Format)
+				file.Format = fallback.Format
+			}
+			streams[stream] = file
+		}
+	}
+	for service, defaultsForService := range defaults.Protocol {
+		streams, exists := logs.Protocol[service]
+		if !exists {
+			streams = make(map[string]LogFileConfig, len(defaultsForService))
+			logs.Protocol[service] = streams
+		}
+		for stream, fallback := range defaultsForService {
+			if _, exists := streams[stream]; !exists {
+				streams[stream] = fallback
+			}
+		}
+	}
+	used := map[string]string{
+		logs.Access.Filename: "access", logs.Server.Filename: "server", logs.Error.Filename: "error",
+		logs.Audit.Filename: "audit", logs.Security.Filename: "security", logs.Debug.Filename: "debug",
+	}
+	services := make([]string, 0, len(defaults.Protocol))
+	for service := range defaults.Protocol {
+		services = append(services, service)
+	}
+	sort.Strings(services)
+	for _, service := range services {
+		streams := logs.Protocol[service]
+		streamNames := make([]string, 0, len(defaults.Protocol[service]))
+		for stream := range defaults.Protocol[service] {
+			streamNames = append(streamNames, stream)
+		}
+		sort.Strings(streamNames)
+		for _, stream := range streamNames {
+			file, exists := streams[stream]
+			if !exists {
+				continue
+			}
+			key := "protocol." + service + "." + stream
+			fallback := defaults.Protocol[service][stream]
+			if owner, duplicate := used[file.Filename]; duplicate && owner != key {
+				logConfigValidationWarning("Warning: log.protocol.%s.%s.file duplicates %s.file; using %q", service, stream, owner, fallback.Filename)
+				file.Filename = fallback.Filename
+			}
+			used[file.Filename] = key
+			streams[stream] = file
+		}
+	}
 }
 
 func validateRemoteLoggingConfig(logs, defaults *LoggingConfig) {

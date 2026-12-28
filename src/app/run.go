@@ -58,6 +58,7 @@ type RunConfig struct {
 	SchedulerTask     string
 	ZipcodeData       []byte
 	Listen            func(network, address string) (net.Listener, error)
+	InitializeGeoIP   func(string) error
 	PreboundListeners []net.Listener
 	// Handler, Listener, and Ready support isolated lifecycle tests.
 	Handler  http.Handler

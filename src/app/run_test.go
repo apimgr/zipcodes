@@ -272,6 +272,7 @@ func TestRunRuntimeDegradesAfterPGPLockFailureAndShutsDownWithCanceledContext(t 
 			CommitID:          "test",
 			BuildDate:         "2026-01-01T00:00:00Z",
 			ZipcodeData:       zipcodeData,
+			InitializeGeoIP:   func(string) error { return nil },
 			Listen: func(network, address string) (net.Listener, error) {
 				listener, listenErr := net.Listen(network, address)
 				if listenErr == nil {
@@ -421,6 +422,7 @@ func TestRunRuntimeDegradesAfterHMACRotationFailure(t *testing.T) {
 			CommitID:          "test",
 			BuildDate:         "2026-01-01T00:00:00Z",
 			ZipcodeData:       zipcodeData,
+			InitializeGeoIP:   func(string) error { return nil },
 			Listen: func(network, address string) (net.Listener, error) {
 				listener, listenErr := net.Listen(network, address)
 				if listenErr == nil {
@@ -534,6 +536,7 @@ func TestRunRuntimeKeepsUnparseableSecretsUnavailable(t *testing.T) {
 			CommitID:          "test",
 			BuildDate:         "2026-01-01T00:00:00Z",
 			ZipcodeData:       zipcodeData,
+			InitializeGeoIP:   func(string) error { return nil },
 			Listen: func(network, address string) (net.Listener, error) {
 				listener, listenErr := net.Listen(network, address)
 				if listenErr == nil {

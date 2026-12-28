@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/apimgr/zipcodes/src/common/i18n"
+	"github.com/apimgr/zipcodes/src/logging"
 	embedded "github.com/apimgr/zipcodes/src/server/template/email"
 )
 
@@ -173,6 +174,7 @@ func (m *Manager) Reload(ctx context.Context, cfg Config) Status {
 	if s.Configured {
 		if err := m.transport.Check(ctx, cfg.SMTP); err != nil {
 			s.Reason = "SMTP connection check failed"
+			logging.Record("protocol.email.delivery", []byte("SMTP connection check failed"))
 			if m.log != nil {
 				m.log.Warn("email features disabled: SMTP connection check failed", "host", cfg.SMTP.Host, "port", cfg.SMTP.Port)
 			}
@@ -245,7 +247,12 @@ func (m *Manager) notify(ctx context.Context, template, recipient, replyTo strin
 			return err
 		}
 	}
-	return m.transport.Send(ctx, cfg.SMTP, cfg.Sender.Email, recipient, message)
+	if err := m.transport.Send(ctx, cfg.SMTP, cfg.Sender.Email, recipient, message); err != nil {
+		logging.Record("protocol.email.delivery", []byte("SMTP delivery failed"))
+		return err
+	}
+	logging.Record("protocol.email.delivery", []byte("SMTP delivery succeeded"))
+	return nil
 }
 
 func addMIMEAttachment(message []byte, filename string, attachment []byte) ([]byte, error) {

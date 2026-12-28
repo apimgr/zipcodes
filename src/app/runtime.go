@@ -328,6 +328,18 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	if pendingStateErr != nil {
 		runtimeFatalExit(70, "inspect pending update state: %v", pendingStateErr)
 	}
+	if pendingState {
+		auditFilename := earlyStartup.AuditFile
+		if cfg != nil {
+			configured := strings.TrimSpace(cfg.Server.Logs.Audit.Filename)
+			if configured != "" && filepath.Base(configured) == configured && !strings.ContainsAny(configured, "\\/\x00") {
+				auditFilename = configured
+			}
+		}
+		if err := verifyAuditAppendTarget(filepath.Join(*logsDir, auditFilename)); err != nil {
+			runtimeFatalExit(70, "pending update recovery requires an existing audit log that can be safely opened for append: %v", err)
+		}
+	}
 	if pendingState && attemptVersion == "" {
 		consumed, consumeErr := installer.ConsumePendingAttempt()
 		if consumeErr != nil {
@@ -1110,7 +1122,11 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	}
 
 	// GeoIP is always active; unavailable datasets degrade enrichment only.
-	if err := InitializeGeoIP(*dataDir); err != nil {
+	initializeGeoIP := runConfig.InitializeGeoIP
+	if initializeGeoIP == nil {
+		initializeGeoIP = InitializeGeoIP
+	}
+	if err := initializeGeoIP(*dataDir); err != nil {
 		log.Printf("Warning: GeoIP initialization is degraded: %v", err)
 		if geoip.GetInstance() == nil {
 			log.Println("GeoIP features will be unavailable")
@@ -1706,6 +1722,7 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 				srv.SetTorState(true, "starting", "")
 				started, startErr := overlay.StartTor(torCtx, TorConfigFromConfig(current.Tor), overlay.Paths{Config: *configDir, Data: *dataDir, Logs: *logsDir})
 				if startErr != nil {
+					logging.Record("protocol.tor.error", []byte("Tor service startup failed: "+startErr.Error()))
 					if errors.Is(startErr, overlay.ErrTorUnavailable) {
 						log.Printf("INFO: Tor binary not found, hidden service disabled")
 						srv.SetTorState(false, "disabled", "")
@@ -1728,7 +1745,7 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 				torMu.Unlock()
 				srv.SetTorService(service)
 				backendHTTPServer = &http.Server{
-					Addr: service.BackendListener().Addr().String(), Handler: srv.Router(),
+					Addr: service.BackendListener().Addr().String(), Handler: server.TorBackendHandler(srv.Router()),
 					ReadTimeout:  ParseConfigDuration(current.Server.Limits.ReadTimeout, 30*time.Second),
 					WriteTimeout: ParseConfigDuration(current.Server.Limits.WriteTimeout, 30*time.Second),
 					IdleTimeout:  ParseConfigDuration(current.Server.Limits.IdleTimeout, 120*time.Second),
@@ -1738,6 +1755,7 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 				torMu.Unlock()
 				go func(server *http.Server, active *overlay.TorService) {
 					if err := server.Serve(active.BackendListener()); err != nil && err != http.ErrServerClosed && !errors.Is(err, net.ErrClosed) {
+						logging.Record("protocol.tor.error", []byte("Tor HTTP backend failed: "+err.Error()))
 						log.Printf("Tor backend server error: %v", err)
 						srv.SetTorState(true, "unavailable", "")
 					}
@@ -1841,6 +1859,7 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 					OutboundQuantity: 5, SignatureType: 7, BootstrapTimeout: 300,
 				}, overlay.Paths{Config: *configDir, Data: *dataDir, Logs: *logsDir})
 				if startErr != nil {
+					logging.Record("protocol.i2p.error", []byte("I2P service startup failed: "+startErr.Error()))
 					state := "error"
 					if errors.Is(startErr, overlay.ErrNoProvider) {
 						state = "no_provider"
@@ -1865,11 +1884,13 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 				}
 				go func(httpServer *http.Server, active *overlay.I2PService) {
 					if err := httpServer.Serve(active.BackendListener()); err != nil && err != http.ErrServerClosed && !errors.Is(err, net.ErrClosed) {
+						logging.Record("protocol.i2p.error", []byte("I2P HTTP backend failed: "+err.Error()))
 						log.Printf("I2P backend server error: %v", err)
 						srv.SetI2PState(true, string(active.Provider()), "error", "")
 					}
 				}(backendHTTPServer, service)
 				if err := service.StartForward(); err != nil {
+					logging.Record("protocol.i2p.error", []byte("I2P forwarding failed: "+err.Error()))
 					log.Printf("WARN: I2P forwarding unavailable: %v", err)
 					srv.SetI2PState(true, string(service.Provider()), "error", "")
 					stopService()
@@ -2298,6 +2319,12 @@ func configureLogging(directory string, cfg *config.ServerConfig, runConfig RunC
 		"audit":    defaultFile(serverLogs.Audit, "json", serverLogs.Audit.Enabled, true),
 		"security": defaultFile(serverLogs.Security, "fail2ban", true, false),
 		"debug":    defaultFile(serverLogs.Debug, "text", serverLogs.Debug.Enabled, false),
+	}
+	for service, streams := range serverLogs.Protocol {
+		for stream, file := range streams {
+			kind := "protocol." + service + "." + stream
+			files[kind] = defaultFile(file, "text", true, false)
+		}
 	}
 	return logging.Configure(directory, logging.Config{Level: level, SystemMode: paths.IsSystemMode(), Defaults: logging.FileConfig{Rotate: defaultRotate, Keep: defaultKeep, Custom: serverLogs.Defaults.Custom}, Files: files, Remote: remoteLoggingConfig(cfg, configDir)})
 }

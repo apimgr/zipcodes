@@ -2397,14 +2397,11 @@ func (db *DB) CompleteScheduledTaskRun(name, owner string, started, finished tim
 		if err != nil {
 			return err
 		}
-		if runErr != nil {
-			return stageAuditOutbox(ctx, tx, scheduledTaskAuditEvent(name, status, finished.Sub(started).Milliseconds(), runErr))
-		}
-		return nil
+		return stageAuditOutbox(ctx, tx, scheduledTaskAuditEvent(name, status, finished.Sub(started).Milliseconds(), runErr))
 	}); err != nil {
 		return err
 	}
-	if !completed || runErr == nil {
+	if !completed {
 		return nil
 	}
 	return db.FlushAuditOutbox(ctx)

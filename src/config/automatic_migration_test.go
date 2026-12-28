@@ -574,8 +574,8 @@ func TestMigrateLegacyConfigurationMappings(t *testing.T) {
 	if got, ok := nestedValue(values, "server", "ssl", "enabled"); !ok || got != false {
 		t.Fatalf("SSL enabled = %v, want unchanged false", got)
 	}
-	if got, ok := nestedValue(values, "log", "access", "type"); !ok || got != "common" {
-		t.Fatalf("legacy access format = %v", got)
+	if got, ok := nestedValue(values, "log", "access", "type"); !ok || got != "apache_common" {
+		t.Fatalf("legacy access format = %v, want apache_common", got)
 	}
 	if got, ok := nestedValue(values, "server", "privacy", "consent", "message"); !ok || got != "Consent" {
 		t.Fatalf("consent message = %v", got)
@@ -614,7 +614,7 @@ func TestLegacyKeyTableMappingsPreserveValues(t *testing.T) {
 	}{
 		{name: "server web", input: "server:\n  web:\n    ui:\n      theme: dark\n", wantPath: []string{"web", "ui", "theme"}, wantValue: "dark"},
 		{name: "server logging level", input: "server:\n  logging:\n    level: debug\n", wantPath: []string{"log", "level"}, wantValue: "debug"},
-		{name: "server logging access format", input: "server:\n  logging:\n    access_format: common\n", wantPath: []string{"log", "access", "type"}, wantValue: "common"},
+		{name: "server logging access format", input: "server:\n  logging:\n    access_format: common\n", wantPath: []string{"log", "access", "type"}, wantValue: "apache_common"},
 		{name: "server cookie consent message", input: "server:\n  web:\n    cookie_consent:\n      message: Legacy consent\n", wantPath: []string{"server", "privacy", "consent", "message"}, wantValue: "Legacy consent"},
 		{name: "server cookie consent policy", input: "server:\n  web:\n    cookie_consent:\n      policy_url: /legacy-policy\n", wantPath: []string{"server", "privacy", "consent", "policy", "url"}, wantValue: "/legacy-policy"},
 		{name: "legacy security header HSTS", input: "server:\n  security_headers:\n    hsts: false\n", wantPath: []string{"web", "hsts", "enabled"}, wantValue: false},

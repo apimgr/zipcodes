@@ -19,6 +19,17 @@ func TestRewriteMySQLSQLAdaptsApplicationStatements(t *testing.T) {
 	}
 }
 
+func TestRewriteMySQLSQLUsesWideDateTimeColumns(t *testing.T) {
+	query := `CREATE TABLE IF NOT EXISTS metadata (created_at TIMESTAMP NOT NULL, expires_at TIMESTAMP)`
+	got := rewriteDatabaseDialect(query, true, false, true)
+	if !strings.Contains(got, "created_at DATETIME NOT NULL") || !strings.Contains(got, "expires_at DATETIME") {
+		t.Fatalf("rewritten MySQL timestamp columns = %q", got)
+	}
+	if strings.Contains(strings.ToUpper(got), "TIMESTAMP") {
+		t.Fatalf("rewritten MySQL schema retained TIMESTAMP: %q", got)
+	}
+}
+
 func TestRewriteMSSQLStatements(t *testing.T) {
 	for input, expected := range map[string]string{
 		`CREATE TABLE IF NOT EXISTS dataset_metadata (id INTEGER PRIMARY KEY AUTOINCREMENT, value BLOB, created_at DATETIME)`: `IF OBJECT_ID(N'dbo.srv_dataset_metadata', N'U') IS NULL CREATE TABLE dbo.srv_dataset_metadata (id BIGINT IDENTITY(1,1) PRIMARY KEY, value VARBINARY(MAX), created_at DATETIME2)`,

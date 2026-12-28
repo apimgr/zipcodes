@@ -56,6 +56,77 @@ func TestAccessLogSuppressesSuccessfulHealthAndKeepsFailures(t *testing.T) {
 	}
 }
 
+func TestOverlayRequestWritesProtocolAccessAndErrorRecords(t *testing.T) {
+	directory := t.TempDir()
+	manager, err := logging.Configure(directory, logging.Config{Files: map[string]logging.FileConfig{
+		"access":              {Filename: "access.log", Format: "apache", Enabled: true},
+		"protocol.i2p.access": {Filename: "i2pd-access.log", Format: "text", Enabled: true},
+		"protocol.i2p.error":  {Filename: "i2pd-error.log", Format: "text", Enabled: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodGet, "http://visitor.i2p/private?token=secret-value", nil)
+	request.Header.Set("X-Request-ID", "6a5c6d12-25ab-47aa-a9df-6a4eb8b7b6aa")
+	handler := I2PBackendHandler(accessLogMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unavailable", http.StatusBadGateway)
+	})))
+	handler.ServeHTTP(httptest.NewRecorder(), request)
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for file, want := range map[string][]string{
+		"access.log":      {"private?token=[redacted]"},
+		"i2pd-access.log": {"i2p access", "status=502", "6a5c6d12-25ab-47aa-a9df-6a4eb8b7b6aa"},
+		"i2pd-error.log":  {"i2p request failed", "status=502", "6a5c6d12-25ab-47aa-a9df-6a4eb8b7b6aa"},
+	} {
+		contents, err := os.ReadFile(filepath.Join(directory, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, value := range want {
+			if !strings.Contains(string(contents), value) {
+				t.Errorf("%s = %q; missing %q", file, contents, value)
+			}
+		}
+		if strings.Contains(string(contents), "secret-value") {
+			t.Errorf("%s contains a raw query secret: %q", file, contents)
+		}
+	}
+}
+
+func TestTorBackendRequestWritesProtocolAccessAndErrorRecords(t *testing.T) {
+	directory := t.TempDir()
+	manager, err := logging.Configure(directory, logging.Config{Files: map[string]logging.FileConfig{
+		"protocol.tor.access": {Filename: "tor-access.log", Format: "text", Enabled: true},
+		"protocol.tor.error":  {Filename: "tor-error.log", Format: "text", Enabled: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "http://example.onion/server/contact?token=secret-value", nil)
+	request.Header.Set("X-Request-ID", "6a5c6d12-25ab-47aa-a9df-6a4eb8b7b6ab")
+	handler := TorBackendHandler(accessLogMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "rejected", http.StatusForbidden)
+	})))
+	handler.ServeHTTP(httptest.NewRecorder(), request)
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for file, want := range map[string]string{
+		"tor-access.log": "tor access method=\"POST\" path=\"/server/contact?token=[redacted]\" status=403 bytes=",
+		"tor-error.log":  "tor request failed method=\"POST\" path=\"/server/contact?token=[redacted]\" status=403",
+	} {
+		contents, err := os.ReadFile(filepath.Join(directory, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(contents), want) || strings.Contains(string(contents), "secret-value") {
+			t.Errorf("%s = %q; want %q without raw query secret", file, contents, want)
+		}
+	}
+}
+
 func TestAccessLogRedactsSensitiveQueryValues(t *testing.T) {
 	directory := t.TempDir()
 	manager, err := logging.Configure(directory, logging.Config{Files: map[string]logging.FileConfig{
@@ -103,6 +174,7 @@ func TestAccessLogIncludesRequestIDInEveryFormat(t *testing.T) {
 		custom string
 	}{
 		{name: "apache", format: "apache"},
+		{name: "apache-common", format: "apache_common"},
 		{name: "nginx", format: "nginx"},
 		{name: "json", format: "json"},
 		{name: "custom-appended", format: "custom", custom: "{method} {path}"},
@@ -139,8 +211,12 @@ func TestAccessLogIncludesRequestIDInEveryFormat(t *testing.T) {
 				}
 				return
 			}
-			if !strings.Contains(line, "request_id="+requestID) {
-				t.Fatalf("%s access log omitted request ID: %s", test.name, line)
+			if test.format == "custom" {
+				if !strings.Contains(line, "request_id="+requestID) {
+					t.Fatalf("%s access log omitted request ID: %s", test.name, line)
+				}
+			} else if !strings.HasSuffix(strings.TrimSpace(line), `"`+requestID+`"`) {
+				t.Fatalf("%s access log omitted the final quoted request ID: %s", test.name, line)
 			}
 			if test.name == "custom-placeholder" && strings.Count(line, requestID) != 1 {
 				t.Fatalf("custom request ID placeholder was duplicated: %s", line)
@@ -168,7 +244,7 @@ func TestAccessLogEscapesQuotedFields(t *testing.T) {
 		t.Fatalf("escaped quoted field = %q", got)
 	}
 
-	for _, format := range []string{"apache", "nginx"} {
+	for _, format := range []string{"apache", "apache_common", "nginx"} {
 		t.Run(format, func(t *testing.T) {
 			directory := t.TempDir()
 			manager, err := logging.Configure(directory, logging.Config{Files: map[string]logging.FileConfig{
@@ -200,7 +276,7 @@ func TestAccessLogEscapesQuotedFields(t *testing.T) {
 			if strings.Contains(line, `q="quoted"`) {
 				t.Fatalf("access log retained an unescaped quote: %q", line)
 			}
-			if format == "apache" {
+			if format == "apache" || format == "nginx" {
 				userAgentField := `"` + escapeAccessQuoted(request.UserAgent()) + `"`
 				if !strings.Contains(line, userAgentField) {
 					t.Fatalf("Apache access log did not escape user-agent: %q (want %q)", line, userAgentField)

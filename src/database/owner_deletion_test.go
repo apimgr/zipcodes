@@ -223,10 +223,14 @@ func TestScheduledRunAuditUsesDurableOutbox(t *testing.T) {
 		}
 	}
 	console := logging.ConfigureConsole(logging.Config{Level: "info"})
-	if err := db.RecordScheduledTaskRun("recorded", now, now.Add(time.Second), nil); err != nil {
-		t.Fatalf("RecordScheduledTaskRun() error = %v, want successful task log without audit sink", err)
+	acquired, err := db.BeginScheduledTaskRun("recorded", "node:test:0", now, time.Hour)
+	if err != nil || !acquired {
+		t.Fatalf("BeginScheduledTaskRun(success) acquired=%t err=%v", acquired, err)
 	}
-	acquired, err := db.BeginScheduledTaskRun("leased", "node:test:1", now.Add(time.Minute), time.Hour)
+	if err := db.CompleteScheduledTaskRun("recorded", "node:test:0", now, now.Add(time.Second), nil); !errors.Is(err, logging.ErrAuditUnavailable) {
+		t.Fatalf("CompleteScheduledTaskRun(success) error = %v, want unavailable audit sink", err)
+	}
+	acquired, err = db.BeginScheduledTaskRun("leased", "node:test:1", now.Add(time.Minute), time.Hour)
 	if err != nil || !acquired {
 		t.Fatalf("BeginScheduledTaskRun() acquired=%t err=%v", acquired, err)
 	}
@@ -237,8 +241,8 @@ func TestScheduledRunAuditUsesDurableOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	var pending int
-	if err := db.conn.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM audit_outbox`).Scan(&pending); err != nil || pending != 1 {
-		t.Fatalf("pending scheduler audit rows = %d, %v; want one failed-task event", pending, err)
+	if err := db.conn.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM audit_outbox`).Scan(&pending); err != nil || pending != 2 {
+		t.Fatalf("pending scheduler audit rows = %d, %v; want success and failure events", pending, err)
 	}
 	logDir := t.TempDir()
 	manager, err := logging.Configure(logDir, logging.Config{Files: map[string]logging.FileConfig{
@@ -257,8 +261,8 @@ func TestScheduledRunAuditUsesDurableOutbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(audit), `"event":"scheduler.task_succeeded"`) || strings.Count(string(audit), `"event":"scheduler.task_failed"`) != 1 {
-		t.Fatalf("scheduler audit should contain only the failed-task event: %s", audit)
+	if strings.Count(string(audit), `"event":"scheduler.task_succeeded"`) != 1 || strings.Count(string(audit), `"event":"scheduler.task_failed"`) != 1 {
+		t.Fatalf("scheduler audit should contain one success and one failure event: %s", audit)
 	}
 	if err := db.conn.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM audit_outbox`).Scan(&pending); err != nil || pending != 0 {
 		t.Fatalf("pending scheduler audit rows after recovery = %d, %v", pending, err)

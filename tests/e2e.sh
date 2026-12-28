@@ -90,7 +90,7 @@ build_container_name="${project_name}-${build_container_suffix}"
 # shellcheck disable=SC2016
 timeout -k 30 "${E2E_BUILD_TIMEOUT:-3600}" docker run --rm --no-healthcheck --name "$build_container_name" \
   --memory="${E2E_BUILD_MEM:-4g}" --cpus="${E2E_BUILD_CPUS:-2}" --cpu-shares="${E2E_BUILD_CPU_SHARES:-256}" \
-  -v "$project_dir:/app" -v "$project_tmp_dir:/project-tmp" -v "$go_cache:/usr/local/share/go/pkg/mod" -v "$go_build:/usr/local/share/go/cache" \
+  -v "$project_dir:/app:ro" -v "$project_tmp_dir:/project-tmp" -v "$go_cache:/usr/local/share/go/pkg/mod" -v "$go_build:/usr/local/share/go/cache" \
   -w /app -e PROJECT_TMP_DIR=/project-tmp -e GOMODCACHE=/usr/local/share/go/pkg/mod -e GOCACHE=/usr/local/share/go/cache -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false -e PROJECT_NAME="$project_name" -e BUILD_BIN_DIR="/project-tmp/$build_bin_dir" \
   casjaysdev/go:latest sh -c '
     set -eu
