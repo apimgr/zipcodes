@@ -960,6 +960,62 @@ func validCSSLayer(layer string) bool {
 	}
 }
 
+func cssLayerDeclarationViolations(source []byte, wantedLayer, wantedSelector string, required map[string]string) []cssMediaViolation {
+	parser := css.NewParser(parse.NewInput(bytes.NewReader(source)), false)
+	layer := ""
+	layerStack := make([]string, 0, 4)
+	selectors := make([]string, 0, 2)
+	found := make(map[string]bool, len(required))
+	layerLine := 1
+	for {
+		grammar, _, value := parser.Next()
+		if grammar == css.ErrorGrammar {
+			break
+		}
+		switch grammar {
+		case css.BeginAtRuleGrammar:
+			layerStack = append(layerStack, layer)
+			atRule := strings.ToLower(strings.TrimSpace(string(value) + cssTokensString(parser.Values())))
+			if strings.HasPrefix(atRule, "@layer ") {
+				layer = strings.TrimSpace(strings.TrimPrefix(atRule, "@layer "))
+				if layer == wantedLayer {
+					layerLine = sourceLine(source, parser.Offset())
+				}
+			}
+		case css.EndAtRuleGrammar:
+			if len(layerStack) > 0 {
+				layer = layerStack[len(layerStack)-1]
+				layerStack = layerStack[:len(layerStack)-1]
+			}
+		case css.BeginRulesetGrammar:
+			selectors = append(selectors, strings.TrimSpace(string(value)+cssTokensString(parser.Values())))
+		case css.EndRulesetGrammar:
+			if len(selectors) > 0 {
+				selectors = selectors[:len(selectors)-1]
+			}
+		case css.DeclarationGrammar, css.CustomPropertyGrammar:
+			if layer != wantedLayer || len(selectors) == 0 || !cssSelectorListContains(selectors[len(selectors)-1], wantedSelector) {
+				continue
+			}
+			property := strings.ToLower(strings.TrimSpace(string(value)))
+			if required[property] == strings.ToLower(strings.TrimSpace(cssTokensString(parser.Values()))) {
+				found[property] = true
+			}
+		}
+	}
+
+	violations := make([]cssMediaViolation, 0, len(required))
+	for property, value := range required {
+		if !found[property] {
+			violations = append(violations, cssMediaViolation{
+				line:    layerLine,
+				message: fmt.Sprintf("%s layer must set %s: %s on selector %s", wantedLayer, property, value, wantedSelector),
+			})
+		}
+	}
+	return violations
+}
+
 func containsCSSIDSelector(selector string) bool {
 	bracketDepth := 0
 	var quote rune
@@ -1019,6 +1075,44 @@ func TestCSSRulesetGateChecksEmptyRules(t *testing.T) {
 				t.Fatalf("cssRulesetViolations(%q, %q) returned %d violations, want %d", test.layer, test.selector, got, test.want)
 			}
 		})
+	}
+}
+
+func TestCSSResetLayerResetsBoxSizingMarginAndPadding(t *testing.T) {
+	common, err := staticFiles.ReadFile("static/css/common.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	required := map[string]string{
+		"box-sizing": "border-box",
+		"margin":     "0",
+		"padding":    "0",
+	}
+	if violations := cssLayerDeclarationViolations(common, "reset", "*", required); len(violations) != 0 {
+		t.Fatalf("embedded reset layer violates the CSS contract: %+v", violations)
+	}
+	valid := []byte("@layer reset { *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; } }")
+	for _, test := range []struct {
+		name string
+		css  []byte
+		want string
+	}{
+		{name: "missing box sizing", css: []byte("@layer reset { *, *::before, *::after { margin: 0; padding: 0; } }"), want: "reset layer must set box-sizing: border-box"},
+		{name: "missing margin reset", css: []byte("@layer reset { *, *::before, *::after { box-sizing: border-box; padding: 0; } }"), want: "reset layer must set margin: 0"},
+		{name: "missing padding reset", css: []byte("@layer reset { *, *::before, *::after { box-sizing: border-box; margin: 0; } }"), want: "reset layer must set padding: 0"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			violations := cssLayerDeclarationViolations(test.css, "reset", "*", required)
+			for _, violation := range violations {
+				if strings.Contains(violation.message, test.want) {
+					return
+				}
+			}
+			t.Fatalf("reset gate did not report %q: %+v", test.want, violations)
+		})
+	}
+	if violations := cssLayerDeclarationViolations(valid, "reset", "*", required); len(violations) != 0 {
+		t.Fatalf("valid reset layer was rejected: %+v", violations)
 	}
 }
 
