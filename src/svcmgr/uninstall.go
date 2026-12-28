@@ -122,25 +122,16 @@ func UninstallWithPaths(targets UninstallPaths, languages ...string) error {
 		return fmt.Errorf("%s", serviceMessage(language, "service_uninstall_cancelled", nil))
 	}
 
-	pathsToRemove := make([]string, 0, 7)
-	for _, target := range []string{targets.Config, targets.Data, targets.Database, targets.Cache, targets.Logs, targets.Backup, targets.PID} {
-		if strings.TrimSpace(target) == "" {
-			continue
-		}
-		path, err := safeUninstallPath(target)
-		if err != nil {
-			return err
-		}
-		pathsToRemove = append(pathsToRemove, path)
+	pathsToRemove, err := uninstallPathsToRemove(targets)
+	if err != nil {
+		return err
 	}
 	createdAccount := serviceAccountWasCreated()
 	if err := uninstallServiceManager(language); err != nil {
 		return err
 	}
-	for _, path := range pathsToRemove {
-		if err := os.RemoveAll(path); err != nil {
-			return fmt.Errorf("remove service data %s: %w", path, err)
-		}
+	if err := removeUninstallPaths(pathsToRemove); err != nil {
+		return err
 	}
 	if createdAccount && installRoot == string(filepath.Separator) && (runtime.GOOS == "linux" || runtime.GOOS == "darwin" || runtime.GOOS == "freebsd") {
 		if err := removeServiceAccount(); err != nil {
@@ -151,6 +142,45 @@ func UninstallWithPaths(targets UninstallPaths, languages ...string) error {
 		return fmt.Errorf("remove service account marker: %w", err)
 	}
 	fmt.Println(serviceMessage(language, "service_uninstalled_delete_binary", map[string]any{"binary_path": GetBinaryPath()}))
+	return nil
+}
+
+func uninstallPathsToRemove(targets UninstallPaths) ([]string, error) {
+	pathsToRemove := make([]string, 0, 14)
+	seen := make(map[string]struct{}, 14)
+	for _, target := range []string{targets.Config, targets.Data, targets.Database, targets.Cache, targets.Logs, targets.Backup, targets.PID} {
+		if strings.TrimSpace(target) == "" {
+			continue
+		}
+		path, err := safeUninstallPath(target)
+		if err != nil {
+			return nil, err
+		}
+		resolved, err := paths.ResolveAppFileTarget(path)
+		if err != nil {
+			return nil, fmt.Errorf("resolve uninstall path %s: %w", path, err)
+		}
+		resolved, err = safeUninstallPath(resolved)
+		if err != nil {
+			return nil, err
+		}
+		for _, candidate := range []string{resolved, path} {
+			if _, exists := seen[candidate]; exists {
+				continue
+			}
+			seen[candidate] = struct{}{}
+			pathsToRemove = append(pathsToRemove, candidate)
+		}
+	}
+	return pathsToRemove, nil
+}
+
+func removeUninstallPaths(pathsToRemove []string) error {
+	for _, path := range pathsToRemove {
+		if err := os.RemoveAll(path); err != nil {
+			return fmt.Errorf("remove service data %s: %w", path, err)
+		}
+	}
 	return nil
 }
 

@@ -10,6 +10,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -1388,5 +1389,86 @@ func TestUserServiceActiveUsesOnlyActiveUserManagers(t *testing.T) {
 	serviceEUID = func() int { return 0 }
 	if UserServiceActive() {
 		t.Fatal("root service manager was treated as a user service")
+	}
+}
+
+func TestUninstallRemovesResolvedTargetsWithoutFollowingNestedLinks(t *testing.T) {
+	root := t.TempDir()
+	dataTarget := filepath.Join(root, "data-target")
+	if err := os.Mkdir(dataTarget, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	nestedTarget := filepath.Join(root, "external")
+	if err := os.Mkdir(nestedTarget, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	nestedFile := filepath.Join(nestedTarget, "keep.txt")
+	if err := os.WriteFile(nestedFile, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(nestedTarget, filepath.Join(dataTarget, "nested-link")); err != nil {
+		t.Fatal(err)
+	}
+	dataLink := filepath.Join(root, "data-link")
+	if err := os.Symlink(dataTarget, dataLink); err != nil {
+		t.Fatal(err)
+	}
+
+	databaseTarget := filepath.Join(root, "database-target", "server.db")
+	if err := os.Mkdir(filepath.Dir(databaseTarget), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(databaseTarget, []byte("database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	databaseLink := filepath.Join(root, "server.db")
+	if err := os.Symlink(databaseTarget, databaseLink); err != nil {
+		t.Fatal(err)
+	}
+
+	pathsToRemove, err := uninstallPathsToRemove(UninstallPaths{Data: dataLink, Database: databaseLink})
+	if err != nil {
+		t.Fatalf("uninstallPathsToRemove() error = %v", err)
+	}
+	for _, want := range []string{dataTarget, dataLink, databaseTarget, databaseLink} {
+		if !slices.Contains(pathsToRemove, want) {
+			t.Errorf("uninstall paths %q do not include %q", pathsToRemove, want)
+		}
+	}
+	if err := removeUninstallPaths(pathsToRemove); err != nil {
+		t.Fatalf("removeUninstallPaths() error = %v", err)
+	}
+	for _, removed := range []string{dataTarget, dataLink, databaseTarget, databaseLink} {
+		if _, err := os.Lstat(removed); !os.IsNotExist(err) {
+			t.Errorf("uninstall retained %q: %v", removed, err)
+		}
+	}
+	if data, err := os.ReadFile(nestedFile); err != nil || string(data) != "keep" {
+		t.Fatalf("nested symlink target was removed or changed: data=%q err=%v", data, err)
+	}
+}
+
+func TestUninstallRejectsResolvedProtectedPathTarget(t *testing.T) {
+	root := t.TempDir()
+	oldInstallRoot := installRoot
+	installRoot = root
+	t.Cleanup(func() { installRoot = oldInstallRoot })
+	target := filepath.Join(root, "etc")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "config-link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := uninstallPathsToRemove(UninstallPaths{Config: link}); err == nil {
+		t.Fatal("uninstallPathsToRemove() accepted a symlink target covering a protected path")
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("protected symlink changed: info=%v err=%v", info, err)
+	}
+	if info, err := os.Stat(target); err != nil || !info.IsDir() {
+		t.Fatalf("protected target changed: info=%v err=%v", info, err)
 	}
 }
