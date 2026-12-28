@@ -55,8 +55,6 @@ type RunConfig struct {
 	Color             string
 	DebugFlagProvided bool
 	DebugFlagValue    bool
-	I2PRequested      bool
-	I2PFlagValue      bool
 	SchedulerTask     string
 	ZipcodeData       []byte
 	Listen            func(network, address string) (net.Listener, error)

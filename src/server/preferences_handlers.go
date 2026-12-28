@@ -103,7 +103,7 @@ func expirePreferenceCookies(w http.ResponseWriter, r *http.Request) {
 		if !preferenceCookie(cookie.Name) {
 			continue
 		}
-		http.SetCookie(w, &http.Cookie{Name: cookie.Name, Value: "", Path: "/", MaxAge: -1, Secure: requestIsSecureContext(r), SameSite: http.SameSiteLaxMode})
+		http.SetCookie(w, &http.Cookie{Name: cookie.Name, Value: "", Path: "/", MaxAge: -1, Secure: requestIsSecureContext(r), HttpOnly: true, SameSite: http.SameSiteLaxMode})
 	}
 }
 
@@ -251,7 +251,7 @@ func (s *Server) handleConsent(w http.ResponseWriter, r *http.Request) {
 	if choice == "decline" || previous.Preferences && !consent.Preferences || previous.Analytics && !consent.Analytics {
 		s.setClearSiteData(w, false)
 	}
-	http.SetCookie(w, &http.Cookie{Name: "cookie_consent", Value: encodeCookieConsent(consent), Path: "/", MaxAge: 31536000, Secure: requestIsSecureContext(r), SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, &http.Cookie{Name: "cookie_consent", Value: encodeCookieConsent(consent), Path: "/", MaxAge: 31536000, Secure: requestIsSecureContext(r), HttpOnly: true, SameSite: http.SameSiteLaxMode})
 	s.auditConsentUpdate(r, consent)
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, safePreferenceRedirect(r, "/"), http.StatusSeeOther)
@@ -274,7 +274,7 @@ func (s *Server) handleCCPA(w http.ResponseWriter, r *http.Request) {
 		s.writeRequestError(w, r, http.StatusBadRequest, "Invalid opt-out choice")
 		return
 	}
-	cookie := &http.Cookie{Name: "ccpa_opt_out", Value: "true", Path: "/", MaxAge: 31536000, Secure: requestIsSecureContext(r), SameSite: http.SameSiteLaxMode}
+	cookie := &http.Cookie{Name: "ccpa_opt_out", Value: "true", Path: "/", MaxAge: 31536000, Secure: requestIsSecureContext(r), HttpOnly: true, SameSite: http.SameSiteLaxMode}
 	if value == "opt-in" {
 		cookie.Value = ""
 		cookie.MaxAge = -1
@@ -296,7 +296,7 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 				if cookie.Name == ownerTokenCookie || cookie.Name == "csrf_token" || !resettableGuestCookie(cookie.Name) {
 					continue
 				}
-				http.SetCookie(w, &http.Cookie{Name: cookie.Name, Value: "", Path: cookiePath(cookie.Name), MaxAge: -1, Secure: requestIsSecureContext(r), SameSite: http.SameSiteLaxMode})
+				http.SetCookie(w, &http.Cookie{Name: cookie.Name, Value: "", Path: cookiePath(cookie.Name), MaxAge: -1, Secure: requestIsSecureContext(r), HttpOnly: true, SameSite: http.SameSiteLaxMode})
 			}
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Clear-Site-Data", `"storage"`)
@@ -309,9 +309,9 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 		privacy := s.configSnapshot().Server.Privacy
 		if preferenceBool(r.Form, "consent_form") && privacy.Data.Sold {
 			if r.Header.Get("Sec-GPC") == "1" || preferenceBool(r.Form, "ccpa_opt_out") {
-				http.SetCookie(w, &http.Cookie{Name: "ccpa_opt_out", Value: "true", Path: "/", MaxAge: 31536000, Secure: requestIsSecureContext(r), SameSite: http.SameSiteLaxMode})
+				http.SetCookie(w, &http.Cookie{Name: "ccpa_opt_out", Value: "true", Path: "/", MaxAge: 31536000, Secure: requestIsSecureContext(r), HttpOnly: true, SameSite: http.SameSiteLaxMode})
 			} else {
-				http.SetCookie(w, &http.Cookie{Name: "ccpa_opt_out", Value: "", Path: "/", MaxAge: -1, Secure: requestIsSecureContext(r), SameSite: http.SameSiteLaxMode})
+				http.SetCookie(w, &http.Cookie{Name: "ccpa_opt_out", Value: "", Path: "/", MaxAge: -1, Secure: requestIsSecureContext(r), HttpOnly: true, SameSite: http.SameSiteLaxMode})
 			}
 		}
 		if preferenceBool(r.Form, "consent_form") {
@@ -322,7 +322,7 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 			if previousConsent.Preferences && !consent.Preferences || previousConsent.Analytics && !consent.Analytics {
 				s.setClearSiteData(w, false)
 			}
-			http.SetCookie(w, &http.Cookie{Name: "cookie_consent", Value: encodeCookieConsent(consent), Path: "/", MaxAge: 31536000, Secure: requestIsSecureContext(r), SameSite: http.SameSiteLaxMode})
+			http.SetCookie(w, &http.Cookie{Name: "cookie_consent", Value: encodeCookieConsent(consent), Path: "/", MaxAge: 31536000, Secure: requestIsSecureContext(r), HttpOnly: true, SameSite: http.SameSiteLaxMode})
 			s.auditConsentUpdate(r, consent)
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
@@ -474,7 +474,7 @@ func (s *Server) applyPreferenceValues(w http.ResponseWriter, r *http.Request, i
 	for _, key := range applied {
 		value := input.Get(key)
 		if key == "lang" && value == "auto" && preferenceBool(input, "consent_form") {
-			http.SetCookie(w, &http.Cookie{Name: "lang", Value: "", Path: "/", MaxAge: -1, Secure: requestIsSecureContext(r), SameSite: http.SameSiteLaxMode})
+			http.SetCookie(w, &http.Cookie{Name: "lang", Value: "", Path: "/", MaxAge: -1, Secure: requestIsSecureContext(r), HttpOnly: true, SameSite: http.SameSiteLaxMode})
 			continue
 		}
 		if key == "lang" {

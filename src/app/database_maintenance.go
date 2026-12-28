@@ -283,14 +283,28 @@ func writeStartupMaintenanceText(w http.ResponseWriter, cfg *config.ServerConfig
 }
 
 func waitForDatabaseWithNotifier(ctx context.Context, cfg *config.ServerConfig, address, ports string, prebound []net.Listener, listen func(string, string) (net.Listener, error), initialErr error, initialize func() (*database.DB, error), logf func(string, ...any), version, buildDate, commit string, maintenanceTLS *tls.Config, notify func(string, map[string]string)) (*database.DB, []*ConnectionDispatcher, error) {
+	return waitForDatabaseWithRecovery(ctx, cfg, address, ports, prebound, listen, initialErr, initialize, logf, version, buildDate, commit, maintenanceTLS, notify, nil, nil)
+}
+
+func waitForDatabaseWithRecovery(ctx context.Context, cfg *config.ServerConfig, address, ports string, prebound []net.Listener, listen func(string, string) (net.Listener, error), initialErr error, initialize func() (*database.DB, error), logf func(string, ...any), version, buildDate, commit string, maintenanceTLS *tls.Config, notify func(string, map[string]string), ensureRecoveryState func() error, finishRecovery func() error) (*database.DB, []*ConnectionDispatcher, error) {
 	if logf == nil {
 		logf = log.Printf
 	}
 	since := time.Now().UTC().Truncate(time.Second)
+	recoveryStateReady := ensureRecoveryState == nil
 	if initialErr != nil {
-		logf("ERROR database initialization failed; entering maintenance mode: %s", redactNotificationError(initialErr.Error(), cfg))
-		if err := logging.Audit(logging.AuditEvent{Event: "server.maintenance_entered", Category: "server", Severity: "error", ActorType: "system", Details: map[string]any{"reason": "database_connection"}, Source: "system", Success: false}); err != nil {
-			logf("WARN could not record maintenance entry audit event: %v", err)
+		logf("ERROR database initialization failed: %s", redactNotificationError(initialErr.Error(), cfg))
+		if ensureRecoveryState != nil {
+			if stateErr := ensureRecoveryState(); stateErr != nil {
+				logf("ERROR cannot persist maintenance recovery state; recovery remains blocked: %v", stateErr)
+			} else {
+				recoveryStateReady = true
+			}
+		}
+		if ensureRecoveryState == nil {
+			if err := logging.Audit(logging.AuditEvent{Event: "server.maintenance_entered", Category: "server", Severity: "error", ActorType: "system", Details: map[string]any{"reason": "database_connection"}, Source: "system", Success: false}); err != nil {
+				logf("WARN could not record maintenance entry audit event: %v", err)
+			}
 		}
 	}
 	interval, err := time.ParseDuration(cfg.Server.Maintenance.SelfHealing.RetryInterval)
@@ -305,6 +319,11 @@ func waitForDatabaseWithNotifier(ctx context.Context, cfg *config.ServerConfig, 
 		portValues := strings.Split(ports, ",")
 		for i, value := range portValues {
 			value = strings.TrimSpace(value)
+			if httpsOnlyPortPair(ports, i) {
+				tlsListeners = append(tlsListeners, false)
+				dispatchers = append(dispatchers, nil)
+				continue
+			}
 			isTLS := tlsListenerConfigured(cfg, ports, i)
 			tlsListeners = append(tlsListeners, isTLS)
 			if !tlsListenerUsable(isTLS, maintenanceTLS) {
@@ -379,7 +398,7 @@ func waitForDatabaseWithNotifier(ctx context.Context, cfg *config.ServerConfig, 
 				_ = startupMaintenanceServer(cfg, h).Serve(serveListener)
 			}(lease, attempts, lastAttempt, nextAttempt, tlsEnabled)
 		}
-		if attempts == 1 && initialErr != nil && notify != nil && cfg.Server.Maintenance.Notify.OnEnter && cfg.Server.Notifications.DatabaseError.Enabled {
+		if attempts == 1 && initialErr != nil && recoveryStateReady && notify != nil && cfg.Server.Maintenance.Notify.OnEnter && cfg.Server.Notifications.DatabaseError.Enabled {
 			notify("database_error", map[string]string{"since": since.Format(time.RFC3339), "error": redactNotificationError(initialErr.Error(), cfg)})
 		}
 		timer := time.NewTimer(interval)
@@ -389,14 +408,34 @@ func waitForDatabaseWithNotifier(ctx context.Context, cfg *config.ServerConfig, 
 			return nil, dispatchers, ctx.Err()
 		case <-timer.C:
 		}
-		db, initErr := initialize()
+		var db *database.DB
+		var initErr error
+		if ensureRecoveryState != nil {
+			initErr = ensureRecoveryState()
+			recoveryStateReady = initErr == nil
+		}
+		if initErr == nil {
+			db, initErr = initialize()
+		}
 		lastAttempt = time.Now().UTC().Truncate(time.Second)
 		if initErr == nil {
-			elapsed := time.Since(since)
-			if err := logging.Audit(logging.AuditEvent{Event: "server.maintenance_exited", Category: "server", ActorType: "system", Details: map[string]any{"reason": "database_connection", "duration_seconds": int64(elapsed.Seconds())}, Source: "system", Success: true}); err != nil {
-				logf("WARN could not record maintenance exit audit event: %v", err)
+			if finishRecovery != nil {
+				if recoveryErr := finishRecovery(); recoveryErr != nil {
+					if db != nil {
+						_ = db.Close()
+					}
+					initErr = recoveryErr
+				}
 			}
-			if notify != nil && cfg.Server.Maintenance.Notify.OnExit {
+		}
+		if initErr == nil {
+			elapsed := time.Since(since)
+			if finishRecovery == nil {
+				if err := logging.Audit(logging.AuditEvent{Event: "server.maintenance_exited", Category: "server", ActorType: "system", Details: map[string]any{"reason": "database_connection", "duration_seconds": int64(elapsed.Seconds())}, Source: "system", Success: true}); err != nil {
+					logf("WARN could not record maintenance exit audit event: %v", err)
+				}
+			}
+			if finishRecovery == nil && notify != nil && cfg.Server.Maintenance.Notify.OnExit {
 				notify("maintenance_recovered", map[string]string{"reason": "database_connection", "duration": elapsed.Round(time.Second).String(), "duration_seconds": fmt.Sprint(int64(elapsed.Seconds()))})
 			}
 			return db, dispatchers, nil

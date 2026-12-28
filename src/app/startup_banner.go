@@ -24,7 +24,7 @@ func printStartupBanner(ctx context.Context, cfg *config.ServerConfig, runConfig
 		log.Printf("WARN public server hostname could not be resolved; startup banner omits listening URLs")
 	}
 	urls := startupURLs(displayHost, cfg.Server.BaseURL, servers, tlsListeners)
-	onion, i2p := waitStartupOverlayAddresses(ctx, dataDir, torEnabled, cfg.Server.I2P.Enabled, torAddress, i2pAddress)
+	onion, i2p := waitStartupOverlayAddresses(ctx, dataDir, torEnabled, cfg.I2P.Enabled, torAddress, i2pAddress)
 	lang := i18n.ResolveCLI(runConfig.Lang, cfg.Lang)
 	var forceColor *bool
 	if colorSetting := strings.TrimSpace(runConfig.Color); colorSetting != "" && !strings.EqualFold(colorSetting, "auto") {

@@ -497,7 +497,7 @@ func BuildOpenAPISpec(r *http.Request, apiBasePath string, routeDefinitions []ro
 				},
 				"ErrorResponse": map[string]interface{}{
 					"type":     "object",
-					"required": []string{"ok", "error", "message", "details"},
+					"required": []string{"ok", "error", "message"},
 					"properties": map[string]interface{}{
 						"ok":      map[string]interface{}{"type": "boolean", "enum": []bool{false}},
 						"error":   map[string]string{"type": "string"},
@@ -700,6 +700,20 @@ func BuildOpenAPISpec(r *http.Request, apiBasePath string, routeDefinitions []ro
 	pageParameters := []map[string]interface{}{
 		{"name": "page", "in": "query", "description": "Page number (default 1)", "schema": map[string]interface{}{"type": "integer", "minimum": 1, "default": 1}},
 		{"name": "limit", "in": "query", "description": "Records per page (default 250, maximum 250)", "schema": map[string]interface{}{"type": "integer", "minimum": 1, "maximum": 250, "default": 250}},
+	}
+	searchPath, _ := paths["/search"].(map[string]interface{})
+	if searchPath != nil {
+		if searchOperation, ok := searchPath["get"].(map[string]interface{}); ok {
+			searchOperation["summary"] = "Search ZIP records for the browser search page"
+			searchOperation["description"] = "Returns the same data envelope as the JSON representation of /search. A radius search accepts zip or lat/lng with radius; text search uses q."
+			searchOperation["parameters"] = []map[string]interface{}{
+				{"name": "q", "in": "query", "schema": map[string]string{"type": "string"}},
+				{"name": "zip", "in": "query", "schema": map[string]interface{}{"type": "string", "pattern": "^[0-9]{5}$"}},
+				{"name": "radius", "in": "query", "schema": map[string]interface{}{"type": "number", "exclusiveMinimum": 0}},
+				{"name": "lat", "in": "query", "schema": map[string]interface{}{"type": "number", "minimum": -90, "maximum": 90}},
+				{"name": "lng", "in": "query", "schema": map[string]interface{}{"type": "number", "minimum": -180, "maximum": 180}},
+			}
+		}
 	}
 	operation := func(summary string) map[string]interface{} {
 		return map[string]interface{}{

@@ -214,6 +214,24 @@ func TestGeoIPHandlersAndFormatting(t *testing.T) {
 	}
 }
 
+func TestGeoIPErrorOmitsDetailsWithoutStructuredContext(t *testing.T) {
+	response := httptest.NewRecorder()
+	LookupHandler(response, httptest.NewRequest(http.MethodGet, "/?ip=not-an-ip", nil))
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("invalid lookup status = %d", response.Code)
+	}
+	var payload map[string]interface{}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["error"] != "GEOIP_LOOKUP_FAILED" {
+		t.Fatalf("invalid lookup error = %#v", payload["error"])
+	}
+	if _, exists := payload["details"]; exists {
+		t.Fatalf("unstructured GeoIP error contains details: %s", response.Body.String())
+	}
+}
+
 func TestDatabaseDownloadHelpers(t *testing.T) {
 	dir := t.TempDir()
 	paths := GetDatabasePaths(dir)

@@ -183,12 +183,21 @@ func handleServiceCommandWithInstallConfig(cmd string, uninstallPaths svcmgr.Uni
 	}
 	switch cmd {
 	case "--install":
-		if installConfig != nil && os.Geteuid() == 0 && svcmgr.DetectServiceManager() == svcmgr.ServiceSystemd {
-			writablePaths, err := resolveSystemdInstallPaths(*installConfig)
-			if err != nil {
-				return fmt.Errorf("resolve effective service paths: %w", err)
+		if installConfig != nil && os.Geteuid() == 0 {
+			switch svcmgr.DetectServiceManager() {
+			case svcmgr.ServiceSystemd:
+				writablePaths, err := resolveSystemdInstallPaths(*installConfig)
+				if err != nil {
+					return fmt.Errorf("resolve effective service paths: %w", err)
+				}
+				return svcmgr.InstallWithSystemdPaths(writablePaths, languages...)
+			case svcmgr.ServiceOpenRC:
+				dataDir, err := resolveServiceDataDir(*installConfig)
+				if err != nil {
+					return fmt.Errorf("resolve effective service data directory: %w", err)
+				}
+				return svcmgr.InstallWithSystemdPaths(svcmgr.SystemdInstallPaths{DataDir: dataDir}, languages...)
 			}
-			return svcmgr.InstallWithSystemdPaths(writablePaths, languages...)
 		}
 		return svcmgr.Install(languages...)
 	case "--uninstall":
@@ -491,7 +500,7 @@ func printUpdateHelp(languages ...string) {
 func PrintUpdateHelp() { printUpdateHelp() }
 
 func normalizeServerBooleanArgs(args []string) []string {
-	booleanNames := map[string]struct{}{"--debug": {}, "--i2p": {}, "--include-ssl": {}, "--include-data": {}}
+	booleanNames := map[string]struct{}{"--debug": {}, "--include-ssl": {}, "--include-data": {}}
 	result := make([]string, 0, len(args))
 	for index := 0; index < len(args); index++ {
 		argument := args[index]
@@ -510,13 +519,3 @@ func normalizeServerBooleanArgs(args []string) []string {
 func NormalizeServerBooleanArgs(args []string) []string { return normalizeServerBooleanArgs(args) }
 
 func PrintHelp() { printHelp() }
-
-func resolveI2PEnabled(configured, flagProvided, flagEnabled bool, envValue string, envSet bool) (bool, error) {
-	if flagProvided {
-		return flagEnabled, nil
-	}
-	if !envSet {
-		return configured, nil
-	}
-	return config.ParseBoolOrDefault("I2P", envValue, configured), nil
-}

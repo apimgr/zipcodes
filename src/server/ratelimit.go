@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -154,6 +153,7 @@ func rateLimitMiddlewareWithAlertAndWriter(db *database.DB, cache *rateCache, al
 			}
 			now := time.Now()
 			identity := rateLimitIdentity(db, currentConfig, r)
+			clientAddress := rateLimitClientAddress(r)
 			ipFlooded := blockRequestFlood(db, currentConfig, r, class, limit, now, notifyAbuse)
 			wait, tokenAbuseDetected, tokenAbuseErr := consumeTokenAbuse(db, identity, class, limit, now)
 			if tokenAbuseErr != nil && !ipFlooded {
@@ -165,10 +165,10 @@ func rateLimitMiddlewareWithAlertAndWriter(db *database.DB, cache *rateCache, al
 				metrics.RateLimitBlocked.WithLabelValues("api_abuse").Inc()
 				reportKey := tokenAbuseReportKey(identity)
 				if markTokenAbuseReported(apiAbuseUntil, &apiAbuseMu, reportKey, now) {
-					if err := db.RecordAuditEventFromSourceWithUserAgent("security", "security.rate_limit_exceeded", auditRequestSource(r), requestIP(r.RemoteAddr), r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"limit": "api_abuse", "class": class, "scope": "token"}, false); err != nil {
+					if err := db.RecordAuditEventFromSourceWithUserAgent("security", "security.rate_limit_exceeded", auditRequestSource(r), clientAddress, r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"limit": "api_abuse", "class": class, "scope": "token"}, false); err != nil {
 						log.Printf("WARN could not record token-abuse audit event")
 					}
-					notifyAbuse(requestIP(r.RemoteAddr), "token-scoped API abuse; reference "+reportKey)
+					notifyAbuse(clientAddress, "token-scoped API abuse; reference "+reportKey)
 				}
 			}
 			if ipFlooded {
@@ -184,6 +184,9 @@ func rateLimitMiddlewareWithAlertAndWriter(db *database.DB, cache *rateCache, al
 				return
 			}
 			ipKey := "ip:" + requestIP(r.RemoteAddr)
+			if isI2PBackendRequest(r) {
+				ipKey = "i2p"
+			}
 			if cfg.AuthFailures.Requests > 0 && cfg.AuthFailures.Window > 0 {
 				wait, err := cache.check(db, ipKey, "auth_failures", cfg.AuthFailures.Requests, time.Duration(cfg.AuthFailures.Window)*time.Second, time.Now())
 				if err != nil {
@@ -221,8 +224,8 @@ func rateLimitMiddlewareWithAlertAndWriter(db *database.DB, cache *rateCache, al
 			if wait > 0 {
 				metrics.RateLimitRequests.WithLabelValues(limitName, "limited").Inc()
 				metrics.RateLimitBlocked.WithLabelValues(limitName).Inc()
-				warnSecurityAuditFailure("rate-limit hit", db.RecordRateLimitHit(class, requestIP(r.RemoteAddr)))
-				if err := db.RecordAuditEventFromSourceWithUserAgent("security", "security.rate_limit_exceeded", auditRequestSource(r), requestIP(r.RemoteAddr), r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"limit": limitName, "class": class}, false); err != nil {
+				warnSecurityAuditFailure("rate-limit hit", db.RecordRateLimitHit(class, clientAddress))
+				if err := db.RecordAuditEventFromSourceWithUserAgent("security", "security.rate_limit_exceeded", auditRequestSource(r), clientAddress, r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"limit": limitName, "class": class}, false); err != nil {
 					log.Printf("WARN could not record rate-limit audit event")
 				}
 				writeLimited(w, r, wait)
@@ -324,6 +327,10 @@ func blockRequestFlood(db *database.DB, cfg *config.ServerConfig, r *http.Reques
 	}
 	clientIP := requestIP(r.RemoteAddr)
 	clientKey := "ip:" + clientIP
+	if isI2PBackendRequest(r) {
+		clientIP = "i2p"
+		clientKey = "i2p"
+	}
 	threshold := abuseThreshold(normalizedClassRequests(limit, requestFloodWindow), requestFloodMultiplier)
 	flooded := false
 	if wait, consumeErr := db.ConsumeRateLimit(clientKey, "abuse:"+class, threshold, requestFloodWindow, now); consumeErr == nil && wait > 0 {
@@ -337,6 +344,15 @@ func blockRequestFlood(db *database.DB, cfg *config.ServerConfig, r *http.Reques
 	}
 	if !flooded {
 		return false
+	}
+	if isI2PBackendRequest(r) {
+		if err := db.RecordAuditEventFromSourceWithUserAgent("security", "abuse.request_flood", "i2p", "i2p", r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"class": class, "duration_seconds": int64(requestFloodBlockDuration.Seconds())}, false); err != nil {
+			log.Printf("WARN could not record I2P request-flood audit event")
+		}
+		if alert != nil {
+			alert("i2p", "request flood detected and throttled on I2P")
+		}
+		return true
 	}
 	address, err := normalizeBlockAddress(clientIP)
 	if err != nil {
@@ -384,7 +400,7 @@ func (s *Server) recordFailedAuthentication(r *http.Request, raw string) error {
 		return &authenticationRateLimitError{unavailable: true}
 	}
 	rule := cfg.Server.RateLimit.AuthFailures
-	key := "ip:" + requestIP(r.RemoteAddr)
+	key := rateLimitIdentity(s.db, cfg, r)
 	window := time.Duration(rule.Window) * time.Second
 	now := time.Now()
 	wait, err := s.cacheCounters.consume(s.db, key, "auth_failures", rule.Requests, window, now)
@@ -393,7 +409,7 @@ func (s *Server) recordFailedAuthentication(r *http.Request, raw string) error {
 		return &authenticationRateLimitError{unavailable: true}
 	}
 	metrics.RateLimitRequests.WithLabelValues("auth_failures", "failed").Inc()
-	warnSecurityAuditFailure("failed-authentication rate-limit hit", s.db.RecordRateLimitHit("auth_failures", requestIP(r.RemoteAddr)))
+	warnSecurityAuditFailure("failed-authentication rate-limit hit", s.db.RecordRateLimitHit("auth_failures", rateLimitClientAddress(r)))
 	if globalWait, globalErr := s.cacheCounters.consume(s.db, "auth-failures:global", "auth_failures_global", rule.GlobalRequests, window, now); globalErr != nil {
 		log.Printf("WARN failed-authentication global counter unavailable")
 		return &authenticationRateLimitError{unavailable: true}
@@ -425,11 +441,11 @@ func (s *Server) recordFailedAuthentication(r *http.Request, raw string) error {
 }
 
 func (s *Server) enforceStrictRateLimit(w http.ResponseWriter, r *http.Request) bool {
-	return s.enforceStrictRateLimitWithIdentity(w, r, "ip:"+requestIP(r.RemoteAddr))
+	return s.enforceStrictRateLimitWithIdentity(w, r, rateLimitIdentity(s.db, s.configSnapshot(), r))
 }
 
 func (s *Server) enforceStrictRateLimitForOwner(w http.ResponseWriter, r *http.Request, ownerID string) bool {
-	identity := "ip:" + requestIP(r.RemoteAddr)
+	identity := rateLimitIdentity(s.db, s.configSnapshot(), r)
 	if ownerID != "" {
 		identity = "owner:" + ownerID
 	}
@@ -462,6 +478,9 @@ func (s *Server) strictOwnerID(r *http.Request, allowCookie bool) string {
 }
 
 func (s *Server) enforceStrictRateLimitWithIdentity(w http.ResponseWriter, r *http.Request, identity string) bool {
+	if isI2PBackendRequest(r) {
+		identity = "i2p"
+	}
 	if requestIsAllowlisted(r) {
 		return true
 	}
@@ -480,7 +499,7 @@ func (s *Server) enforceStrictRateLimitWithIdentity(w http.ResponseWriter, r *ht
 	if wait > 0 {
 		metrics.RateLimitRequests.WithLabelValues("strict", "limited").Inc()
 		metrics.RateLimitBlocked.WithLabelValues("strict").Inc()
-		warnSecurityAuditFailure("strict rate-limit hit", s.db.RecordRateLimitHit("strict", requestIP(r.RemoteAddr)))
+		warnSecurityAuditFailure("strict rate-limit hit", s.db.RecordRateLimitHit("strict", rateLimitClientAddress(r)))
 		s.writeRateLimitResponse(w, r, wait)
 		return false
 	}
@@ -490,12 +509,8 @@ func (s *Server) enforceStrictRateLimitWithIdentity(w http.ResponseWriter, r *ht
 
 func writeRateLimited(w http.ResponseWriter, r *http.Request, wait time.Duration) {
 	w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusTooManyRequests)
-	encoder := json.NewEncoder(w)
-	encoder.SetIndent("", "  ")
 	seconds := int(wait.Seconds()) + 1
-	_ = encoder.Encode(map[string]interface{}{"ok": false, "error": "RATE_LIMITED", "message": i18n.T(i18n.FromContext(r.Context()), "errors.rate_limited", map[string]any{"seconds": seconds}), "details": map[string]interface{}{}})
+	respondJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "RATE_LIMITED", "message": i18n.T(i18n.FromContext(r.Context()), "errors.rate_limited", map[string]any{"seconds": seconds}), "details": map[string]any{}})
 }
 
 func (s *Server) writeRateLimitResponse(w http.ResponseWriter, r *http.Request, wait time.Duration) {
@@ -540,6 +555,9 @@ func visitorRateLimitHTMLRequest(r *http.Request) bool {
 }
 
 func rateLimitIdentity(db *database.DB, cfg *config.ServerConfig, r *http.Request) string {
+	if isI2PBackendRequest(r) {
+		return "i2p"
+	}
 	if cfg != nil && db != nil {
 		parts := strings.Fields(r.Header.Get("Authorization"))
 		if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
@@ -559,6 +577,13 @@ func rateLimitIdentity(db *database.DB, cfg *config.ServerConfig, r *http.Reques
 		}
 	}
 	return "ip:" + requestIP(r.RemoteAddr)
+}
+
+func rateLimitClientAddress(r *http.Request) string {
+	if isI2PBackendRequest(r) {
+		return "i2p"
+	}
+	return requestIP(r.RemoteAddr)
 }
 
 func requestIP(remoteAddress string) string {

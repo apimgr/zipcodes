@@ -224,6 +224,5 @@ func writeGeoIPError(w http.ResponseWriter, status int, languages ...string) {
 		"ok":      false,
 		"error":   "GEOIP_LOOKUP_FAILED",
 		"message": i18n.T(language, "errors.service_unavailable", nil),
-		"details": map[string]interface{}{},
 	})
 }

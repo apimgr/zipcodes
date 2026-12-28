@@ -348,10 +348,7 @@ func copyVerified(ctx context.Context, source, destination string, modified time
 	if sourceHash != temporaryHash {
 		return errors.New("backup copy checksum did not match source")
 	}
-	if err := os.Remove(destination); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if err := os.Rename(temporary, destination); err != nil {
+	if err := replaceBackupFile(temporary, destination); err != nil {
 		return err
 	}
 	return syncDirectory(filepath.Dir(destination))

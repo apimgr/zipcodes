@@ -192,7 +192,6 @@ func runCommand(ctx context.Context, applicationConfig config.ServerConfig) (exi
 					BuildDate: RuntimeBuildDate, OfficialSite: RuntimeOfficialSite,
 					Elevated: startedElevated, ModeOverride: options.Mode, Color: options.Color, Lang: options.Lang,
 					DebugFlagProvided: options.DebugProvided, DebugFlagValue: options.Debug,
-					I2PRequested: options.I2PProvided, I2PFlagValue: options.I2P,
 					SchedulerTask: name, ZipcodeData: zipcodeData,
 				})
 			}
@@ -245,7 +244,6 @@ func runCommand(ctx context.Context, applicationConfig config.ServerConfig) (exi
 		Version: RuntimeVersion, CommitID: RuntimeCommitID, BuildEpoch: RuntimeBuildEpoch, BuildDate: RuntimeBuildDate, OfficialSite: RuntimeOfficialSite,
 		Elevated: startedElevated, Daemonize: options.Daemonize, ModeOverride: options.Mode, Color: options.Color, Lang: options.Lang,
 		DebugFlagProvided: options.DebugProvided, DebugFlagValue: options.Debug,
-		I2PRequested: options.I2PProvided, I2PFlagValue: options.I2P,
 		ZipcodeData: zipcodesData,
 	}
 	if runErr := RunWithConfig(ctx, runtimeConfig); runErr != nil {

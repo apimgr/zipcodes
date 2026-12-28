@@ -2,10 +2,12 @@ package config
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/base64"
 	"fmt"
 	"log"
 	"math"
+	"math/big"
 	"mime"
 	"net"
 	"net/url"
@@ -24,6 +26,7 @@ import (
 
 	"github.com/apimgr/zipcodes/src/blocklist"
 	"github.com/apimgr/zipcodes/src/common/i18n"
+	"github.com/apimgr/zipcodes/src/logging"
 	projectpaths "github.com/apimgr/zipcodes/src/paths"
 	"golang.org/x/text/language"
 	"gopkg.in/yaml.v3"
@@ -37,6 +40,8 @@ type ServerConfig struct {
 	Lang        string               `yaml:"lang"`
 	Output      *OutputConfig        `yaml:"output,omitempty"`
 	Server      ServerSettingsConfig `yaml:"server"`
+	Tor         TorConfig            `yaml:"tor"`
+	I2P         I2PConfig            `yaml:"i2p"`
 	Database    DatabaseConfig       `yaml:"db"`
 	Log         LoggingConfig        `yaml:"log"`
 	Limit       RateLimitConfig      `yaml:"limit"`
@@ -137,17 +142,17 @@ type OutputConfig struct {
 
 // RuntimeOptions carries process settings that are not part of server.yml.
 type RuntimeOptions struct {
-	ConfigPath, ConfigDir, DataDir, LogsDir, CacheDir, BackupDir, PIDFile             string
-	Address, Port, BaseURL, Service, Maintenance, Mode, Color, Update, ShellCommand   string
-	Lang                                                                              string
-	Version, CommitID, BuildEpoch, BuildDate, OfficialSite                            string
-	Help, ShowVersion, ShowStatus, Daemonize, IncludeSSL, IncludeData                 bool
-	BaseURLProvided, DebugProvided, Debug, I2PProvided, I2P, UpdateProvided, FirstRun bool
-	RawArguments, Arguments                                                           []string
-	ConfigurationDegraded                                                             bool
-	ConfigDirProvided, DataDirProvided, LogsDirProvided, CacheDirProvided             bool
-	BackupDirProvided, PIDFileProvided                                                bool
-	ConfigOverrides                                                                   []string
+	ConfigPath, ConfigDir, DataDir, LogsDir, CacheDir, BackupDir, PIDFile           string
+	Address, Port, BaseURL, Service, Maintenance, Mode, Color, Update, ShellCommand string
+	Lang                                                                            string
+	Version, CommitID, BuildEpoch, BuildDate, OfficialSite                          string
+	Help, ShowVersion, ShowStatus, Daemonize, IncludeSSL, IncludeData               bool
+	BaseURLProvided, DebugProvided, Debug, UpdateProvided, FirstRun                 bool
+	RawArguments, Arguments                                                         []string
+	ConfigurationDegraded                                                           bool
+	ConfigDirProvided, DataDirProvided, LogsDirProvided, CacheDirProvided           bool
+	BackupDirProvided, PIDFileProvided                                              bool
+	ConfigOverrides                                                                 []string
 }
 
 // DataConfig controls external security data sets that are kept outside binaries.
@@ -416,8 +421,6 @@ type ServerSettingsConfig struct {
 	Limits         RequestLimitsConfig        `yaml:"limits"`
 	Compression    CompressionConfig          `yaml:"compression"`
 	GeoIP          GeoIPConfig                `yaml:"geoip"`
-	Tor            TorConfig                  `yaml:"tor"`
-	I2P            I2PConfig                  `yaml:"i2p"`
 	RateLimit      RateLimitConfig            `yaml:"-"`
 	Metrics        MetricsConfig              `yaml:"-"`
 	Healthz        HealthzConfig              `yaml:"healthz"`
@@ -1065,36 +1068,18 @@ type GeoIPConfig struct {
 }
 
 type I2PConfig struct {
-	Enabled          bool   `yaml:"enabled"`
-	Expose           bool   `yaml:"expose"`
-	Binary           string `yaml:"binary"`
-	SAMAddress       string `yaml:"sam_address"`
-	VirtualPort      int    `yaml:"virtual_port"`
-	InboundLength    int    `yaml:"inbound_length"`
-	OutboundLength   int    `yaml:"outbound_length"`
-	InboundQuantity  int    `yaml:"inbound_quantity"`
-	OutboundQuantity int    `yaml:"outbound_quantity"`
-	SignatureType    int    `yaml:"signature_type"`
-	BootstrapTimeout int    `yaml:"bootstrap_timeout"`
+	Enabled    bool   `yaml:"enabled"`
+	Expose     bool   `yaml:"expose"`
+	Binary     string `yaml:"binary"`
+	SAMAddress string `yaml:"sam_address"`
 }
 
 type TorConfig struct {
-	Binary                    string `yaml:"binary" json:"binary"`
-	Expose                    bool   `yaml:"expose" json:"expose"`
-	ContactEmail              string `yaml:"contact_email" json:"contact_email"`
-	UseNetwork                bool   `yaml:"use_network" json:"use_network"`
-	MaxCircuits               int    `yaml:"max_circuits" json:"max_circuits"`
-	StartupTimeout            int    `yaml:"startup_timeout" json:"startup_timeout"`
-	CircuitTimeout            int    `yaml:"circuit_timeout" json:"circuit_timeout"`
-	BootstrapTimeout          int    `yaml:"bootstrap_timeout" json:"bootstrap_timeout"`
-	SafeLogging               bool   `yaml:"safe_logging" json:"safe_logging"`
-	MaxStreamsPerCircuit      int    `yaml:"max_streams_per_circuit" json:"max_streams_per_circuit"`
-	CloseCircuitOnStreamLimit bool   `yaml:"close_circuit_on_stream_limit" json:"close_circuit_on_stream_limit"`
-	BandwidthRate             string `yaml:"bandwidth_rate" json:"bandwidth_rate"`
-	BandwidthBurst            string `yaml:"bandwidth_burst" json:"bandwidth_burst"`
-	MaxMonthlyBandwidth       string `yaml:"max_monthly_bandwidth" json:"max_monthly_bandwidth"`
-	NumIntroPoints            int    `yaml:"num_intro_points" json:"num_intro_points"`
-	VirtualPort               int    `yaml:"virtual_port" json:"virtual_port"`
+	Enabled      bool   `yaml:"enabled" json:"enabled"`
+	Binary       string `yaml:"binary" json:"binary"`
+	Expose       bool   `yaml:"expose" json:"expose"`
+	ContactEmail string `yaml:"contact_email" json:"contact_email"`
+	UseNetwork   bool   `yaml:"use_network" json:"use_network"`
 }
 
 type SecurityConfig struct {
@@ -1337,11 +1322,13 @@ var (
 
 // DefaultConfig returns the default configuration
 func DefaultConfig() *ServerConfig {
-	i2pDefaults := I2PConfig{Enabled: isApplicationContainer(), SAMAddress: "127.0.0.1:7656", VirtualPort: 80, InboundLength: 3, OutboundLength: 3, InboundQuantity: 5, OutboundQuantity: 5, SignatureType: 7, BootstrapTimeout: 300}
-	torDefaults := TorConfig{Binary: "", Expose: false, ContactEmail: "", UseNetwork: false, MaxCircuits: 32, StartupTimeout: 60, CircuitTimeout: 60, BootstrapTimeout: 180, SafeLogging: true, MaxStreamsPerCircuit: 100, CloseCircuitOnStreamLimit: true, BandwidthRate: "1 MB", BandwidthBurst: "2 MB", MaxMonthlyBandwidth: "100 GB", NumIntroPoints: 3, VirtualPort: 80}
+	i2pDefaults := I2PConfig{Enabled: isApplicationContainer(), SAMAddress: ""}
+	torDefaults := TorConfig{Enabled: true}
 	return &ServerConfig{
 		CLI:  CLIConfig{BinaryDownload: CLIBinaryDownloadConfig{}},
 		Data: DataConfig{SecurityDir: "{data_dir}/security", CVE: CVEDataConfig{Source: "https://services.nvd.nist.gov/rest/json/cves/2.0", FilterByCPE: false}, Trivy: TrivyDataConfig{Enabled: false, Source: "ghcr.io/aquasecurity/trivy-db:2"}},
+		Tor:  torDefaults,
+		I2P:  i2pDefaults,
 		Server: ServerSettingsConfig{
 			I18N:     InternationalizationConfig{DefaultLanguage: "en", AvailableLanguages: []string{"en", "es", "fr", "de", "it", "ar"}},
 			Database: DatabaseConfig{Driver: "sqlite", Pool: DatabasePoolConfig{MaxOpen: 25, MaxIdle: 5, MaxLifetime: "5m", MaxIdleTime: "1m"}, Cache: DatabaseCacheConfig{SyncInterval: "30s", MaxAge: "1h"}},
@@ -1412,8 +1399,6 @@ func DefaultConfig() *ServerConfig {
 			Limits:      RequestLimitsConfig{MaxBodySize: "10MB", MaxActiveRequests: defaultMaxActiveRequests(), ReadTimeout: "30s", WriteTimeout: "30s", IdleTimeout: "120s"},
 			Compression: CompressionConfig{Enabled: true, Level: 5, Types: []string{"text/html", "text/css", "text/javascript", "application/json", "application/xml"}},
 			GeoIP:       GeoIPConfig{DenyCountries: []string{}, AllowCountries: []string{}, UnknownBehavior: "allow", TorBehavior: "allow", Presets: map[string][]string{}, ContentRestrictions: map[string][]string{}},
-			Tor:         torDefaults,
-			I2P:         i2pDefaults,
 			RateLimit: RateLimitConfig{
 				Read:         RateLimitRule{Requests: 120, Window: 60},
 				Write:        RateLimitRule{Requests: 10, Window: 60},
@@ -1518,11 +1503,17 @@ func LoadFile(path string) (*ServerConfig, error) {
 	migrateYamlToYml(path)
 	_, statErr := os.Stat(path)
 	firstRun := os.IsNotExist(statErr)
+	defaults := DefaultConfig()
+	if firstRun {
+		if value, ok := os.LookupEnv("I2P_ENABLED"); ok {
+			defaults.I2P.Enabled = ParseBoolOrDefault("I2P_ENABLED", value, defaults.I2P.Enabled)
+		}
+	}
 
 	configPath = path
 
 	if _, err := os.Stat(path); os.IsNotExist(err) {
-		if err := saveConfig(DefaultConfig(), path); err != nil {
+		if err := saveConfig(defaults, path); err != nil {
 			return nil, fmt.Errorf("failed to create default config: %w", err)
 		}
 	}
@@ -1536,7 +1527,6 @@ func LoadFile(path string) (*ServerConfig, error) {
 		log.Printf("ERROR: could not read configuration file %s; ignoring its layer: %v", path, err)
 	}
 
-	defaults := DefaultConfig()
 	defaultData, err := yaml.Marshal(defaults)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encode default config: %w", err)
@@ -1765,6 +1755,9 @@ func LoadFile(path string) (*ServerConfig, error) {
 	applySMTPEnvironment(cfg)
 
 	validateConfigWithSources(cfg, path)
+	if err := initializeRandomizedSchedules(cfg, path, configParsed && !configUnavailable && !secrets.Unavailable); err != nil {
+		return nil, err
+	}
 	databaseEnv := readDatabaseEnvironment()
 	if firstRun && !secrets.Unavailable {
 		driver := databaseEnv.typeValue
@@ -1963,6 +1956,125 @@ type cacheEnvironment struct {
 	User          string
 	Password      string
 	SeparateNames []string
+}
+
+type randomizedScheduleDefault struct {
+	task        string
+	legacy      string
+	weekdayOnly bool
+}
+
+var randomizedScheduleDefaults = []randomizedScheduleDefault{
+	{task: "geoip_update", legacy: "0 3 * * 0", weekdayOnly: true},
+	{task: "blocklist_update", legacy: "0 4 * * *"},
+	{task: "cve_update", legacy: "0 5 * * *"},
+	{task: "update_check", legacy: "0 6 * * *"},
+}
+
+func initializeRandomizedSchedules(cfg *ServerConfig, path string, persist bool) error {
+	if cfg.Server.Scheduler.Tasks == nil {
+		cfg.Server.Scheduler.Tasks = make(map[string]ScheduledTaskConfig)
+	}
+	var sources []string
+	if persist {
+		dropins, err := migrationDropins(projectpaths.ResolveConfigDropInDir(filepath.Dir(path), false))
+		if err != nil {
+			return fmt.Errorf("read scheduler configuration sources: %w", err)
+		}
+		sources = append([]string{path}, dropins...)
+	}
+	for _, definition := range randomizedScheduleDefaults {
+		task := cfg.Server.Scheduler.Tasks[definition.task]
+		if strings.TrimSpace(task.Schedule) != definition.legacy {
+			continue
+		}
+		schedule, err := randomizedDailySchedule(definition.weekdayOnly)
+		if err != nil {
+			return fmt.Errorf("generate %s schedule: %w", definition.task, err)
+		}
+		if persist {
+			ownerPath := path
+			for _, source := range sources {
+				data, readErr := os.ReadFile(source)
+				if readErr != nil {
+					if os.IsNotExist(readErr) {
+						continue
+					}
+					return fmt.Errorf("read scheduler configuration source %s: %w", filepath.Base(source), readErr)
+				}
+				values, decodeErr := decodeYAMLMap(data)
+				if decodeErr != nil {
+					continue
+				}
+				value, exists := getPath(values, []string{"scheduler", definition.task, "schedule"})
+				if !exists {
+					continue
+				}
+				if raw, ok := value.(string); ok && strings.TrimSpace(raw) == definition.legacy {
+					ownerPath = source
+				}
+			}
+			if err := persistSettingInFile(ownerPath, []string{"scheduler", definition.task, "schedule"}, schedule, filepath.Clean(ownerPath) == filepath.Clean(path)); err != nil {
+				return fmt.Errorf("save randomized %s schedule: %w", definition.task, err)
+			}
+		}
+		task.Schedule = schedule
+		cfg.Server.Scheduler.Tasks[definition.task] = task
+	}
+	return nil
+}
+
+func randomizedDailySchedule(weekly bool) (string, error) {
+	minuteOffset, err := rand.Int(rand.Reader, big.NewInt(180))
+	if err != nil {
+		return "", err
+	}
+	minuteOfDay := int(minuteOffset.Int64()) + 180
+	weekday := "*"
+	if weekly {
+		weekday = "0"
+	}
+	return fmt.Sprintf("%d %d * * %s", minuteOfDay%60, minuteOfDay/60, weekday), nil
+}
+
+func persistSettingInFile(path string, setting []string, value any, allowBaseSymlink bool) error {
+	if !allowBaseSymlink {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("configuration source %s is a read-only symlink", filepath.Base(path))
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	var document yaml.Node
+	if len(data) > 0 {
+		if err := yaml.Unmarshal(data, &document); err != nil {
+			return invalidYAMLFileError(path)
+		}
+	}
+	if len(document.Content) == 0 {
+		document.Kind = yaml.DocumentNode
+		document.Content = []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}
+	}
+	valueData, err := yaml.Marshal(value)
+	if err != nil {
+		return err
+	}
+	var encodedValue yaml.Node
+	if err := yaml.Unmarshal(valueData, &encodedValue); err != nil || len(encodedValue.Content) == 0 {
+		return fmt.Errorf("encode configuration setting")
+	}
+	setYAMLNodePath(document.Content[0], setting, encodedValue.Content[0])
+	encoded, err := marshalYAMLIndent(&document)
+	if err != nil {
+		return err
+	}
+	return writePrivateAtomic(path, encoded)
 }
 
 func readCacheEnvironment() cacheEnvironment {
@@ -3398,7 +3510,6 @@ func validateConfig(cfg *ServerConfig) {
 		logConfigValidationWarning("Warning: invalid server.security.blocklists.extra_sources; using the empty default: %v", err)
 		cfg.Server.Security.Blocklists.ExtraSources = []BlocklistSourceConfig{}
 	}
-	validateTorConfig(&cfg.Server.Tor, defaults.Server.Tor)
 	cfg.Server.Database.Driver = databaseDriverOrDefault(cfg.Server.Database.Driver, defaults.Server.Database.Driver)
 	validateCacheConfig(&cfg.Server.Cache, defaults.Server.Cache)
 	validateLoggingConfig(&cfg.Server.Logs, &defaults.Server.Logs)
@@ -3962,8 +4073,7 @@ func validateRemoteLoggingConfig(logs, defaults *LoggingConfig) {
 		}
 	}
 	if remote.Loki.Enabled {
-		parsed, parseErr := url.Parse(strings.TrimSpace(remote.Loki.PushURL))
-		if parseErr != nil || parsed == nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || !strings.HasSuffix(parsed.Path, "/loki/api/v1/push") {
+		if logging.ValidateLokiPushURL(remote.Loki.PushURL) != nil {
 			logConfigValidationWarning("Warning: invalid metrics.loki.url; disabling Loki delivery")
 			remote.Loki.Enabled = false
 			remote.Loki.PushURL = ""
@@ -4146,51 +4256,6 @@ func cacheTypeFromURL(value string) string {
 		return "valkey"
 	default:
 		return ""
-	}
-}
-
-func validateTorConfig(tor *TorConfig, defaults TorConfig) {
-	for _, setting := range []struct {
-		name  string
-		value *int
-		min   int
-		max   int
-		def   int
-	}{
-		{"max_circuits", &tor.MaxCircuits, 1, 128, defaults.MaxCircuits},
-		{"startup_timeout", &tor.StartupTimeout, 10, 300, defaults.StartupTimeout},
-		{"circuit_timeout", &tor.CircuitTimeout, 10, 300, defaults.CircuitTimeout},
-		{"bootstrap_timeout", &tor.BootstrapTimeout, 30, 600, defaults.BootstrapTimeout},
-		{"max_streams_per_circuit", &tor.MaxStreamsPerCircuit, 10, 500, defaults.MaxStreamsPerCircuit},
-		{"num_intro_points", &tor.NumIntroPoints, 3, 10, defaults.NumIntroPoints},
-		{"virtual_port", &tor.VirtualPort, 1, 65535, defaults.VirtualPort},
-	} {
-		if *setting.value < setting.min || *setting.value > setting.max {
-			logConfigValidationWarning("Warning: invalid server.tor.%s; using default %d", setting.name, setting.def)
-			*setting.value = setting.def
-		}
-	}
-	for _, setting := range []struct {
-		name  string
-		value *string
-		def   string
-	}{
-		{"bandwidth_rate", &tor.BandwidthRate, defaults.BandwidthRate},
-		{"bandwidth_burst", &tor.BandwidthBurst, defaults.BandwidthBurst},
-	} {
-		if _, err := ParseSize(strings.TrimSpace(*setting.value)); err != nil {
-			logConfigValidationWarning("Warning: invalid server.tor.%s; using default %s", setting.name, setting.def)
-			*setting.value = setting.def
-		}
-	}
-	if monthly := strings.TrimSpace(tor.MaxMonthlyBandwidth); monthly == "" {
-		logConfigValidationWarning("Warning: invalid server.tor.max_monthly_bandwidth; using default %s", defaults.MaxMonthlyBandwidth)
-		tor.MaxMonthlyBandwidth = defaults.MaxMonthlyBandwidth
-	} else if !strings.EqualFold(monthly, "unlimited") {
-		if _, err := ParseSize(monthly); err != nil {
-			logConfigValidationWarning("Warning: invalid server.tor.max_monthly_bandwidth; using default %s", defaults.MaxMonthlyBandwidth)
-			tor.MaxMonthlyBandwidth = defaults.MaxMonthlyBandwidth
-		}
 	}
 }
 

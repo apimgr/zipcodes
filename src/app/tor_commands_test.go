@@ -25,7 +25,7 @@ func TestTorDiskStatusUsesOnDiskHostname(t *testing.T) {
 		t.Fatal(err)
 	}
 	output := captureStdout(t, func() {
-		if err := torDiskStatus("status", config.DefaultConfig().Server.Tor, t.TempDir(), dataDir); err != nil {
+		if err := torDiskStatus("status", config.DefaultConfig().Tor, t.TempDir(), dataDir); err != nil {
 			t.Error(err)
 		}
 	})
@@ -40,7 +40,7 @@ func TestTorDiskStatusUsesOnDiskHostname(t *testing.T) {
 
 func TestTorDiskValidateReportsMissingTorrc(t *testing.T) {
 	output := captureStdout(t, func() {
-		if err := torDiskStatus("validate", config.DefaultConfig().Server.Tor, t.TempDir(), t.TempDir()); err != nil {
+		if err := torDiskStatus("validate", config.DefaultConfig().Tor, t.TempDir(), t.TempDir()); err != nil {
 			t.Error(err)
 		}
 	})
@@ -58,7 +58,7 @@ func TestTorDiskValidateReportsMissingTorrc(t *testing.T) {
 
 func TestTorDiskValidationUsesSelectedLanguage(t *testing.T) {
 	output := captureStdout(t, func() {
-		if err := torDiskStatus("validate", config.DefaultConfig().Server.Tor, t.TempDir(), t.TempDir(), "es"); err != nil {
+		if err := torDiskStatus("validate", config.DefaultConfig().Tor, t.TempDir(), t.TempDir(), "es"); err != nil {
 			t.Error(err)
 		}
 	})
@@ -155,15 +155,14 @@ func TestTorConfirmationUsesSelectedLanguage(t *testing.T) {
 }
 
 func TestTorControlRequestTimeoutAllowsManagedRestart(t *testing.T) {
-	cfg := config.DefaultConfig().Server.Tor
-	longTimeout := time.Duration(cfg.StartupTimeout+cfg.BootstrapTimeout+30) * time.Second
+	longTimeout := 270 * time.Second
 	for _, endpoint := range []string{"/server/tor/restart", "/server/tor/regenerate", "/server/tor/vanity/apply", "/server/tor/import-keys"} {
-		if got := torControlRequestTimeout(endpoint, cfg); got != longTimeout {
+		if got := torControlRequestTimeout(endpoint); got != longTimeout {
 			t.Errorf("torControlRequestTimeout(%q) = %s, want %s", endpoint, got, longTimeout)
 		}
 	}
 	for _, endpoint := range []string{"/server/tor/status", "/server/tor/validate", "/server/tor/vanity/start", "/server/tor/vanity/stop"} {
-		if got := torControlRequestTimeout(endpoint, cfg); got != 5*time.Second {
+		if got := torControlRequestTimeout(endpoint); got != 5*time.Second {
 			t.Errorf("torControlRequestTimeout(%q) = %s, want 5s", endpoint, got)
 		}
 	}

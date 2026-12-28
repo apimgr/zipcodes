@@ -42,6 +42,30 @@ enabled = false
 }
 
 func (s *I2PService) startI2PD(binary string) (string, error) {
+	for attempt := 0; ; attempt++ {
+		address, err := s.startI2PDAttempt(binary)
+		if err == nil || !errors.Is(err, errI2PSAMReadinessTimeout) {
+			return address, err
+		}
+		delay, retry := i2pSAMReadinessRetryDelay(attempt)
+		if !retry {
+			return "", fmt.Errorf("%w: %v", ErrI2PStartupRetriesExhausted, err)
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-s.ctx.Done():
+			if !timer.Stop() {
+				<-timer.C
+			}
+			return "", s.ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+var errI2PSAMReadinessTimeout = errors.New("i2pd SAM readiness timeout")
+
+func (s *I2PService) startI2PDAttempt(binary string) (string, error) {
 	configDir := filepath.Join(s.paths.Config, "i2p")
 	dataDir := filepath.Join(s.paths.Data, "i2p")
 	configPath := filepath.Join(configDir, "i2pd.conf")
@@ -98,7 +122,7 @@ func (s *I2PService) startI2PD(binary string) (string, error) {
 		}
 		if time.Now().After(deadline) {
 			stopI2PD(cmd, exited)
-			return "", errors.New("i2pd SAM port did not become ready within 60 seconds; inspect i2pd.log")
+			return "", fmt.Errorf("%w: inspect %s", errI2PSAMReadinessTimeout, filepath.Join(s.paths.Logs, "i2pd.log"))
 		}
 	}
 }

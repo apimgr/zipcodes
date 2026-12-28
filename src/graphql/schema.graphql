@@ -478,6 +478,8 @@ type Query {
   homepage: HomepageData
   "The me field in the public ZIP lookup schema."
   me: GeoIPLocation
+  "The search field in the public ZIP lookup schema."
+  search(lat: Float, lng: Float, q: String, radius: Float, zip: String): SearchPageData
   "The serverAbout field in the public ZIP lookup schema."
   serverAbout: AboutData
   "The serverDpo field in the public ZIP lookup schema."
@@ -514,6 +516,14 @@ type Query {
   zipcodesStateState(limit: Int, page: Int, state: String!): [Zipcode]
   "The zipcodesStats field in the public ZIP lookup schema."
   zipcodesStats: Stats
+}
+
+"The SearchPageData GraphQL type in the public ZIP lookup schema."
+type SearchPageData {
+  count: Int
+  nearby: [NearbyZipcode]
+  results: [Zipcode]
+  stats: Stats
 }
 
 "The SecurityContact GraphQL type in the public ZIP lookup schema."

@@ -422,10 +422,12 @@ func respondJSON(w http.ResponseWriter, r *http.Request, status int, data interf
 				delete(result, "error")
 				result["error"] = code
 				result["message"] = message
-				if _, ok := result["details"]; !ok {
-					result["details"] = map[string]interface{}{}
-				}
 			}
+		}
+	}
+	if result, ok := data.(map[string]interface{}); ok && result["ok"] == false {
+		if details, ok := result["details"].(map[string]interface{}); ok && len(details) == 0 {
+			delete(result, "details")
 		}
 	}
 	setResponseCacheControl(w, r, status)

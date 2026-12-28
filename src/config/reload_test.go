@@ -219,3 +219,13 @@ func TestConfigReloadManagerRecoversUnavailableSecretsAfterRepair(t *testing.T) 
 		t.Fatalf("repaired secrets did not become available: %+v", current)
 	}
 }
+
+func TestOverlayConfigurationChangesAreHotReloaded(t *testing.T) {
+	hot, restart := categorizeConfigChanges([]string{"tor.enabled", "tor.expose", "i2p.enabled"})
+	if len(restart) != 0 {
+		t.Fatalf("overlay settings require restart: %v", restart)
+	}
+	if !slices.Equal(hot, []string{"tor.enabled", "tor.expose", "i2p.enabled"}) {
+		t.Fatalf("hot overlay settings = %v", hot)
+	}
+}

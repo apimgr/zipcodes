@@ -23,7 +23,7 @@ func (s *Server) SetContactWorkflow(workflow *ContactWorkflow) {
 			NoIndex:     true,
 		})
 	}
-	workflow.TorContactEmail = func() string { return s.configSnapshot().Server.Tor.ContactEmail }
+	workflow.TorContactEmail = func() string { return s.configSnapshot().Tor.ContactEmail }
 	workflow.CSRFToken = csrfToken
 	workflow.VerifyCSRF = s.verifyFormCSRF
 	workflow.LocalPath = requestPath

@@ -43,7 +43,7 @@ func Load(arguments []string) (ServerConfig, error) {
 	flags.SetOutput(io.Discard)
 	var runtime RuntimeOptions
 	runtime.Lang = processArgumentLanguage(arguments)
-	var debug, i2p optionalBool
+	var debug optionalBool
 	flags.StringVar(&runtime.Port, "port", "", "Port to listen on")
 	flags.StringVar(&runtime.Address, "address", "", "Address to bind to")
 	flags.StringVar(&runtime.ConfigDir, "config", "", "Configuration directory")
@@ -74,7 +74,6 @@ func Load(arguments []string) (ServerConfig, error) {
 	flags.BoolVar(&runtime.IncludeSSL, "include-ssl", false, "Include SSL files in backups")
 	flags.BoolVar(&runtime.IncludeData, "include-data", false, "Include data files in backups")
 	flags.Var(&debug, "debug", "Enable debug logging")
-	flags.Var(&i2p, "i2p", "Enable the I2P eepsite")
 	runtime.RawArguments = append([]string(nil), arguments...)
 	if err := flags.Parse(normalizeProcessArguments(arguments)); err != nil {
 		return ServerConfig{Runtime: runtime}, err
@@ -114,7 +113,6 @@ func Load(arguments []string) (ServerConfig, error) {
 		runtime.BaseURL = baseURL
 	}
 	runtime.DebugProvided, runtime.Debug = debug.provided, debug.value
-	runtime.I2PProvided, runtime.I2P = i2p.provided, i2p.value
 	runtime.Arguments = append([]string(nil), flags.Args()...)
 	if runtime.ConfigDir == "" {
 		runtime.ConfigDir = paths.GetConfigDir("zipcodes")
@@ -186,7 +184,7 @@ func processArgumentLanguage(arguments []string) string {
 
 func normalizeProcessArguments(arguments []string) []string {
 	result := make([]string, 0, len(arguments))
-	booleanNames := map[string]bool{"--debug": true, "--i2p": true, "--include-ssl": true, "--include-data": true}
+	booleanNames := map[string]bool{"--debug": true, "--include-ssl": true, "--include-data": true}
 	for index := 0; index < len(arguments); index++ {
 		argument := arguments[index]
 		if argument == "--update" && (index+1 == len(arguments) || len(arguments[index+1]) > 0 && arguments[index+1][0] == '-') {

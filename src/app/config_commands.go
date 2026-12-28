@@ -84,9 +84,6 @@ func applyConfigShowOverrides(values map[string]config.DisplayEntry, options con
 	if value := strings.TrimSpace(os.Getenv("ZIPCODES_OUTPUT_EMOJI")); value != "" {
 		setDisplayEntry(values, "output.emoji", value, "ZIPCODES_OUTPUT_EMOJI")
 	}
-	if options.I2PProvided {
-		setDisplayEntry(values, "server.i2p.enabled", strconv.FormatBool(options.I2P), "--i2p")
-	}
 }
 
 func applyDirectoryConfigShow(values map[string]config.DisplayEntry, options config.RuntimeOptions) {

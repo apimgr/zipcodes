@@ -209,6 +209,7 @@ func secureOptionalPrivateAssetTree(root string, systemMode bool, serviceName st
 	}
 	resolved, err := ensureStartupDirectory(root, ownedRoots)
 	if err != nil {
+		log.Printf("WARN optional branding assets path %s is unavailable; branding assets disabled: %v", root, err)
 		return nil
 	}
 	return securePrivateTree(resolved, systemMode, serviceName, ownedRoots)

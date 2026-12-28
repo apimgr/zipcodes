@@ -17,6 +17,7 @@ var apiPathParameter = regexp.MustCompile(`\{([^{}]+)\}`)
 func (s *Server) registerVersionedAPIRoutes() {
 	for _, route := range []routes.Definition{
 		{Method: http.MethodGet, Path: "/api/{api_version}/homepage", Handler: http.HandlerFunc(s.handleHomepage), Response: "HomepageResponse"},
+		{Method: http.MethodGet, Path: "/api/{api_version}/search", Handler: http.HandlerFunc(s.handleSearchAPI), Response: "SearchPageResponse"},
 		{Method: http.MethodGet, Path: "/api/{api_version}", Handler: http.HandlerFunc(s.handleAPIRoot), Response: "APIRootResponse"},
 		{Method: http.MethodGet, Path: "/api/{api_version}/cli/binaries/{filename}", Handler: http.HandlerFunc(s.handleCLIBinary), Binary: "application/octet-stream"},
 		{Method: http.MethodPost, Path: "/api/{api_version}/server/mcp", Handler: http.HandlerFunc(s.handleMCP)},

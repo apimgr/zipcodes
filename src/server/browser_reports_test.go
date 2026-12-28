@@ -184,8 +184,11 @@ func TestBrowserReportErrorsUseCanonicalJSONEnvelope(t *testing.T) {
 		if response.Code != test.status || json.Unmarshal(response.Body.Bytes(), &envelope) != nil {
 			t.Fatalf("%s %s response = %d %q", test.method, test.path, response.Code, response.Body.String())
 		}
-		if envelope["ok"] != false || envelope["error"] != test.code || envelope["message"] == nil || envelope["details"] == nil {
+		if envelope["ok"] != false || envelope["error"] != test.code || envelope["message"] == nil {
 			t.Fatalf("%s %s error envelope = %#v", test.method, test.path, envelope)
+		}
+		if _, hasDetails := envelope["details"]; hasDetails {
+			t.Fatalf("%s %s error envelope has empty details: %#v", test.method, test.path, envelope)
 		}
 		if _, hasStatus := envelope["status"]; hasStatus {
 			t.Fatalf("%s %s error envelope contains forbidden status field: %#v", test.method, test.path, envelope)

@@ -92,9 +92,9 @@ func TestDPOFieldExposesTypedPublicData(t *testing.T) {
 func TestHomepageFieldExposesCanonicalPublicData(t *testing.T) {
 	store := publicReadTestStore{value: map[string]any{
 		"title": "Zipcodes API", "description": "Public ZIP tools",
-		"badge": map[string]any{"label": "Online", "status": "ok"},
+		"badge":          map[string]any{"label": "Online", "status": "ok"},
 		"lead_component": "search-box",
-		"stats": []any{map[string]any{"id": "zip-count", "label": "ZIP codes", "value": "33,100"}},
+		"stats":          []any{map[string]any{"id": "zip-count", "label": "ZIP codes", "value": "33,100"}},
 		"sections": []any{
 			map[string]any{"id": "api", "title": "API", "description": "References", "items": []any{
 				map[string]any{"id": "openapi", "label": "OpenAPI", "url": "/server/swagger", "description": "API schema"},
@@ -118,7 +118,7 @@ func TestHomepageFieldExposesCanonicalPublicData(t *testing.T) {
 					Status string `json:"status"`
 				} `json:"badge"`
 				LeadComponent string `json:"leadComponent"`
-				Actions     []struct {
+				Actions       []struct {
 					ID      string `json:"id"`
 					Label   string `json:"label"`
 					URL     string `json:"url"`
@@ -170,7 +170,7 @@ func TestQuerySchemaListsPublicServerReads(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("schema introspection = %d %s", response.Code, response.Body.String())
 	}
-	for _, field := range []string{"apiRoot", "apiAutodiscover", "health", "homepage", "serverAbout", "serverHelp", "serverHelpMcp", "serverPrivacy", "serverTerms", "serverDpo", "serverSecurity", "serverSecurityPolicy", "serverSecurityThanks", "zipcodes", "zipcodesAutocomplete", "zipcodesCityCity", "zipcodesNearby", "zipcodesRandom", "zipcodesSearch", "zipcodesStateState", "zipcodesStats", "zipcodesCode", "geoip", "me"} {
+	for _, field := range []string{"apiRoot", "apiAutodiscover", "health", "homepage", "search", "serverAbout", "serverHelp", "serverHelpMcp", "serverPrivacy", "serverTerms", "serverDpo", "serverSecurity", "serverSecurityPolicy", "serverSecurityThanks", "zipcodes", "zipcodesAutocomplete", "zipcodesCityCity", "zipcodesNearby", "zipcodesRandom", "zipcodesSearch", "zipcodesStateState", "zipcodesStats", "zipcodesCode", "geoip", "me"} {
 		if !strings.Contains(response.Body.String(), `"name": "`+field+`"`) {
 			t.Errorf("public read field %q missing from GraphQL schema: %s", field, response.Body.String())
 		}

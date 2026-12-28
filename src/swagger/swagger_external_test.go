@@ -32,6 +32,21 @@ func TestBuildOpenAPISpecFromRegisteredRoutes(t *testing.T) {
 	if !ok {
 		t.Fatalf("OpenAPI paths have type %T", specification["paths"])
 	}
+	components := specification["components"].(map[string]interface{})
+	schemas := components["schemas"].(map[string]interface{})
+	errorSchema := schemas["ErrorResponse"].(map[string]interface{})
+	required, ok := errorSchema["required"].([]string)
+	if !ok {
+		t.Fatalf("OpenAPI error required fields have type %T", errorSchema["required"])
+	}
+	for _, field := range required {
+		if field == "details" {
+			t.Fatal("OpenAPI ErrorResponse marks optional details as required")
+		}
+	}
+	if _, exists := errorSchema["properties"].(map[string]interface{})["details"]; !exists {
+		t.Fatal("OpenAPI ErrorResponse is missing the optional details property")
+	}
 	for _, route := range []string{"/", "/zipcodes/{code}", "/server/auth/check", "/server/reports/{name}", "/server/preferences/tokens/{id}/reveal", "/server/healthz.txt"} {
 		if _, exists := paths[route]; !exists {
 			t.Errorf("generated route superset is missing %q", route)
@@ -65,6 +80,7 @@ func TestBuildOpenAPISpecFromRegisteredRoutes(t *testing.T) {
 		"/api/autodiscover":       "AutoDiscoverResponse",
 		"/api/healthz":            "HealthData",
 		"/homepage":               "HomepageResponse",
+		"/search":                 "SearchPageResponse",
 		"/server/healthz":         "HealthData",
 		"/server/about":           "AboutResponse",
 		"/server/dpo":             "DPOResponse",

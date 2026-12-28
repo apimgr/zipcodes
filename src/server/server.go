@@ -86,6 +86,8 @@ type Server struct {
 	debugEnabled            bool
 	debugRoutesRegistered   bool
 	operatorTokenHash       [32]byte
+	cliMinWarningMu         sync.Mutex
+	cliMinWarnings          map[string]struct{}
 	configMu                sync.RWMutex
 	configReload            *config.ConfigReloadManager
 	formSubmissionMu        sync.Mutex
@@ -153,6 +155,7 @@ func NewWithPaths(db *database.DB, cfg *config.ServerConfig, address, port, vers
 		assetsDir:         assetsDir,
 		cacheCounters:     newRateCache(),
 		operatorTokenHash: hashOperatorToken(cfg.Secrets.Server.Token),
+		cliMinWarnings:    make(map[string]struct{}),
 		formSubmissions:   make(map[formSubmissionKey]*formSubmissionOutcome),
 		formSubmissionTTL: formSubmissionRetention,
 		healthStats:       newRequestStats(db),
@@ -473,7 +476,7 @@ func (s *Server) torResponsePrivacyMiddleware(next http.Handler) http.Handler {
 		if isTorRequest(r) {
 			if textualResponse(buffer.header.Get("Content-Type")) {
 				cfg := s.configSnapshot()
-				body = rewriteClearnetHosts(body, cfg, s.torHealthSnapshot().Hostname, cfg.Server.Tor.ContactEmail)
+				body = rewriteClearnetHosts(body, cfg, s.torHealthSnapshot().Hostname, cfg.Tor.ContactEmail)
 				w.Header().Del("Content-Length")
 			}
 		} else if status >= http.StatusOK && status < http.StatusMultipleChoices && (r.Method == http.MethodGet || r.Method == http.MethodHead) && strings.Contains(strings.ToLower(buffer.header.Get("Content-Type")), "text/html") && strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html") && !strings.HasPrefix(r.URL.Path, "/api/") && !strings.HasPrefix(r.URL.Path, "/static/") {
@@ -948,13 +951,37 @@ func (s *Server) setupMiddleware() {
 
 func (s *Server) i2pRequestMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isI2PBackendRequest(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		address := strings.TrimSpace(s.i2pCanonicalAddress())
-		host, _ := candidateHost(r.Host)
-		if address != "" && strings.HasSuffix(strings.ToLower(host), ".i2p") {
+		if address != "" {
 			r = r.WithContext(context.WithValue(r.Context(), i2pRequestKey{}, address))
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+type i2pBackendRequestKey struct{}
+
+// I2PBackendHandler marks requests from the dedicated SAM backend listener and
+// strips router-supplied identity headers before application middleware runs.
+func I2PBackendHandler(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for name := range r.Header {
+			if strings.HasPrefix(strings.ToLower(name), "x-i2p-") {
+				r.Header.Del(name)
+			}
+		}
+		r = r.WithContext(context.WithValue(r.Context(), i2pBackendRequestKey{}, true))
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isI2PBackendRequest(r *http.Request) bool {
+	isI2P, _ := r.Context().Value(i2pBackendRequestKey{}).(bool)
+	return isI2P
 }
 
 func (s *Server) databaseSyncMiddleware(next http.Handler) http.Handler {
@@ -1049,6 +1076,7 @@ func (s *Server) setupRoutes() {
 	s.get("/", s.handleSearchPage)
 	s.get("/search", s.handleSearchPage)
 	s.get("/geoip", s.handleGeoIPPage)
+	s.get("/me", s.handleMePage)
 	s.get("/server", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/server/about", http.StatusMovedPermanently)
 	})
@@ -1185,17 +1213,21 @@ func (s *Server) handleAutoDiscover(w http.ResponseWriter, r *http.Request) {
 	origin := publicURL.Scheme + "://" + publicURL.Host
 	cfg := s.configSnapshot()
 	apiVersion := strings.TrimPrefix(s.apiBasePath(), "/api/")
+	cliVersions := s.cliVersions(cfg)
 	data := map[string]any{
 		"name": projectpaths.ProjectName, "version": s.version,
 		"api":  map[string]string{"current_version": apiVersion},
-		"urls": s.autodiscoverOrigins(origin), "cli_versions": s.cliVersions(cfg), "cli_min_version": cfg.Server.Update.CLIMinVersion,
+		"urls": s.autodiscoverOrigins(origin), "cli_versions": cliVersions,
+	}
+	if minimum, include := s.cliMinVersion(cfg, cliVersions); include {
+		data["cli_min_version"] = minimum
 	}
 	tor := s.torHealthSnapshot()
-	if cfg.Server.Tor.Expose && tor.Enabled && tor.Status == "healthy" && tor.Hostname != "" {
+	if cfg.Tor.Expose && tor.Enabled && tor.Status == "healthy" && tor.Hostname != "" {
 		data["onion"] = tor.Hostname
 	}
 	i2p := s.i2pHealthSnapshot()
-	if cfg.Server.I2P.Expose && i2p.Enabled && i2p.Status == "healthy" && i2p.Hostname != "" {
+	if cfg.I2P.Expose && i2p.Enabled && i2p.Status == "healthy" && i2p.Hostname != "" {
 		data["i2p"] = i2p.Hostname
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"ok": true, "data": data})
@@ -2575,7 +2607,7 @@ func (s *Server) handleSecurityTxt(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if isTorRequest(r) {
-			if email := strings.TrimSpace(cfg.Server.Tor.ContactEmail); email != "" {
+			if email := strings.TrimSpace(cfg.Tor.ContactEmail); email != "" {
 				if _, err := fmt.Fprintf(w, "Contact: mailto:%s\n", email); err != nil {
 					return
 				}
@@ -2701,7 +2733,25 @@ func respondJSON(w http.ResponseWriter, status int, data interface{}) {
 	w.WriteHeader(status)
 	encoder := json.NewEncoder(w)
 	encoder.SetIndent("", "  ")
-	_ = encoder.Encode(data)
+	_ = encoder.Encode(omitEmptyErrorDetails(data))
+}
+
+func omitEmptyErrorDetails(data any) any {
+	payload, ok := data.(map[string]any)
+	if !ok || payload["ok"] != false {
+		return data
+	}
+	details, ok := payload["details"].(map[string]any)
+	if !ok || len(details) != 0 {
+		return data
+	}
+	copyPayload := make(map[string]any, len(payload)-1)
+	for key, value := range payload {
+		if key != "details" {
+			copyPayload[key] = value
+		}
+	}
+	return copyPayload
 }
 
 func respondError(w http.ResponseWriter, status int, message string) {

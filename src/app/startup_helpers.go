@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -51,6 +52,35 @@ func resolveRuntimeAppPath(path string) (string, error) {
 		log.Printf("INFO: resolved app path %s -> %s", path, resolved)
 	}
 	return resolved, nil
+}
+
+func resolveRuntimeSQLiteURL(databaseURL string) (string, string, error) {
+	if databaseURL == ":memory:" {
+		return databaseURL, databaseURL, nil
+	}
+	sqlitePath := databaseURL
+	fileURL := strings.HasPrefix(strings.ToLower(databaseURL), "file:")
+	var parsed *url.URL
+	if fileURL {
+		var err error
+		parsed, err = url.Parse(databaseURL)
+		if err != nil || parsed.Path == "" {
+			return "", "", fmt.Errorf("invalid SQLite file URL")
+		}
+		sqlitePath = parsed.Path
+	}
+	resolved, err := paths.ResolveAppFileTarget(sqlitePath)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve SQLite database target %s: %w", sqlitePath, err)
+	}
+	if fileURL {
+		parsed.Path = resolved
+		parsed.RawPath = ""
+		databaseURL = parsed.String()
+	} else {
+		databaseURL = resolved
+	}
+	return databaseURL, resolved, nil
 }
 
 func decodeAtRestEncryptionKey(value string) ([]byte, error) {
@@ -176,16 +206,6 @@ func RegisterTokenCleanupTask(s *scheduler.Scheduler, db *database.DB, cfg *conf
 func SetBuildMetadata(version, buildEpoch string) {
 	SetRuntimeVersion(version)
 	RuntimeBuildEpoch = buildEpoch
-}
-
-func ResolveI2PEnabled(configured, flagProvided, flagEnabled bool, envValue string, envSet bool) (bool, error) {
-	if flagProvided {
-		return flagEnabled, nil
-	}
-	if !envSet {
-		return configured, nil
-	}
-	return config.ParseBoolOrDefault("I2P", envValue, configured), nil
 }
 
 func ResolvePIDFilePath(flagValue, envValue, defaultValue string) string {
@@ -667,12 +687,12 @@ func nextDailyRun(after time.Time, location *time.Location) time.Time {
 
 func torConfigFromConfig(cfg config.TorConfig) overlay.TorConfig {
 	return overlay.TorConfig{
-		Binary: cfg.Binary, StartupTimeout: cfg.StartupTimeout, BootstrapTimeout: cfg.BootstrapTimeout,
-		UseNetwork: cfg.UseNetwork, MaxCircuits: cfg.MaxCircuits, CircuitTimeout: cfg.CircuitTimeout,
-		SafeLogging: cfg.SafeLogging, MaxStreamsPerCircuit: cfg.MaxStreamsPerCircuit,
-		CloseCircuitOnStreamLimit: cfg.CloseCircuitOnStreamLimit, BandwidthRate: cfg.BandwidthRate,
-		BandwidthBurst: cfg.BandwidthBurst, MaxMonthlyBandwidth: cfg.MaxMonthlyBandwidth,
-		NumIntroPoints: cfg.NumIntroPoints, VirtualPort: cfg.VirtualPort,
+		Binary: cfg.Binary, StartupTimeout: 60, BootstrapTimeout: 180,
+		UseNetwork: cfg.UseNetwork, MaxCircuits: 32, CircuitTimeout: 60,
+		SafeLogging: true, MaxStreamsPerCircuit: 100,
+		CloseCircuitOnStreamLimit: true, BandwidthRate: "1 MB",
+		BandwidthBurst: "2 MB", MaxMonthlyBandwidth: "100 GB",
+		NumIntroPoints: 3, VirtualPort: 80,
 	}
 }
 

@@ -552,6 +552,9 @@ func TestPreferencesResetClearsPathScopedAndGuestCookies(t *testing.T) {
 		}
 		if cookie.MaxAge < 0 {
 			cleared[cookie.Name] = true
+			if !cookie.HttpOnly {
+				t.Errorf("reset cookie %q is not HttpOnly", cookie.Name)
+			}
 		}
 	}
 	for _, name := range []string{"theme", "lang", "zipcodes_pref_sort", "cookie_consent", "ccpa_opt_out", "zipcodes_build", dismissedAnnouncementsCookie, visitorFlashCookie} {
@@ -610,6 +613,9 @@ func TestConsentDeclineExpiresPreferencesAndAuditsRealActorIP(t *testing.T) {
 	for _, cookie := range response.Result().Cookies() {
 		if cookie.Name == "cookie_consent" {
 			consentFound = true
+			if !cookie.HttpOnly {
+				t.Error("consent cookie is not HttpOnly")
+			}
 			consent, ok := decodeCookieConsent(cookie.Value)
 			if !ok || consent.Preferences || consent.Analytics {
 				t.Errorf("decline consent cookie = %#v, valid=%t", consent, ok)
@@ -659,11 +665,17 @@ func TestPreferencesSaveWithdrawalExpiresCookiesAndBlocksWrites(t *testing.T) {
 		if cookie.Name == "theme" || cookie.Name == "lang" {
 			if cookie.MaxAge < 0 {
 				cleared[cookie.Name] = true
+				if !cookie.HttpOnly {
+					t.Errorf("withdrawn preference cookie %q is not HttpOnly", cookie.Name)
+				}
 			} else {
 				t.Errorf("withdrawal re-applied %s=%q", cookie.Name, cookie.Value)
 			}
 		}
 		if cookie.Name == "cookie_consent" {
+			if !cookie.HttpOnly {
+				t.Error("withdrawn consent cookie is not HttpOnly")
+			}
 			consent, ok := decodeCookieConsent(cookie.Value)
 			if !ok || consent.Preferences || consent.Analytics {
 				t.Errorf("withdrawal consent cookie = %#v, valid=%t", consent, ok)
@@ -715,7 +727,7 @@ func TestPreferenceSyncImportInputVariantsAndLimits(t *testing.T) {
 				t.Fatalf("theme = %#v, want %q; data=%#v", data["theme"], test.want, data)
 			}
 			for _, cookie := range response.Result().Cookies() {
-				if cookie.Name == "theme" && (cookie.Path != "/" || cookie.MaxAge != 31536000 || cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode) {
+				if cookie.Name == "theme" && (cookie.Path != "/" || cookie.MaxAge != 31536000 || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode) {
 					t.Errorf("theme cookie attributes = %#v", cookie)
 				}
 			}
@@ -876,7 +888,7 @@ func TestPreferenceSyncCookieSecureBehindTrustedTLSProxy(t *testing.T) {
 	}
 	for _, cookie := range response.Result().Cookies() {
 		if cookie.Name == "theme" {
-			if !cookie.Secure || cookie.Path != "/" || cookie.MaxAge != 31536000 || cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode {
+			if !cookie.Secure || cookie.Path != "/" || cookie.MaxAge != 31536000 || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode {
 				t.Fatalf("proxied theme cookie attributes = %#v", cookie)
 			}
 			return

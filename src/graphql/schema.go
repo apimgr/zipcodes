@@ -62,6 +62,16 @@ func NewSchema(store ZIPStore, language ...string) (gql.Schema, error) {
 			}},
 		},
 	})
+	searchPageDataType := gql.NewObject(gql.ObjectConfig{
+		Name:        "SearchPageData",
+		Description: i18n.T(lang, "web.docs.graphql.schema.type", map[string]any{"name": "SearchPageData"}),
+		Fields: gql.Fields{
+			"results": &gql.Field{Type: gql.NewList(zipType), Resolve: func(p gql.ResolveParams) (interface{}, error) { return p.Source.(SearchPageData).Results, nil }},
+			"nearby":  &gql.Field{Type: gql.NewList(nearbyType), Resolve: func(p gql.ResolveParams) (interface{}, error) { return p.Source.(SearchPageData).Nearby, nil }},
+			"count":   &gql.Field{Type: gql.Int, Resolve: func(p gql.ResolveParams) (interface{}, error) { return p.Source.(SearchPageData).Count, nil }},
+			"stats":   &gql.Field{Type: statsType, Resolve: func(p gql.ResolveParams) (interface{}, error) { return p.Source.(SearchPageData).Stats, nil }},
+		},
+	})
 	autocompleteType := gql.NewObject(gql.ObjectConfig{
 		Name:        "AutocompleteData",
 		Description: i18n.T(lang, "web.docs.graphql.schema.type", map[string]any{"name": "AutocompleteData"}),
@@ -373,6 +383,27 @@ func NewSchema(store ZIPStore, language ...string) (gql.Schema, error) {
 		Name:        "Query",
 		Description: i18n.T(lang, "web.docs.graphql.schema.type", map[string]any{"name": "Query"}),
 		Fields: gql.Fields{
+			"search": &gql.Field{
+				Type: searchPageDataType,
+				Args: gql.FieldConfigArgument{
+					"q":      &gql.ArgumentConfig{Type: gql.String},
+					"zip":    &gql.ArgumentConfig{Type: gql.String},
+					"radius": &gql.ArgumentConfig{Type: gql.Float},
+					"lat":    &gql.ArgumentConfig{Type: gql.Float},
+					"lng":    &gql.ArgumentConfig{Type: gql.Float},
+				},
+				Resolve: func(p gql.ResolveParams) (interface{}, error) {
+					reader, ok := store.(PublicSearchStore)
+					if !ok {
+						return nil, graphQLError(lang, "web.docs.graphql.schema.public_read_unavailable")
+					}
+					value, err := reader.ReadSearch(p.Args)
+					if err != nil {
+						return nil, err
+					}
+					return value, nil
+				},
+			},
 			"apiRoot":              publicReadField(apiRootType, store, "apiRoot", lang),
 			"apiAutodiscover":      publicReadField(autoDiscoverType, store, "apiAutodiscover", lang),
 			"health":               publicReadField(healthDataType, store, "health", lang),

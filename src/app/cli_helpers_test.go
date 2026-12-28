@@ -218,20 +218,6 @@ func TestMainConfigurationHelpers(t *testing.T) {
 			t.Fatalf("configured domain resolution = %#v", got)
 		}
 	})
-	t.Run("I2P override precedence", func(t *testing.T) {
-		if enabled, err := resolveI2PEnabled(false, false, false, "true", false); err != nil || enabled {
-			t.Fatalf("unset environment override = %t, %v", enabled, err)
-		}
-		if enabled, err := resolveI2PEnabled(false, false, false, "true", true); err != nil || !enabled {
-			t.Fatalf("environment override = %t, %v", enabled, err)
-		}
-		if enabled, err := resolveI2PEnabled(false, true, false, "true", true); err != nil || enabled {
-			t.Fatalf("CLI override = %t, %v", enabled, err)
-		}
-		if enabled, err := resolveI2PEnabled(true, false, false, "invalid", true); err != nil || !enabled {
-			t.Fatalf("invalid environment override should use configured value: %t, %v", enabled, err)
-		}
-	})
 }
 
 func TestStatusFormattingHelpers(t *testing.T) {
@@ -421,7 +407,7 @@ func TestPrintHelpUsesConfiguredLanguageAndListsServerFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	output := captureStdout(t, func() { printHelp("", configDir) })
-	for _, expected := range []string{"Uso:", "--baseurl PATH", "--debug", "--i2p", "--color MODE", "--lang CODE", "--shell COMMAND", "production, development, debug"} {
+	for _, expected := range []string{"Uso:", "--baseurl PATH", "--debug", "--color MODE", "--lang CODE", "--shell COMMAND", "production, development, debug"} {
 		if !strings.Contains(output, expected) {
 			t.Errorf("configured-language help output is missing %q", expected)
 		}

@@ -1,10 +1,13 @@
 package paths
 
 import (
+	"bytes"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -378,8 +381,19 @@ func TestSecureStartupPathsSkipsUnresolvableOptionalBrandingAssets(t *testing.T)
 	if err := os.Symlink(first, second); err != nil {
 		t.Fatal(err)
 	}
+	var logs bytes.Buffer
+	previousOutput := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previousOutput) })
 	if err := SecureStartupPaths(configDir, dataDir, false, "zipcodes"); err != nil {
 		t.Fatalf("unresolvable optional branding assets stopped startup path enforcement: %v", err)
+	}
+	if !strings.Contains(logs.String(), "WARN optional branding assets path "+first) {
+		t.Fatalf("unresolvable optional branding assets warning = %q; want path %q", logs.String(), first)
+	}
+	info, err := os.Lstat(first)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("unresolvable branding path info = %v, %v; want preserved symlink", info, err)
 	}
 }
 

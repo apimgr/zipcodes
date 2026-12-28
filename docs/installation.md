@@ -31,6 +31,8 @@ On a supported host, install a system service with `sudo zipcodes --service --in
 
 The system systemd installer retains `ProtectSystem=true` and adds exact optional writable paths for configured local SQLite storage, remote SQLite cache storage, and the effective backup directory. It carries the resolved config/data/backup paths into the unit. Unknown database URL schemes, paths hidden by `ProtectHome=yes`, and overly broad writable paths fail installation instead of weakening the sandbox.
 
+Generated systemd and OpenRC definitions set `HOME` to the resolved application data directory. That directory is owned by the service account and remains the home path after the server drops privileges.
+
 On Windows, run `zipcodes.exe --service --install` from an elevated terminal. The installer registers and starts the service under its Virtual Service Account. The service reports startup and running state to the Service Control Manager; Stop or Shut down requests cancel the server context and allow its graceful shutdown path to finish. Use `zipcodes.exe --service stop` or the Windows Services console to stop it.
 
 For a Linux systemd host, the installer is an optional wrapper for a locally built server binary. Pass the build's project temp directory explicitly because `sudo` may change `HOME`:

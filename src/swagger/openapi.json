@@ -259,8 +259,7 @@
         "required": [
           "ok",
           "error",
-          "message",
-          "details"
+          "message"
         ],
         "type": "object"
       },
@@ -1319,6 +1318,50 @@
       },
       "RawJSONObject": {
         "additionalProperties": true,
+        "type": "object"
+      },
+      "SearchPageData": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "nearby": {
+            "items": {
+              "$ref": "#/components/schemas/NearbyZipcode"
+            },
+            "type": "array"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/Zipcode"
+            },
+            "type": "array"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/StatsData"
+          }
+        },
+        "type": "object"
+      },
+      "SearchPageResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/SearchPageData"
+          },
+          "ok": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "data"
+        ],
         "type": "object"
       },
       "SearchResponse": {
@@ -2653,6 +2696,88 @@
         "tags": [
           "server"
         ]
+      }
+    },
+    "/search": {
+      "get": {
+        "description": "Returns the same data envelope as the JSON representation of /search. A radius search accepts zip or lat/lng with radius; text search uses q.",
+        "operationId": "getSearch",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "zip",
+            "schema": {
+              "pattern": "^[0-9]{5}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "radius",
+            "schema": {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lat",
+            "schema": {
+              "maximum": 90,
+              "minimum": -90,
+              "type": "number"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lng",
+            "schema": {
+              "maximum": 180,
+              "minimum": -180,
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchPageResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Resource not found"
+          }
+        },
+        "summary": "Search ZIP records for the browser search page"
       }
     },
     "/server/about": {

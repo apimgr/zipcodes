@@ -17,17 +17,13 @@ func resolveSystemdInstallPaths(cfg config.ServerConfig) (svcmgr.SystemdInstallP
 	if configDir == "" {
 		configDir = paths.GetConfigDir("zipcodes")
 	}
-	dataDir := cfg.Runtime.DataDir
-	if dataDir == "" {
-		dataDir = paths.GetDataDir("zipcodes")
-	}
 	configDir, err := systemdAbsolutePath(configDir)
 	if err != nil {
 		return svcmgr.SystemdInstallPaths{}, fmt.Errorf("resolve config directory: %w", err)
 	}
-	dataDir, err = systemdAbsolutePath(dataDir)
+	dataDir, err := resolveServiceDataDir(cfg)
 	if err != nil {
-		return svcmgr.SystemdInstallPaths{}, fmt.Errorf("resolve data directory: %w", err)
+		return svcmgr.SystemdInstallPaths{}, err
 	}
 	databaseDir, databaseDirEnv, err := systemdDatabaseDirectory(cfg, dataDir)
 	if err != nil {
@@ -48,6 +44,18 @@ func resolveSystemdInstallPaths(cfg config.ServerConfig) (svcmgr.SystemdInstallP
 		ConfigDir: configDir, DataDir: dataDir, DatabaseDir: databaseDir,
 		BackupDir: backupDir, DatabaseDirEnv: databaseDirEnv,
 	}, nil
+}
+
+func resolveServiceDataDir(cfg config.ServerConfig) (string, error) {
+	dataDir := strings.TrimSpace(cfg.Runtime.DataDir)
+	if dataDir == "" {
+		dataDir = paths.GetDataDir("zipcodes")
+	}
+	resolved, err := systemdAbsolutePath(dataDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve data directory: %w", err)
+	}
+	return resolved, nil
 }
 
 func systemdDatabaseDirectory(cfg config.ServerConfig, dataDir string) (string, string, error) {

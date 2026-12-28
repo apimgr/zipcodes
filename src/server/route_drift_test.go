@@ -34,7 +34,6 @@ var (
 	contractPathPattern   = regexp.MustCompile("`(/[^`]*)`")
 	contractParamPattern  = regexp.MustCompile(`\{[^{}]+\}`)
 	apiVersionSegment     = regexp.MustCompile(`^v[0-9]+$`)
-	contractMethodPattern = regexp.MustCompile(`(?i)\b(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)\b`)
 	contractAnyMethod     = regexp.MustCompile(`(?i)^\s*ALL\s*$`)
 	contractInlineRoute   = regexp.MustCompile("(?i)\\b(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)\\s+(/[^\\s`,;]+)")
 )
@@ -44,9 +43,18 @@ func TestAIAndIDEARouteContractDrift(t *testing.T) {
 	aiText := readProjectFile(t, root, "AI.md")
 	ideaText := readProjectFile(t, root, "IDEA.md")
 
-	templateRoutes, prefixes := parseTemplateRouteInventory(aiText)
-	projectRoutes, hasProjectInventory := parseIDEARouteInventory(ideaText)
-	projectPages, hasPageInventory := parseIDEAPageRouteInventory(ideaText)
+	templateRoutes, prefixes, err := parseTemplateRouteInventory("AI.md", aiText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectRoutes, hasProjectInventory, err := parseIDEARouteInventory("IDEA.md", ideaText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectPages, hasPageInventory, err := parseIDEAPageRouteInventory("IDEA.md", ideaText)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !hasProjectInventory {
 		t.Fatalf("route inventory drift: IDEA.md is missing the required ### API routes subsection")
 	}
@@ -152,6 +160,56 @@ func TestAIAndIDEARouteContractDrift(t *testing.T) {
 	}
 }
 
+func TestRouteInventoryParsersRejectMalformedRows(t *testing.T) {
+	tests := []struct {
+		name   string
+		source string
+		input  string
+		line   string
+		parse  func(string, string) error
+	}{
+		{
+			name: "template multiple paths", source: "AI.md", line: ":3:",
+			input: "| Path | Method |\n| --- | --- |\n| `/one` and `/two` | GET |\n",
+			parse: func(source, input string) error { _, _, err := parseTemplateRouteInventory(source, input); return err },
+		},
+		{
+			name: "template invalid mixed method", source: "AI.md", line: ":3:",
+			input: "| Path | Method |\n| --- | --- |\n| `/one` | GET/nope |\n",
+			parse: func(source, input string) error { _, _, err := parseTemplateRouteInventory(source, input); return err },
+		},
+		{
+			name: "template short row", source: "AI.md", line: ":3:",
+			input: "| Path | Method |\n| --- | --- |\n| `/one` |\n",
+			parse: func(source, input string) error { _, _, err := parseTemplateRouteInventory(source, input); return err },
+		},
+		{
+			name: "project invalid mixed method", source: "IDEA.md", line: ":4:",
+			input: "### API routes\n| Path | Method |\n| --- | --- |\n| `/api/one` | GET/nope |\n",
+			parse: func(source, input string) error { _, _, err := parseIDEARouteInventory(source, input); return err },
+		},
+		{
+			name: "project page empty method", source: "IDEA.md", line: ":4:",
+			input: "### Page routes\n| Path | Method |\n| --- | --- |\n| `/page` |  |\n",
+			parse: func(source, input string) error { _, _, err := parseIDEAPageRouteInventory(source, input); return err },
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := test.parse(test.source, test.input)
+			if err == nil {
+				t.Fatal("malformed inventory row was accepted")
+			}
+			message := err.Error()
+			for _, expected := range []string{test.source, test.line, "cell"} {
+				if !strings.Contains(message, expected) {
+					t.Fatalf("parser error %q does not identify %q", message, expected)
+				}
+			}
+		})
+	}
+}
+
 func projectRoot(t *testing.T) string {
 	t.Helper()
 	_, source, _, ok := runtime.Caller(0)
@@ -170,7 +228,7 @@ func readProjectFile(t *testing.T, root, name string) string {
 	return string(contents)
 }
 
-func parseTemplateRouteInventory(markdown string) (map[string]routeContract, []routeContract) {
+func parseTemplateRouteInventory(source, markdown string) (map[string]routeContract, []routeContract, error) {
 	routes := make(map[string]routeContract)
 	var prefixes []routeContract
 	lines := strings.Split(markdown, "\n")
@@ -200,46 +258,57 @@ func parseTemplateRouteInventory(markdown string) (map[string]routeContract, []r
 		optionalSection := strings.Contains(strings.ToUpper(heading), "OPTIONAL")
 		for i += 2; i < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i]), "|"); i++ {
 			cells := splitMarkdownRow(lines[i])
-			if pathColumn >= len(cells) || methodColumn >= len(cells) || illustrative {
+			if illustrative {
 				continue
 			}
-			paths := markdownPaths(cells[pathColumn])
-			methods := inventoryMethods(cells[methodColumn])
-			if contractAnyMethod.MatchString(cells[methodColumn]) {
-				for _, path := range paths {
-					for _, expanded := range expandOptionalPath(path) {
-						if strings.HasSuffix(expanded, "/*") {
-							prefixes = append(prefixes, routeContract{method: "ALL", path: canonicalContractPath(expanded), optional: optionalSection})
-						}
+			pathCell, ok := inventoryCell(source, i+1, cells, pathColumn, "path")
+			if !ok {
+				return nil, nil, inventoryCellError(source, i+1, "path", "<missing>", "column is missing")
+			}
+			path, err := parseInventoryPath(source, i+1, pathCell)
+			if err != nil {
+				return nil, nil, err
+			}
+			methodCell, ok := inventoryCell(source, i+1, cells, methodColumn, "method")
+			if !ok {
+				return nil, nil, inventoryCellError(source, i+1, "method", "<missing>", "column is missing")
+			}
+			if contractAnyMethod.MatchString(methodCell) {
+				if !strings.HasSuffix(path, "/*") {
+					return nil, nil, inventoryCellError(source, i+1, "method", methodCell, "ALL is valid only for a prefix path ending in /*")
+				}
+				for _, expanded := range expandOptionalPath(path) {
+					if strings.HasSuffix(expanded, "/*") {
+						prefixes = append(prefixes, routeContract{method: "ALL", path: canonicalContractPath(expanded), optional: optionalSection})
 					}
 				}
 				continue
 			}
-			if len(methods) == 0 {
-				continue
+			methods, err := parseInventoryMethods(source, i+1, methodCell, false)
+			if err != nil {
+				return nil, nil, err
 			}
-			for _, path := range paths {
-				for _, expanded := range expandOptionalPath(path) {
-					for _, method := range methods {
-						condition := rowMountCondition(cells)
-						optional := optionalSection || condition != ""
-						route := routeContract{method: method, path: canonicalContractPath(expanded), class: contractRouteClass(expanded), optional: optional, condition: condition}
-						routes[routeKey(route.method, route.path)] = route
-					}
+			for _, expanded := range expandOptionalPath(path) {
+				for _, method := range methods {
+					condition := rowMountCondition(cells)
+					optional := optionalSection || condition != ""
+					route := routeContract{method: method, path: canonicalContractPath(expanded), class: contractRouteClass(expanded), optional: optional, condition: condition}
+					routes[routeKey(route.method, route.path)] = route
 				}
 			}
 		}
 	}
-	return routes, prefixes
+	return routes, prefixes, nil
 }
 
-func parseIDEARouteInventory(markdown string) (map[string]routeContract, bool) {
+func parseIDEARouteInventory(source, markdown string) (map[string]routeContract, bool, error) {
 	routes := make(map[string]routeContract)
 	lines := strings.Split(markdown, "\n")
 	inInventory := false
 	seen := false
 	pathColumn, methodColumn := -1, -1
-	for _, line := range lines {
+	for index, line := range lines {
+		lineNumber := index + 1
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "### ") {
 			inInventory = strings.TrimSpace(strings.TrimPrefix(trimmed, "### ")) == "API routes"
@@ -259,16 +328,30 @@ func parseIDEARouteInventory(markdown string) (map[string]routeContract, bool) {
 			cells := splitMarkdownRow(trimmed)
 			if pathColumn < 0 || methodColumn < 0 {
 				pathColumn, methodColumn = inventoryColumns(cells)
-				continue
-			}
-			if pathColumn >= len(cells) || methodColumn >= len(cells) {
-				continue
-			}
-			for _, path := range markdownPaths(cells[pathColumn]) {
-				path = canonicalContractPath(path)
-				for _, method := range inventoryMethods(cells[methodColumn]) {
-					routes[routeKey(method, path)] = routeContract{method: method, path: path, class: contractRouteClass(path)}
+				if pathColumn < 0 || methodColumn < 0 {
+					return nil, seen, inventoryCellError(source, lineNumber, "header", trimmed, "API route table requires path and method columns")
 				}
+				continue
+			}
+			pathCell, ok := inventoryCell(source, lineNumber, cells, pathColumn, "path")
+			if !ok {
+				return nil, seen, inventoryCellError(source, lineNumber, "path", "<missing>", "column is missing")
+			}
+			path, err := parseInventoryPath(source, lineNumber, pathCell)
+			if err != nil {
+				return nil, seen, err
+			}
+			methodCell, ok := inventoryCell(source, lineNumber, cells, methodColumn, "method")
+			if !ok {
+				return nil, seen, inventoryCellError(source, lineNumber, "method", "<missing>", "column is missing")
+			}
+			methods, err := parseInventoryMethods(source, lineNumber, methodCell, true)
+			if err != nil {
+				return nil, seen, err
+			}
+			path = canonicalContractPath(path)
+			for _, method := range methods {
+				routes[routeKey(method, path)] = routeContract{method: method, path: path, class: contractRouteClass(path)}
 			}
 			continue
 		}
@@ -279,16 +362,17 @@ func parseIDEARouteInventory(markdown string) (map[string]routeContract, bool) {
 			routes[routeKey(method, path)] = routeContract{method: method, path: path, class: contractRouteClass(path)}
 		}
 	}
-	return routes, seen
+	return routes, seen, nil
 }
 
-func parseIDEAPageRouteInventory(markdown string) (map[string]routeContract, bool) {
+func parseIDEAPageRouteInventory(source, markdown string) (map[string]routeContract, bool, error) {
 	routes := make(map[string]routeContract)
 	lines := strings.Split(markdown, "\n")
 	inInventory := false
 	seen := false
 	pathColumn, methodColumn := -1, -1
-	for _, line := range lines {
+	for index, line := range lines {
+		lineNumber := index + 1
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "### ") {
 			inInventory = strings.TrimSpace(strings.TrimPrefix(trimmed, "### ")) == "Page routes"
@@ -307,19 +391,33 @@ func parseIDEAPageRouteInventory(markdown string) (map[string]routeContract, boo
 		}
 		if pathColumn < 0 || methodColumn < 0 {
 			pathColumn, methodColumn = inventoryColumns(cells)
-			continue
-		}
-		if pathColumn >= len(cells) || methodColumn >= len(cells) {
-			continue
-		}
-		for _, path := range markdownPaths(cells[pathColumn]) {
-			path = canonicalContractPath(path)
-			for _, method := range inventoryMethods(cells[methodColumn]) {
-				routes[routeKey(method, path)] = routeContract{method: method, path: path, class: "page"}
+			if pathColumn < 0 || methodColumn < 0 {
+				return nil, seen, inventoryCellError(source, lineNumber, "header", trimmed, "page route table requires path and method columns")
 			}
+			continue
+		}
+		pathCell, ok := inventoryCell(source, lineNumber, cells, pathColumn, "path")
+		if !ok {
+			return nil, seen, inventoryCellError(source, lineNumber, "path", "<missing>", "column is missing")
+		}
+		path, err := parseInventoryPath(source, lineNumber, pathCell)
+		if err != nil {
+			return nil, seen, err
+		}
+		methodCell, ok := inventoryCell(source, lineNumber, cells, methodColumn, "method")
+		if !ok {
+			return nil, seen, inventoryCellError(source, lineNumber, "method", "<missing>", "column is missing")
+		}
+		methods, err := parseInventoryMethods(source, lineNumber, methodCell, false)
+		if err != nil {
+			return nil, seen, err
+		}
+		path = canonicalContractPath(path)
+		for _, method := range methods {
+			routes[routeKey(method, path)] = routeContract{method: method, path: path, class: "page"}
 		}
 	}
-	return routes, seen
+	return routes, seen, nil
 }
 
 func splitMarkdownRow(line string) []string {
@@ -352,32 +450,57 @@ func inventoryColumns(header []string) (int, int) {
 	return pathColumn, methodColumn
 }
 
-func markdownPaths(cell string) []string {
-	matches := contractPathPattern.FindAllStringSubmatch(cell, -1)
-	paths := make([]string, 0, len(matches))
-	for _, match := range matches {
-		path := strings.SplitN(match[1], "?", 2)[0]
-		if strings.HasPrefix(path, "/") {
-			paths = append(paths, path)
-		}
+func inventoryCell(source string, line int, cells []string, column int, name string) (string, bool) {
+	if column < 0 || column >= len(cells) {
+		return "", false
 	}
-	return paths
+	return strings.TrimSpace(cells[column]), true
 }
 
-func inventoryMethods(cell string) []string {
-	cell = strings.TrimSpace(strings.ReplaceAll(cell, "`", ""))
-	if contractAnyMethod.MatchString(cell) {
-		return nil
+func parseInventoryPath(source string, line int, cell string) (string, error) {
+	trimmed := strings.TrimSpace(cell)
+	matches := contractPathPattern.FindAllStringSubmatch(trimmed, -1)
+	if len(matches) != 1 || trimmed != "`"+matches[0][1]+"`" {
+		return "", inventoryCellError(source, line, "path", cell, "must contain exactly one backticked path and nothing else")
 	}
-	parts := regexp.MustCompile(`[/,]`).Split(cell, -1)
+	path := matches[0][1]
+	if !strings.HasPrefix(path, "/") {
+		return "", inventoryCellError(source, line, "path", cell, "must start with /")
+	}
+	return strings.SplitN(path, "?", 2)[0], nil
+}
+
+func parseInventoryMethods(source string, line int, cell string, allowProtocolMethods bool) ([]string, error) {
+	value := strings.TrimSpace(strings.ReplaceAll(cell, "`", ""))
+	if value == "" {
+		return nil, inventoryCellError(source, line, "method", cell, "must list at least one method")
+	}
+	parts := regexp.MustCompile(`[/,]`).Split(value, -1)
 	methods := make([]string, 0, len(parts))
 	for _, part := range parts {
-		method := strings.ToUpper(strings.TrimSpace(part))
-		if contractMethodPattern.MatchString(method) && strings.TrimSpace(contractMethodPattern.ReplaceAllString(method, "")) == "" {
-			methods = append(methods, method)
+		method := strings.TrimSpace(part)
+		if method == "" || method != strings.ToUpper(method) {
+			return nil, inventoryCellError(source, line, "method", cell, "contains an empty or non-uppercase method")
 		}
+		valid := false
+		if allowProtocolMethods {
+			valid = regexp.MustCompile(`^[A-Z]+$`).MatchString(method)
+		} else {
+			switch method {
+			case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+				valid = true
+			}
+		}
+		if !valid {
+			return nil, inventoryCellError(source, line, "method", cell, "contains a method outside the allowed route method set")
+		}
+		methods = append(methods, method)
 	}
-	return methods
+	return methods, nil
+}
+
+func inventoryCellError(source string, line int, cellName, cell, reason string) error {
+	return fmt.Errorf("%s:%d: malformed %s cell %q: %s", source, line, cellName, cell, reason)
 }
 
 func expandOptionalPath(path string) []string {

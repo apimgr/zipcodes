@@ -22,8 +22,26 @@ type geoIPPageData struct {
 
 var geoIPPageTemplate = "template/page/geoip.tmpl"
 
+func (s *Server) handleMePage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if frontendPageFormat(r) == "json" {
+		geoip.MeHandler(w, r)
+		return
+	}
+	s.handleGeoIPPage(w, r)
+}
+
 func (s *Server) handleGeoIPPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if frontendPageFormat(r) == "json" {
+		apiRequest := r.Clone(r.Context())
+		apiURL := *r.URL
+		apiURL.Path = s.apiBasePath() + "/geoip"
+		apiURL.RawPath = ""
+		apiRequest.URL = &apiURL
+		geoip.LookupHandler(w, apiRequest)
+		return
+	}
 	lang := i18n.FromContext(r.Context())
 	data := geoIPPageData{Lang: lang}
 
@@ -48,18 +66,6 @@ func (s *Server) handleGeoIPPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	format := frontendPageFormat(r)
-	if format == "json" {
-		if data.Error != "" {
-			respondJSON(w, status, map[string]any{"ok": false, "error": "GEOIP_LOOKUP_FAILED", "message": i18n.T(lang, "errors.service_unavailable", nil), "details": map[string]any{}})
-			return
-		}
-		result := data.Caller
-		if data.HasLookup {
-			result = data.Result
-		}
-		respondJSON(w, status, map[string]any{"ok": true, "data": result, "caller": data.Caller})
-		return
-	}
 	if format == "text" {
 		writeGeoIPPageText(w, data, status)
 		return

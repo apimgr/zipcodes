@@ -14,24 +14,28 @@ import (
 )
 
 type runtimeDatabaseRecovery struct {
-	mu          sync.Mutex
-	active      bool
-	since       time.Time
-	attempts    int
-	maxAttempts int
-	interval    time.Duration
-	lastAttempt *time.Time
-	nextAttempt *time.Time
-	ctx         context.Context
-	db          *database.DB
-	cfg         *config.ServerConfig
-	server      *server.Server
-	notify      func(string, map[string]string)
+	mu           sync.Mutex
+	active       bool
+	since        time.Time
+	attempts     int
+	maxAttempts  int
+	interval     time.Duration
+	lastAttempt  *time.Time
+	nextAttempt  *time.Time
+	ctx          context.Context
+	dataDir      string
+	marker       *maintenanceRecoveryMarker
+	db           *database.DB
+	cfg          *config.ServerConfig
+	server       *server.Server
+	notify       func(string, map[string]string)
+	notifyReady  func() bool
+	sendRecovery func(map[string]string)
 }
 
-func startRuntimeDatabaseRecovery(ctx context.Context, cfg *config.ServerConfig, db *database.DB, srv *server.Server, notify func(string, map[string]string)) {
+func startRuntimeDatabaseRecovery(ctx context.Context, cfg *config.ServerConfig, db *database.DB, srv *server.Server, dataDir string, notify func(string, map[string]string), notifyReady func() bool, sendRecovery func(map[string]string)) {
 	recovery := &runtimeDatabaseRecovery{
-		ctx: ctx, cfg: cfg, db: db, server: srv, notify: notify,
+		ctx: ctx, cfg: cfg, db: db, server: srv, dataDir: dataDir, notify: notify, notifyReady: notifyReady, sendRecovery: sendRecovery,
 		maxAttempts: cfg.Server.Maintenance.SelfHealing.MaxAttempts,
 	}
 	recovery.interval, _ = time.ParseDuration(cfg.Server.Maintenance.SelfHealing.RetryInterval)
@@ -56,10 +60,8 @@ func (recovery *runtimeDatabaseRecovery) enter(cause error) {
 	recovery.mu.Unlock()
 
 	log.Printf("ERROR database write failed; entering runtime maintenance mode: %s", RedactNotificationError(cause.Error(), recovery.cfg))
-	if err := logging.Audit(logging.AuditEvent{Event: "server.maintenance_entered", Category: "server", Severity: "error", ActorType: "system", Details: map[string]any{"reason": "database_connection", "source": "runtime_write"}, Source: "system", Success: false}); err != nil {
-		log.Printf("WARN could not record runtime maintenance entry audit event: %v", err)
-	}
-	if recovery.notify != nil && recovery.cfg.Server.Maintenance.Notify.OnEnter && recovery.cfg.Server.Notifications.DatabaseError.Enabled {
+	stateErr := recovery.ensureState()
+	if stateErr == nil && recovery.notify != nil && recovery.cfg.Server.Maintenance.Notify.OnEnter && recovery.cfg.Server.Notifications.DatabaseError.Enabled {
 		recovery.notify("database_error", map[string]string{"since": since.Format(time.RFC3339), "error": RedactNotificationError(cause.Error(), recovery.cfg)})
 	}
 	go recovery.run()
@@ -87,11 +89,20 @@ func (recovery *runtimeDatabaseRecovery) run() {
 		recovery.mu.Unlock()
 
 		probeCtx, cancel := context.WithTimeout(recovery.ctx, 15*time.Second)
-		err := recovery.db.ProbeWrite(probeCtx)
+		err := recovery.ensureState()
+		if err == nil {
+			err = recovery.db.ProbeWrite(probeCtx)
+		}
 		cancel()
 		if err == nil {
-			recovery.recovered()
-			return
+			if recoveryErr := recovery.recovered(); recoveryErr == nil {
+				return
+			} else {
+				err = recoveryErr
+				log.Printf("WARN runtime database recovery remains in maintenance: %v", recoveryErr)
+			}
+		} else {
+			log.Printf("WARN runtime database self-healing attempt failed: %s", RedactNotificationError(err.Error(), recovery.cfg))
 		}
 
 		recovery.mu.Lock()
@@ -115,22 +126,46 @@ func (recovery *runtimeDatabaseRecovery) run() {
 	}
 }
 
-func (recovery *runtimeDatabaseRecovery) recovered() {
+func (recovery *runtimeDatabaseRecovery) ensureState() error {
+	recovery.mu.Lock()
+	marker := recovery.marker
+	since := recovery.since
+	recovery.mu.Unlock()
+	if err := ensureMaintenanceRecoveryEpisode(recovery.dataDir, &marker, since); err != nil {
+		log.Printf("ERROR runtime maintenance recovery state is unavailable: %v", err)
+		return err
+	}
+	recovery.mu.Lock()
+	recovery.marker = marker
+	recovery.mu.Unlock()
+	return nil
+}
+
+func (recovery *runtimeDatabaseRecovery) recovered() error {
 	recovery.mu.Lock()
 	since := recovery.since
 	attempts := recovery.attempts
+	marker := recovery.marker
+	recovery.mu.Unlock()
+
+	recoveredAt := time.Now().UTC()
+	duration := recoveredAt.Sub(since)
+	log.Printf("INFO database write probe succeeded; exiting runtime maintenance mode after %s", duration.Round(time.Second))
+	var sendRecovery func(map[string]string)
+	if recovery.sendRecovery != nil {
+		sendRecovery = func(values map[string]string) {
+			values["attempts"] = fmt.Sprint(attempts)
+			recovery.sendRecovery(values)
+		}
+	}
+	if err := completeMaintenanceRecovery(recovery.dataDir, marker, "self_healing", recoveredAt, recovery.notifyReady, sendRecovery); err != nil {
+		return err
+	}
+	recovery.mu.Lock()
 	recovery.active = false
 	recovery.publishLocked()
 	recovery.mu.Unlock()
-
-	duration := time.Since(since)
-	log.Printf("INFO database write probe succeeded; exiting runtime maintenance mode after %s", duration.Round(time.Second))
-	if err := logging.Audit(logging.AuditEvent{Event: "server.maintenance_exited", Category: "server", ActorType: "system", Details: map[string]any{"reason": "database_connection", "duration_seconds": int64(duration.Seconds()), "attempts": attempts}, Source: "system", Success: true}); err != nil {
-		log.Printf("WARN could not record runtime maintenance recovery audit event: %v", err)
-	}
-	if recovery.notify != nil && recovery.cfg.Server.Maintenance.Notify.OnExit {
-		recovery.notify("maintenance_recovered", map[string]string{"reason": "database_connection", "duration": duration.Round(time.Second).String(), "duration_seconds": fmt.Sprint(int64(duration.Seconds()))})
-	}
+	return nil
 }
 
 func (recovery *runtimeDatabaseRecovery) publishLocked() {

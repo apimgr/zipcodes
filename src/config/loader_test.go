@@ -19,14 +19,14 @@ func TestLoadParsesProcessArgumentsWithoutReadingServerConfig(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(configDir) })
 	t.Setenv("CONFIG_DIR", "")
 	t.Setenv("DATA_DIR", "")
-	configuration, err := Load([]string{"--config", configDir, "--data", configDir, "--port", "8123", "--baseurl", "/api", "--debug", "--i2p=false", "--mode", "production", "--lang", "es", "scheduler", "list"})
+	configuration, err := Load([]string{"--config", configDir, "--data", configDir, "--port", "8123", "--baseurl", "/api", "--debug", "--mode", "production", "--lang", "es", "scheduler", "list"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if configuration.Runtime.ConfigPath != filepath.Join(configDir, "server.yml") || configuration.Runtime.Port != "8123" || configuration.Runtime.ConfigDir != configDir || !configuration.Runtime.ConfigDirProvided || configuration.Runtime.DataDir != configDir || !configuration.Runtime.DataDirProvided || configuration.Runtime.BaseURL != "/api" || !configuration.Runtime.BaseURLProvided {
 		t.Fatalf("resolved process configuration = %#v", configuration.Runtime)
 	}
-	if !configuration.Runtime.DebugProvided || !configuration.Runtime.Debug || !configuration.Runtime.I2PProvided || configuration.Runtime.I2P {
+	if !configuration.Runtime.DebugProvided || !configuration.Runtime.Debug {
 		t.Fatalf("optional boolean arguments = %#v", configuration.Runtime)
 	}
 	if configuration.Runtime.Mode != "production" || configuration.Runtime.Lang != "es" || len(configuration.Runtime.Arguments) != 2 || configuration.Runtime.Arguments[0] != "scheduler" {
@@ -34,6 +34,13 @@ func TestLoadParsesProcessArgumentsWithoutReadingServerConfig(t *testing.T) {
 	}
 	if _, err := os.Stat(configuration.Runtime.ConfigPath); !os.IsNotExist(err) {
 		t.Fatalf("Load unexpectedly read or initialized server configuration: %v", err)
+	}
+}
+
+func TestLoadRejectsRemovedI2PFlag(t *testing.T) {
+	_, err := Load([]string{"--i2p=false"})
+	if err == nil || !strings.Contains(err.Error(), "flag provided but not defined: -i2p") {
+		t.Fatalf("Load(--i2p=false) error = %v, want removed flag error", err)
 	}
 }
 

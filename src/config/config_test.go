@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -353,6 +354,97 @@ func TestCanonicalSchedulerKeysBridgeToRuntime(t *testing.T) {
 	}
 }
 
+func TestLoadFileRandomizesAndPersistsExternalUpdateSchedules(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.yml")
+	cfg, err := LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, err := decodeYAMLMap(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, definition := range randomizedScheduleDefaults {
+		task := cfg.Server.Scheduler.Tasks[definition.task]
+		if task.Schedule == definition.legacy {
+			t.Fatalf("%s kept fixed legacy schedule %q", definition.task, task.Schedule)
+		}
+		fields := strings.Fields(task.Schedule)
+		if len(fields) != 5 {
+			t.Fatalf("%s schedule %q is not a five-field cron expression", definition.task, task.Schedule)
+		}
+		minute, minuteErr := strconv.Atoi(fields[0])
+		hour, hourErr := strconv.Atoi(fields[1])
+		if minuteErr != nil || hourErr != nil || minute < 0 || minute > 59 || hour < 3 || hour > 5 {
+			t.Fatalf("%s schedule %q is outside 03:00–05:59", definition.task, task.Schedule)
+		}
+		wantWeekday := "*"
+		if definition.weekdayOnly {
+			wantWeekday = "0"
+		}
+		if fields[2] != "*" || fields[3] != "*" || fields[4] != wantWeekday {
+			t.Fatalf("%s schedule %q has wrong cadence", definition.task, task.Schedule)
+		}
+		stored, exists := getPath(values, []string{"scheduler", definition.task, "schedule"})
+		if !exists || stored != task.Schedule {
+			t.Fatalf("%s schedule persisted as %#v, runtime uses %q", definition.task, stored, task.Schedule)
+		}
+	}
+	reloaded, err := LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, definition := range randomizedScheduleDefaults {
+		if got, want := reloaded.Server.Scheduler.Tasks[definition.task].Schedule, cfg.Server.Scheduler.Tasks[definition.task].Schedule; got != want {
+			t.Fatalf("%s schedule changed across reload: got %q, want %q", definition.task, got, want)
+		}
+	}
+}
+
+func TestLoadFileRandomizesLegacyScheduleInOwningDropIn(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "server.yml")
+	dropInDir := filepath.Join(directory, "server.d")
+	if err := os.Mkdir(dropInDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("scheduler:\n  geoip_update:\n    schedule: '11 2 * * 0'\n  blocklist_update:\n    schedule: '15 4 * * *'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropInPath := filepath.Join(dropInDir, "10-legacy.yml")
+	if err := os.WriteFile(dropInPath, []byte("scheduler:\n  geoip_update:\n    schedule: '0 3 * * 0'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.Scheduler.Tasks["geoip_update"].Schedule == "0 3 * * 0" {
+		t.Fatal("legacy fixed schedule remained active")
+	}
+	base, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(base), "11 2 * * 0") {
+		t.Fatal("randomized schedule overwrote the lower-precedence base value")
+	}
+	dropIn, err := os.ReadFile(dropInPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(dropIn), "0 3 * * 0") || !strings.Contains(string(dropIn), cfg.Server.Scheduler.Tasks["geoip_update"].Schedule) {
+		t.Fatalf("drop-in did not persist its randomized schedule: %s", dropIn)
+	}
+	if got := cfg.Server.Scheduler.Tasks["blocklist_update"].Schedule; got != "15 4 * * *" {
+		t.Fatalf("operator schedule changed: %q", got)
+	}
+}
+
 func TestCanonicalNotifyKeysBridgeToRuntime(t *testing.T) {
 	cfg := DefaultConfig()
 	if err := yaml.Unmarshal([]byte(`notify:
@@ -581,6 +673,28 @@ func TestRemoteLoggingRequiresExactLokiPushPath(t *testing.T) {
 	validateLoggingConfig(&cfg.Server.Logs, &defaults)
 	if cfg.Server.Logs.Remote.Loki.Enabled {
 		t.Fatal("Loki sink accepted a URL that does not end at the exact push endpoint")
+	}
+}
+
+func TestRemoteLoggingDisablesPublicHTTPButAllowsPrivateHTTP(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		url     string
+		enabled bool
+	}{
+		{name: "public", url: "http://203.0.113.20/loki/api/v1/push"},
+		{name: "private", url: "http://192.168.1.20/loki/api/v1/push", enabled: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Server.Logs.Remote.Loki.Enabled = true
+			cfg.Server.Logs.Remote.Loki.PushURL = test.url
+			defaults := DefaultConfig().Server.Logs
+			validateLoggingConfig(&cfg.Server.Logs, &defaults)
+			if cfg.Server.Logs.Remote.Loki.Enabled != test.enabled {
+				t.Fatalf("Loki enabled = %t, want %t", cfg.Server.Logs.Remote.Loki.Enabled, test.enabled)
+			}
+		})
 	}
 }
 
@@ -932,37 +1046,21 @@ func TestLoadWebUINotificationSettingsFromYAML(t *testing.T) {
 
 func TestTorConfigurationDefaultsValidationAndDropIn(t *testing.T) {
 	cfg := DefaultConfig()
-	if cfg.Server.I2P.Expose {
-		t.Fatal("I2P address exposure must be opt-in by default")
+	if !cfg.Tor.Enabled || cfg.Tor.Expose || cfg.Tor.ContactEmail != "" || cfg.Tor.UseNetwork || cfg.Tor.Binary != "" {
+		t.Fatalf("Tor defaults = %#v", cfg.Tor)
 	}
-	tor := cfg.Server.Tor
-	if tor.StartupTimeout != 60 || tor.MaxCircuits != 32 || tor.CircuitTimeout != 60 || tor.BootstrapTimeout != 180 || !tor.SafeLogging || tor.MaxStreamsPerCircuit != 100 || !tor.CloseCircuitOnStreamLimit || tor.BandwidthRate != "1 MB" || tor.BandwidthBurst != "2 MB" || tor.MaxMonthlyBandwidth != "100 GB" || tor.NumIntroPoints != 3 || tor.VirtualPort != 80 || tor.Expose || tor.ContactEmail != "" || tor.UseNetwork {
-		t.Fatalf("Tor defaults = %#v", tor)
-	}
-
-	tor.MaxCircuits = 0
-	tor.StartupTimeout = 0
-	tor.CircuitTimeout = 999
-	tor.BootstrapTimeout = 0
-	tor.MaxStreamsPerCircuit = 501
-	tor.NumIntroPoints = 2
-	tor.VirtualPort = 70000
-	tor.BandwidthRate = "invalid"
-	tor.BandwidthBurst = ""
-	tor.MaxMonthlyBandwidth = "invalid"
-	validateTorConfig(&tor, DefaultConfig().Server.Tor)
-	if tor.MaxCircuits != 32 || tor.StartupTimeout != 60 || tor.CircuitTimeout != 60 || tor.BootstrapTimeout != 180 || tor.MaxStreamsPerCircuit != 100 || tor.NumIntroPoints != 3 || tor.VirtualPort != 80 || tor.BandwidthRate != "1 MB" || tor.BandwidthBurst != "2 MB" || tor.MaxMonthlyBandwidth != "100 GB" {
-		t.Fatalf("invalid Tor settings were not reset: %#v", tor)
+	if cfg.I2P.Enabled != isApplicationContainer() || cfg.I2P.Expose || cfg.I2P.Binary != "" || cfg.I2P.SAMAddress != "" {
+		t.Fatalf("I2P defaults = %#v", cfg.I2P)
 	}
 
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "server.d"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "server.yml"), []byte("server:\n  fqdn: tor.example.test\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "server.yml"), []byte("server:\n  fqdn: tor.example.test\ntor:\n  enabled: false\n  binary: /usr/bin/tor\n  expose: false\n  contact_email: tor@example.test\n  use_network: true\n  max_circuits: 99\ni2p:\n  enabled: false\n  binary: /usr/bin/i2pd\n  sam_address: ''\n  expose: false\n  virtual_port: 9999\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dropIn := "server:\n  tor:\n    expose: true\n    contact_email: tor@example.test\n    startup_timeout: 120\n    use_network: true\n  i2p:\n    expose: true\n"
+	dropIn := "tor:\n  enabled: true\n  expose: true\ni2p:\n  enabled: true\n  expose: true\n"
 	if err := os.WriteFile(filepath.Join(dir, "server.d", "tor.yml"), []byte(dropIn), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -970,11 +1068,57 @@ func TestTorConfigurationDefaultsValidationAndDropIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !loaded.Server.Tor.Expose || loaded.Server.Tor.ContactEmail != "tor@example.test" || loaded.Server.Tor.StartupTimeout != 120 || !loaded.Server.Tor.UseNetwork || loaded.Server.Tor.MaxCircuits != 32 {
-		t.Fatalf("loaded Tor configuration = %#v", loaded.Server.Tor)
+	if !loaded.Tor.Enabled || !loaded.Tor.Expose || loaded.Tor.ContactEmail != "tor@example.test" || loaded.Tor.Binary != "/usr/bin/tor" || !loaded.Tor.UseNetwork {
+		t.Fatalf("loaded Tor configuration = %#v", loaded.Tor)
 	}
-	if !loaded.Server.I2P.Expose {
-		t.Fatal("I2P expose setting was not loaded from the drop-in")
+	if !loaded.I2P.Enabled || !loaded.I2P.Expose || loaded.I2P.Binary != "/usr/bin/i2pd" || loaded.I2P.SAMAddress != "" {
+		t.Fatalf("loaded I2P configuration = %#v", loaded.I2P)
+	}
+	encoded, err := yaml.Marshal(loaded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var encodedValues map[string]any
+	if err := yaml.Unmarshal(encoded, &encodedValues); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := getPath(encodedValues, []string{"tor", "enabled"}); !exists {
+		t.Fatal("serialized config omitted canonical top-level tor settings")
+	}
+	if _, exists := getPath(encodedValues, []string{"i2p", "enabled"}); !exists {
+		t.Fatal("serialized config omitted canonical top-level i2p settings")
+	}
+	if _, exists := getPath(encodedValues, []string{"server", "tor"}); exists {
+		t.Fatal("serialized config emitted legacy server.tor")
+	}
+	if _, exists := getPath(encodedValues, []string{"server", "i2p"}); exists {
+		t.Fatal("serialized config emitted legacy server.i2p")
+	}
+	if _, exists := getPath(encodedValues, []string{"tor", "max_circuits"}); exists {
+		t.Fatal("serialized config emitted fixed Tor values as settings")
+	}
+	if _, exists := getPath(encodedValues, []string{"i2p", "virtual_port"}); exists {
+		t.Fatal("serialized config emitted fixed I2P values as settings")
+	}
+}
+
+func TestI2PEnabledEnvironmentSeedsFirstRunOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.yml")
+	t.Setenv("I2P_ENABLED", "true")
+	first, err := LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.Runtime.FirstRun || !first.I2P.Enabled {
+		t.Fatalf("first-run I2P config = firstRun:%t enabled:%t", first.Runtime.FirstRun, first.I2P.Enabled)
+	}
+	t.Setenv("I2P_ENABLED", "false")
+	second, err := LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Runtime.FirstRun || !second.I2P.Enabled {
+		t.Fatalf("subsequent I2P config = firstRun:%t enabled:%t; init-only environment changed persisted value", second.Runtime.FirstRun, second.I2P.Enabled)
 	}
 }
 

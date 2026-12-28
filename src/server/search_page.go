@@ -74,6 +74,10 @@ func localizedSearchResultCount(lang string, count int) string {
 var searchPageTemplate = parseWebTemplate("template/page/search.tmpl")
 
 func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/" && frontendPageFormat(r) == "json" {
+		s.handleHomepage(w, r)
+		return
+	}
 	maxRadius := config.Get().Server.MaxRadiusMiles
 	if maxRadius <= 0 {
 		maxRadius = config.DefaultConfig().Server.MaxRadiusMiles
@@ -128,23 +132,17 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 			data.ConsentNeeded = true
 		}
 	}
-	if data.Radius != "" {
-		data.loadNearby(s.db, r)
-	} else if strings.TrimSpace(data.Query) != "" {
-		data.loadTextSearch(s.db)
-	}
-	data.Results = filterPageZipcodes(r, data.Results)
-	data.Nearby = filterPageNearby(r, data.Nearby)
-	data.ResultCount = len(data.Results) + len(data.Nearby)
-	data.Stats, _ = s.db.GetStats()
+	responseData := s.searchResponseData(r)
+	data.Results = responseData.Results
+	data.Nearby = responseData.Nearby
+	data.ResultCount = responseData.ResultCount
+	data.Stats = responseData.Stats
+	data.Error = responseData.Error
+	data.ErrorField = responseData.ErrorField
 	data.Searched = strings.TrimSpace(data.Query) != "" || data.Radius != ""
 	format := frontendPageFormat(r)
 	if format == "json" {
-		if data.Error != "" {
-			respondError(w, http.StatusBadRequest, data.Error)
-			return
-		}
-		respondJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"results": data.Results, "nearby": data.Nearby, "count": data.ResultCount, "stats": data.Stats}})
+		s.writeSearchJSON(w, data)
 		return
 	}
 	if format == "text" {
@@ -163,10 +161,42 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setHTMLResponseHeaders(w, r, http.StatusOK)
 	if isTorRequest(r) {
-		_, _ = w.Write(rewriteClearnetHosts(rendered.Bytes(), cfg, s.torHealthSnapshot().Hostname, cfg.Server.Tor.ContactEmail))
+		_, _ = w.Write(rewriteClearnetHosts(rendered.Bytes(), cfg, s.torHealthSnapshot().Hostname, cfg.Tor.ContactEmail))
 		return
 	}
 	_, _ = w.Write(rendered.Bytes())
+}
+
+func (s *Server) handleSearchAPI(w http.ResponseWriter, r *http.Request) {
+	data := s.searchResponseData(r)
+	s.writeSearchJSON(w, data)
+}
+
+func (s *Server) searchResponseData(r *http.Request) searchPageData {
+	lang, _, _ := languageDisplay(r)
+	data := searchPageData{
+		Query: r.URL.Query().Get("q"), Zip: r.URL.Query().Get("zip"),
+		Radius: r.URL.Query().Get("radius"), Latitude: r.URL.Query().Get("lat"),
+		Longitude: r.URL.Query().Get("lng"), Lang: lang,
+	}
+	if data.Radius != "" {
+		data.loadNearby(s.db, r)
+	} else if strings.TrimSpace(data.Query) != "" {
+		data.loadTextSearch(s.db)
+	}
+	data.Results = filterPageZipcodes(r, data.Results)
+	data.Nearby = filterPageNearby(r, data.Nearby)
+	data.ResultCount = len(data.Results) + len(data.Nearby)
+	data.Stats, _ = s.db.GetStats()
+	return data
+}
+
+func (s *Server) writeSearchJSON(w http.ResponseWriter, data searchPageData) {
+	if data.Error != "" {
+		respondError(w, http.StatusBadRequest, data.Error)
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"results": data.Results, "nearby": data.Nearby, "count": data.ResultCount, "stats": data.Stats}})
 }
 
 func writeSearchText(w http.ResponseWriter, data searchPageData) {

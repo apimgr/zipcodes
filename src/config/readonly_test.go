@@ -16,8 +16,8 @@ func TestLoadReadOnlyDoesNotCreateFirstRunConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Server.Tor.StartupTimeout != DefaultConfig().Server.Tor.StartupTimeout {
-		t.Fatalf("default Tor startup timeout = %d", cfg.Server.Tor.StartupTimeout)
+	if !cfg.Tor.Enabled {
+		t.Fatal("read-only default Tor configuration is not enabled")
 	}
 	for _, name := range []string{"server.yml", "secrets.yml", "server.d"} {
 		if _, err := os.Lstat(filepath.Join(directory, name)); !os.IsNotExist(err) {
@@ -33,8 +33,8 @@ func TestLoadReadOnlyMergesExistingConfigurationAndDropins(t *testing.T) {
 	if err := os.Mkdir(dropinDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	base := []byte("log:\n  dir: /var/log/base\nserver:\n  tor:\n    startup_timeout: 75\n")
-	dropin := []byte("log:\n  dir: /var/log/dropin\nserver:\n  tor:\n    max_circuits: 48\n")
+	base := []byte("log:\n  dir: /var/log/base\ntor:\n  enabled: false\n  expose: true\n")
+	dropin := []byte("log:\n  dir: /var/log/dropin\ntor:\n  binary: /custom/tor\n")
 	if err := os.WriteFile(configPath, base, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -46,8 +46,8 @@ func TestLoadReadOnlyMergesExistingConfigurationAndDropins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Server.Tor.StartupTimeout != 75 || cfg.Server.Tor.MaxCircuits != 48 || cfg.Server.Logs.Dir != "/var/log/dropin" {
-		t.Fatalf("read-only merged config = %+v", cfg.Server)
+	if cfg.Tor.Enabled || !cfg.Tor.Expose || cfg.Tor.Binary != "/custom/tor" || cfg.Server.Logs.Dir != "/var/log/dropin" {
+		t.Fatalf("read-only merged config = %+v", cfg)
 	}
 	for path, expected := range map[string][]byte{configPath: base, dropinPath: dropin} {
 		actual, err := os.ReadFile(path)

@@ -35,10 +35,6 @@ func handleServiceCommand(command string) error { return app.HandleServiceComman
 
 func handleMaintenanceMode(mode string) { app.HandleMaintenanceMode(mode) }
 
-func resolveI2PEnabled(configured, flagProvided, flagEnabled bool, envValue string, envSet bool) (bool, error) {
-	return app.ResolveI2PEnabled(configured, flagProvided, flagEnabled, envValue, envSet)
-}
-
 func normalizeServerBooleanArgs(args []string) []string {
 	return app.NormalizeServerBooleanArgs(args)
 }

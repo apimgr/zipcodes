@@ -227,8 +227,8 @@ func TestRunRuntimeDegradesAfterPGPLockFailureAndShutsDownWithCanceledContext(t 
 	t.Setenv("SMTP_HOST", "")
 	t.Setenv("DATABASE_DIR", filepath.Join(root, "database"))
 	cfg := config.DefaultConfig()
-	cfg.Server.Tor.Binary = filepath.Join(root, "missing-tor")
-	cfg.Server.I2P.Enabled = false
+	cfg.Tor.Binary = filepath.Join(root, "missing-tor")
+	cfg.I2P.Enabled = false
 	cfg.Server.PIDFile = false
 	cfg.Server.Port = testPort
 	cfg.Server.Notifications.Email.SMTP.Host = ""
@@ -388,8 +388,8 @@ func TestRunRuntimeDegradesAfterHMACRotationFailure(t *testing.T) {
 	t.Setenv("SMTP_HOST", "")
 	t.Setenv("DATABASE_DIR", databaseDir)
 	cfg := config.DefaultConfig()
-	cfg.Server.Tor.Binary = filepath.Join(root, "missing-tor")
-	cfg.Server.I2P.Enabled = false
+	cfg.Tor.Binary = filepath.Join(root, "missing-tor")
+	cfg.I2P.Enabled = false
 	cfg.Server.PIDFile = false
 	cfg.Server.Port = testPort
 	cfg.Server.Notifications.Email.SMTP.Host = ""
@@ -500,8 +500,8 @@ func TestRunRuntimeKeepsUnparseableSecretsUnavailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Server.Tor.Binary = filepath.Join(root, "missing-tor")
-	cfg.Server.I2P.Enabled = false
+	cfg.Tor.Binary = filepath.Join(root, "missing-tor")
+	cfg.I2P.Enabled = false
 	cfg.Server.PIDFile = false
 	cfg.Server.Port = rootPort
 	cfg.Server.Notifications.Email.SMTP.Host = ""
@@ -602,8 +602,8 @@ func TestRunRuntimeContinuesAfterOneUnprivilegedListenerBindFails(t *testing.T) 
 	t.Setenv("DOMAIN", "zipcodes.example")
 	t.Setenv("DATABASE_DIR", filepath.Join(root, "database"))
 	cfg := config.DefaultConfig()
-	cfg.Server.Tor.Binary = filepath.Join(root, "missing-tor")
-	cfg.Server.I2P.Enabled = false
+	cfg.Tor.Binary = filepath.Join(root, "missing-tor")
+	cfg.I2P.Enabled = false
 	cfg.Server.PIDFile = false
 	cfg.Server.Notifications.Email.SMTP.Host = ""
 	cfg.Server.SSL.LetsEncrypt.Enabled = true
@@ -669,8 +669,8 @@ func TestRunDoesNotDowngradeUnavailableHTTPSListener(t *testing.T) {
 			t.Setenv("SMTP_HOST", "")
 			t.Setenv("DATABASE_DIR", filepath.Join(root, "database"))
 			cfg := config.DefaultConfig()
-			cfg.Server.Tor.Binary = filepath.Join(root, "missing-tor")
-			cfg.Server.I2P.Enabled = false
+			cfg.Tor.Binary = filepath.Join(root, "missing-tor")
+			cfg.I2P.Enabled = false
 			cfg.Server.PIDFile = false
 			cfg.Server.Port = test.ports
 			cfg.Server.FQDN = "zipcodes.example"
@@ -727,8 +727,8 @@ func TestRunScheduledTaskUsesTheCLIProcessAndSharedDatabase(t *testing.T) {
 	t.Setenv("SMTP_HOST", "")
 	t.Setenv("DATABASE_DIR", databaseDir)
 	cfg := config.DefaultConfig()
-	cfg.Server.Tor.Binary = filepath.Join(root, "missing-tor")
-	cfg.Server.I2P.Enabled = false
+	cfg.Tor.Binary = filepath.Join(root, "missing-tor")
+	cfg.I2P.Enabled = false
 	cfg.Server.Port = testPort
 	cfg.Server.Notifications.Email.SMTP.Host = ""
 	cfg.Secrets.Server.Security.EncryptionKey = strings.Repeat("0", 64)

@@ -55,7 +55,7 @@ func handleTorMaintenance(args []string, configDir, dataDir, portOverride string
 			if method == http.MethodPost {
 				request.Header.Set("Content-Type", "application/json")
 			}
-			client := &http.Client{Timeout: torControlRequestTimeout(endpoint, cfg.Server.Tor)}
+			client := &http.Client{Timeout: torControlRequestTimeout(endpoint)}
 			response, requestErr := client.Do(request)
 			if requestErr == nil {
 				defer func() { _ = response.Body.Close() }()
@@ -87,22 +87,14 @@ func handleTorMaintenance(args []string, configDir, dataDir, portOverride string
 	if operation != "status" && operation != "validate" {
 		return torCommandError(language, "tor_no_server", nil)
 	}
-	return torDiskStatus(operation, cfg.Server.Tor, configDir, dataDir, language)
+	return torDiskStatus(operation, cfg.Tor, configDir, dataDir, language)
 }
 
-func torControlRequestTimeout(endpoint string, cfg config.TorConfig) time.Duration {
+func torControlRequestTimeout(endpoint string) time.Duration {
 	if endpoint != "/server/tor/restart" && endpoint != "/server/tor/regenerate" && endpoint != "/server/tor/vanity/apply" && endpoint != "/server/tor/import-keys" {
 		return 5 * time.Second
 	}
-	startup := cfg.StartupTimeout
-	if startup < 10 || startup > 300 {
-		startup = 60
-	}
-	bootstrap := cfg.BootstrapTimeout
-	if bootstrap < 30 || bootstrap > 600 {
-		bootstrap = 120
-	}
-	return time.Duration(startup+bootstrap+30) * time.Second
+	return 270 * time.Second
 }
 
 func HandleTorMaintenance(args []string, configDir, dataDir, portOverride string, languages ...string) error {
@@ -276,16 +268,16 @@ func torDiskStatus(operation string, cfg config.TorConfig, configDir, dataDir st
 	}
 	if operation == "validate" {
 		checked := overlay.TorConfig{
-			Binary: cfg.Binary, StartupTimeout: cfg.StartupTimeout, BootstrapTimeout: cfg.BootstrapTimeout,
-			UseNetwork: cfg.UseNetwork, MaxCircuits: cfg.MaxCircuits, CircuitTimeout: cfg.CircuitTimeout,
-			SafeLogging: cfg.SafeLogging, MaxStreamsPerCircuit: cfg.MaxStreamsPerCircuit,
-			CloseCircuitOnStreamLimit: cfg.CloseCircuitOnStreamLimit, BandwidthRate: cfg.BandwidthRate,
-			BandwidthBurst: cfg.BandwidthBurst, MaxMonthlyBandwidth: cfg.MaxMonthlyBandwidth,
-			NumIntroPoints: cfg.NumIntroPoints, VirtualPort: cfg.VirtualPort,
+			Binary: cfg.Binary, StartupTimeout: 60, BootstrapTimeout: 180,
+			UseNetwork: cfg.UseNetwork, MaxCircuits: 32, CircuitTimeout: 60,
+			SafeLogging: true, MaxStreamsPerCircuit: 100,
+			CloseCircuitOnStreamLimit: true, BandwidthRate: "1 MB",
+			BandwidthBurst: "2 MB", MaxMonthlyBandwidth: "100 GB",
+			NumIntroPoints: 3, VirtualPort: 80,
 		}
 		issues := make([]map[string]string, 0)
 		if err := overlay.ValidateTorConfig(checked); err != nil {
-			issues = append(issues, map[string]string{"field": "server.tor", "message": i18n.T(language, "cli.tor_config_invalid", nil)})
+			issues = append(issues, map[string]string{"field": "tor", "message": i18n.T(language, "cli.tor_config_invalid", nil)})
 		}
 		if _, err := os.Stat(filepath.Join(configDir, "tor", "torrc")); err != nil {
 			issues = append(issues, map[string]string{"field": "torrc", "message": i18n.T(language, "cli.tor_config_missing", nil)})

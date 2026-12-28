@@ -615,7 +615,7 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 			return restartUpdatedCLI(reportedVersion, language)
 		}
 	}
-	if minimum := strings.TrimSpace(discovery.Data.CLIMinVersion); minimum != "" && compareVersions(reportedVersion, minimum) < 0 {
+	if minimum := strings.TrimSpace(discovery.Data.CLIMinVersion); minimum != "" && cliVersionBelowMinimum(reportedVersion, minimum) {
 		if err := writeCLIUpdateEvent(stderr, "cli.update_forced", map[string]string{"current_version": reportedVersion, "minimum": minimum}, language); err != nil {
 			return withCLIExitCode(74, err)
 		}
@@ -964,14 +964,102 @@ func apiErrorMessage(data []byte) string {
 func cliUpdateForPlatform(discovery discoveryResponse, goos, goarch, currentVersion string) (cliVersionInfo, bool) {
 	platform := goos + "-" + goarch
 	info, ok := discovery.Data.CLIVersions[platform]
-	if !ok || !validCLIVersion(info.Version) || compareVersions(info.Version, currentVersion) <= 0 || !validSHA256(info.SHA256) {
+	if !ok || !validCLIVersion(info.Version) || !cliVersionNeedsUpdate(currentVersion, info.Version) || !validSHA256(info.SHA256) {
 		return cliVersionInfo{}, false
 	}
 	return info, true
 }
 
 func validCLIVersion(value string) bool {
-	return regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-[0-9A-Za-z.-]+)?$`).MatchString(strings.TrimSpace(value))
+	_, valid := parseCLIVersion(value)
+	return valid
+}
+
+type cliVersionFormat uint8
+
+const (
+	cliVersionInvalid cliVersionFormat = iota
+	cliVersionStable
+	cliVersionTimestampBeta
+	cliVersionSemverBeta
+	cliVersionDevel
+)
+
+type parsedCLIVersion struct {
+	format cliVersionFormat
+	major  int
+	minor  int
+	patch  int
+	value  string
+}
+
+var (
+	cliStableVersionPattern      = regexp.MustCompile(`^(?:v|V)?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+	cliSemverBetaPattern         = regexp.MustCompile(`^(?:v|V)?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-beta$`)
+	cliTimestampBetaPattern      = regexp.MustCompile(`^[0-9]{14}-beta$`)
+	cliDevelCommitVersionPattern = regexp.MustCompile(`^[0-9a-f]{7}$`)
+)
+
+func parseCLIVersion(value string) (parsedCLIVersion, bool) {
+	value = strings.TrimSpace(value)
+	if cliDevelCommitVersionPattern.MatchString(value) {
+		return parsedCLIVersion{format: cliVersionDevel, value: value}, true
+	}
+	if cliTimestampBetaPattern.MatchString(value) {
+		if _, err := time.ParseInLocation("20060102150405", strings.TrimSuffix(value, "-beta"), time.UTC); err != nil {
+			return parsedCLIVersion{}, false
+		}
+		return parsedCLIVersion{format: cliVersionTimestampBeta, value: value}, true
+	}
+	if matches := cliStableVersionPattern.FindStringSubmatch(value); matches != nil {
+		major, majorErr := strconv.Atoi(matches[1])
+		minor, minorErr := strconv.Atoi(matches[2])
+		patch, patchErr := strconv.Atoi(matches[3])
+		if majorErr != nil || minorErr != nil || patchErr != nil {
+			return parsedCLIVersion{}, false
+		}
+		return parsedCLIVersion{format: cliVersionStable, major: major, minor: minor, patch: patch}, true
+	}
+	if matches := cliSemverBetaPattern.FindStringSubmatch(value); matches != nil {
+		major, majorErr := strconv.Atoi(matches[1])
+		minor, minorErr := strconv.Atoi(matches[2])
+		patch, patchErr := strconv.Atoi(matches[3])
+		if majorErr != nil || minorErr != nil || patchErr != nil {
+			return parsedCLIVersion{}, false
+		}
+		return parsedCLIVersion{format: cliVersionSemverBeta, major: major, minor: minor, patch: patch}, true
+	}
+	return parsedCLIVersion{}, false
+}
+
+func cliVersionNeedsUpdate(current, published string) bool {
+	currentVersion, currentOK := parseCLIVersion(current)
+	publishedVersion, publishedOK := parseCLIVersion(published)
+	if !publishedOK {
+		return false
+	}
+	if !currentOK || currentVersion.format != publishedVersion.format {
+		return true
+	}
+	if currentVersion.format == cliVersionDevel {
+		return currentVersion.value != publishedVersion.value
+	}
+	return compareParsedCLIVersions(publishedVersion, currentVersion) > 0
+}
+
+func cliVersionBelowMinimum(current, minimum string) bool {
+	currentVersion, currentOK := parseCLIVersion(current)
+	minimumVersion, minimumOK := parseCLIVersion(minimum)
+	if !minimumOK {
+		return false
+	}
+	if !currentOK || currentVersion.format != minimumVersion.format {
+		return true
+	}
+	if currentVersion.format == cliVersionDevel {
+		return currentVersion.value != minimumVersion.value
+	}
+	return compareParsedCLIVersions(currentVersion, minimumVersion) < 0
 }
 
 func reportCLIUpdate(stdout io.Writer, currentVersion string, discovery discoveryResponse, goos, goarch string, languages ...string) error {
@@ -1881,7 +1969,7 @@ func displayVersion(version, commit string) string {
 	if regexp.MustCompile(`^[[:xdigit:]]{7,}$`).MatchString(commit) {
 		return commit[:7]
 	}
-	return "dev"
+	return "devel"
 }
 
 func formatClientDebugStatus(language, name, mode, server, apiVersion string) string {
@@ -1988,87 +2076,34 @@ func setClientLanguage(request *http.Request, languages ...string) {
 }
 
 func compareVersions(left, right string) int {
-	parse := func(value string) ([]int, string, bool) {
-		value = strings.TrimPrefix(strings.TrimSpace(value), "v")
-		parts := strings.SplitN(value, "-", 2)
-		if len(parts[0]) == 0 {
-			return nil, "", false
-		}
-		components := strings.Split(parts[0], ".")
-		if len(components) < 3 || len(components) > 4 {
-			return nil, "", false
-		}
-		numbers := make([]int, len(components))
-		for index, component := range components {
-			number, err := strconv.Atoi(component)
-			if err != nil || number < 0 {
-				return nil, "", false
-			}
-			numbers[index] = number
-		}
-		prerelease := ""
-		if len(parts) == 2 {
-			prerelease = parts[1]
-		}
-		return numbers, prerelease, true
-	}
-	leftNumbers, leftPre, leftOK := parse(left)
-	rightNumbers, rightPre, rightOK := parse(right)
-	if !rightOK {
-		return 0
-	}
+	leftVersion, leftOK := parseCLIVersion(left)
+	rightVersion, rightOK := parseCLIVersion(right)
 	if !leftOK {
 		return -1
 	}
-	length := max(len(leftNumbers), len(rightNumbers))
-	for index := range length {
-		leftValue, rightValue := 0, 0
-		if index < len(leftNumbers) {
-			leftValue = leftNumbers[index]
-		}
-		if index < len(rightNumbers) {
-			rightValue = rightNumbers[index]
-		}
-		if leftValue < rightValue {
-			return -1
-		}
-		if leftValue > rightValue {
-			return 1
-		}
-	}
-	if leftPre == rightPre {
+	if !rightOK || leftVersion.format != rightVersion.format {
 		return 0
 	}
-	if leftPre == "" {
-		return 1
-	}
-	if rightPre == "" {
+	if leftVersion.format == cliVersionDevel {
+		if leftVersion.value == rightVersion.value {
+			return 0
+		}
 		return -1
 	}
-	leftIdentifiers, rightIdentifiers := strings.Split(leftPre, "."), strings.Split(rightPre, ".")
-	for index := 0; index < min(len(leftIdentifiers), len(rightIdentifiers)); index++ {
-		leftNumber, leftErr := strconv.Atoi(leftIdentifiers[index])
-		rightNumber, rightErr := strconv.Atoi(rightIdentifiers[index])
-		switch {
-		case leftErr == nil && rightErr == nil && leftNumber < rightNumber:
+	return compareParsedCLIVersions(leftVersion, rightVersion)
+}
+
+func compareParsedCLIVersions(left, right parsedCLIVersion) int {
+	if left.format == cliVersionTimestampBeta {
+		return strings.Compare(left.value, right.value)
+	}
+	for _, pair := range [][2]int{{left.major, right.major}, {left.minor, right.minor}, {left.patch, right.patch}} {
+		if pair[0] < pair[1] {
 			return -1
-		case leftErr == nil && rightErr == nil && leftNumber > rightNumber:
-			return 1
-		case leftErr == nil && rightErr != nil:
-			return -1
-		case leftErr != nil && rightErr == nil:
-			return 1
-		case leftIdentifiers[index] < rightIdentifiers[index]:
-			return -1
-		case leftIdentifiers[index] > rightIdentifiers[index]:
+		}
+		if pair[0] > pair[1] {
 			return 1
 		}
-	}
-	if len(leftIdentifiers) < len(rightIdentifiers) {
-		return -1
-	}
-	if len(leftIdentifiers) > len(rightIdentifiers) {
-		return 1
 	}
 	return 0
 }

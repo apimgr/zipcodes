@@ -301,12 +301,75 @@ func TestProjectJavaScriptFilesStayWithinDocumentedBudgets(t *testing.T) {
 			return fmt.Errorf("%s:%d exceeds AI.md's JavaScript file budget: %d non-blank, non-comment lines, maximum %d", name, javascriptCodeLineAtCount(string(data), limit+1), lines, limit)
 		}
 		if sharedLimit > 0 && lines > sharedLimit {
-			return fmt.Errorf("%s:%d exceeds AI.md's shared app.js budget: %d shared-feature lines, maximum %d", name, javascriptCodeLineAtCount(string(data), sharedLimit+1), lines, sharedLimit)
+			features, err := javascriptProjectFeatureSections(string(data))
+			if err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+			idea, err := os.ReadFile(filepath.Join(projectRoot(t), "IDEA.md"))
+			if err != nil {
+				return err
+			}
+			sharedLines := lines
+			for feature, section := range features {
+				featureLines := javascriptCodeLineCount(section)
+				sharedLines -= featureLines
+				if featureLines == 0 {
+					t.Errorf("%s project feature %q contains no JavaScript", name, feature)
+				}
+				if !strings.Contains(string(idea), feature) || !strings.Contains(string(idea), "`static/js/app.js`") {
+					t.Errorf("%s project feature %q has no matching IDEA.md JavaScript feature row", name, feature)
+				}
+			}
+			if sharedLines <= sharedLimit {
+				return nil
+			}
+			return fmt.Errorf("%s:%d exceeds AI.md's shared app.js budget: %d shared-feature lines, maximum %d", name, javascriptCodeLineAtCount(string(data), sharedLimit+1), sharedLines, sharedLimit)
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func javascriptProjectFeatureSections(source string) (map[string]string, error) {
+	sections := make(map[string]string)
+	var feature string
+	var section strings.Builder
+	for lineNumber, line := range strings.Split(source, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "// Project feature: ") {
+			if feature != "" {
+				return nil, fmt.Errorf("nested project feature section at line %d", lineNumber+1)
+			}
+			feature = strings.TrimSpace(strings.TrimPrefix(trimmed, "// Project feature: "))
+			if feature == "" {
+				return nil, fmt.Errorf("unnamed project feature section at line %d", lineNumber+1)
+			}
+			if _, exists := sections[feature]; exists {
+				return nil, fmt.Errorf("duplicate project feature section %q", feature)
+			}
+			section.Reset()
+			continue
+		}
+		if strings.HasPrefix(trimmed, "// End project feature: ") {
+			endFeature := strings.TrimSpace(strings.TrimPrefix(trimmed, "// End project feature: "))
+			if feature == "" || endFeature != feature {
+				return nil, fmt.Errorf("unmatched project feature end marker %q at line %d", endFeature, lineNumber+1)
+			}
+			sections[feature] = section.String()
+			feature = ""
+			section.Reset()
+			continue
+		}
+		if feature != "" {
+			section.WriteString(line)
+			section.WriteByte('\n')
+		}
+	}
+	if feature != "" {
+		return nil, fmt.Errorf("project feature section %q has no end marker", feature)
+	}
+	return sections, nil
 }
 
 func javascriptCodeLineCount(source string) int {

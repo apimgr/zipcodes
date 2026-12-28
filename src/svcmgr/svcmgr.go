@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/apimgr/zipcodes/src/common/i18n"
+	appPaths "github.com/apimgr/zipcodes/src/paths"
 )
 
 const (
@@ -200,7 +201,7 @@ func InstallWithSystemdPaths(paths SystemdInstallPaths, languages ...string) err
 	case ServiceSystemd:
 		return installSystemd(paths, language)
 	case ServiceOpenRC:
-		return installOpenRC()
+		return installOpenRC(paths.DataDir)
 	case ServiceSysV:
 		return installSysV()
 	case ServiceRunit:
@@ -859,6 +860,7 @@ ExecStart=%s
 Environment=CONFIG_DIR=/etc/%s/%s
 Environment=DATA_DIR=/var/lib/%s/%s
 Environment=LOG_DIR=/var/log/%s/%s
+Environment=HOME=/var/lib/%s/%s
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5
@@ -882,7 +884,7 @@ ReadWritePaths=-/usr/local/bin
 
 [Install]
 WantedBy=multi-user.target
-	`, appName, orgName, appName, binaryPath, orgName, appName, orgName, appName, orgName, appName,
+	`, appName, orgName, appName, binaryPath, orgName, appName, orgName, appName, orgName, appName, orgName, appName,
 		appName, appName, orgName, appName,
 		appName, appName, orgName, appName, orgName, appName, orgName, appName, orgName, appName,
 		orgName, appName, orgName, appName, orgName, appName, orgName, appName, orgName, appName, orgName, appName)
@@ -903,7 +905,7 @@ func RefreshInstalledService(paths SystemdInstallPaths) error {
 	case ServiceSystemd:
 		return refreshInstalledSystemd(paths)
 	case ServiceOpenRC:
-		return refreshInstalledScript(rootedPath(fmt.Sprintf("/etc/init.d/%s", appName)), openRCServiceContent(), 0o755, "OpenRC")
+		return refreshInstalledScript(rootedPath(fmt.Sprintf("/etc/init.d/%s", appName)), openRCServiceContent(paths.DataDir), 0o755, "OpenRC")
 	case ServiceSysV:
 		return refreshInstalledScript(rootedPath(fmt.Sprintf("/etc/init.d/%s", appName)), sysVServiceContent(), 0o755, "SysV")
 	case ServiceRunit:
@@ -965,6 +967,7 @@ func applySystemdInstallPaths(content string, paths SystemdInstallPaths) (string
 	}{
 		{key: "CONFIG_DIR", path: paths.ConfigDir},
 		{key: "DATA_DIR", path: paths.DataDir},
+		{key: "HOME", path: paths.DataDir},
 	} {
 		if value.path == "" {
 			continue
@@ -1143,9 +1146,9 @@ func systemdPathWithin(path, parent string) bool {
 	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) && !filepath.IsAbs(relative)
 }
 
-func installOpenRC() error {
+func installOpenRC(dataDir string) error {
 	servicePath := rootedPath(fmt.Sprintf("/etc/init.d/%s", appName))
-	content := openRCServiceContent()
+	content := openRCServiceContent(dataDir)
 	if err := writeServiceFile(servicePath, []byte(content), 0o755); err != nil {
 		return fmt.Errorf("write OpenRC service: %w", err)
 	}
@@ -1161,13 +1164,17 @@ func installOpenRC() error {
 	return nil
 }
 
-func openRCServiceContent() string {
+func openRCServiceContent(dataDir string) string {
+	if strings.TrimSpace(dataDir) == "" {
+		dataDir = appPaths.GetDataDir(appName)
+	}
 	binaryPath := GetBinaryPath()
 	return fmt.Sprintf(`#!/sbin/openrc-run
 name="%s"
 description="%s"
 command="%s"
 command_args=""
+export HOME=%s
 pidfile="/var/run/%s-%s.pid"
 retry="TERM/30/KILL/5"
 command_background=true
@@ -1186,9 +1193,13 @@ start_pre() {
     checkpath -d -m 0755 -o %s:%s /var/run/%s/%s
     checkpath -d -m 0755 -o %s:%s /var/log/%s/%s
 }
-	`, appName, appName, binaryPath,
+	`, appName, appName, binaryPath, shellQuote(dataDir),
 		orgName, appName, orgName, appName, orgName, appName,
 		orgName, orgName, appName, appName, orgName, appName, appName, appName, orgName, appName)
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
 
 func uninstallOpenRC() error {

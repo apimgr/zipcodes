@@ -175,6 +175,29 @@ func TestRemoteLokiStatusUsesNullForMissingValues(t *testing.T) {
 	}
 }
 
+func TestValidateLokiPushURLRestrictsCleartextHosts(t *testing.T) {
+	tests := []struct {
+		name string
+		url  string
+		want bool
+	}{
+		{name: "private ipv4", url: "http://192.168.1.20/loki/api/v1/push", want: true},
+		{name: "private ipv6", url: "http://[fd00::20]/loki/api/v1/push", want: true},
+		{name: "localhost", url: "http://collector.localhost/loki/api/v1/push", want: true},
+		{name: "public address", url: "http://203.0.113.20/loki/api/v1/push"},
+		{name: "public address over tls", url: "https://logs.example.test/loki/api/v1/push", want: true},
+		{name: "query string", url: "https://logs.example.test/loki/api/v1/push?tenant=one"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := ValidateLokiPushURL(test.url)
+			if (err == nil) != test.want {
+				t.Fatalf("ValidateLokiPushURL(%q) error = %v, want valid=%t", test.url, err, test.want)
+			}
+		})
+	}
+}
+
 func TestRemoteLokiRejectsConfiguredSecretAsLabel(t *testing.T) {
 	manager := &Manager{console: &bytes.Buffer{}, remoteWarningAt: make(map[string]time.Time)}
 	_, err := newLokiSink(LokiConfig{

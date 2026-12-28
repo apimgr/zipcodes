@@ -391,8 +391,8 @@ func flattenConfig(value reflect.Value, prefix string, values map[string]any) {
 func categorizeConfigChanges(changes []string) (hot, restart []string) {
 	for _, setting := range changes {
 		requiresRestart := setting == "server.port" || setting == "server.address" || setting == "server.daemonize" ||
-			strings.HasPrefix(setting, "ssl.") || strings.HasPrefix(setting, "database.") || strings.HasPrefix(setting, "tor.") ||
-			strings.HasPrefix(setting, "server.ssl.") || strings.HasPrefix(setting, "db.") || strings.HasPrefix(setting, "server.tor.")
+			strings.HasPrefix(setting, "ssl.") || strings.HasPrefix(setting, "database.") ||
+			strings.HasPrefix(setting, "server.ssl.") || strings.HasPrefix(setting, "db.")
 		if requiresRestart {
 			restart = append(restart, setting)
 		} else {

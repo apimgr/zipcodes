@@ -207,6 +207,26 @@ func TestFail2banSecurityLogFormatsAuthenticationAndRateLimitEvents(t *testing.T
 	}
 }
 
+func TestSecuritySyslogFormatUsesRFC5424PriorityAndFields(t *testing.T) {
+	line := strings.TrimSuffix(string(formatSecurity("syslog", `{"event":"security.login_failed","severity":"error","actor":{"ip":"192.0.2.4"}}`)), "\n")
+	fields := strings.SplitN(line, " ", 8)
+	if len(fields) != 8 {
+		t.Fatalf("RFC 5424 field count = %d, line = %q", len(fields), line)
+	}
+	if fields[0] != "<11>1" {
+		t.Fatalf("PRI/version = %q, want <11>1 for user facility and error severity", fields[0])
+	}
+	if fields[1] == "" || fields[2] == "" || fields[3] != "zipcodes" || fields[4] == "" || fields[5] != "SECURITY" || fields[6] != "-" {
+		t.Fatalf("RFC 5424 header fields are incomplete: %q", line)
+	}
+	if !strings.Contains(fields[7], `192.0.2.4`) {
+		t.Fatalf("RFC 5424 MSG omitted event: %q", fields[7])
+	}
+	if strings.Contains(line, "\r") || strings.Contains(line, "\n") {
+		t.Fatalf("syslog format contains a control line break: %q", line)
+	}
+}
+
 func TestVerifyAuditFileReportsIntactAndBrokenChains(t *testing.T) {
 	directory := t.TempDir()
 	manager, err := Configure(directory, Config{Files: map[string]FileConfig{
@@ -338,6 +358,71 @@ func TestWriteAuditWithOperationIDIsIdempotent(t *testing.T) {
 	}
 	if strings.Count(string(contents), "compliance.data_deletion_completed") != 1 {
 		t.Fatalf("idempotent audit event appears more than once: %s", contents)
+	}
+}
+
+func TestAuditOperationLookupIgnoresUnrelatedPrefixFiles(t *testing.T) {
+	directory := t.TempDir()
+	manager, err := Configure(directory, Config{Files: map[string]FileConfig{
+		"audit": {Filename: "audit.log", Format: "json", Enabled: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := manager.Close(); err != nil {
+			t.Errorf("close audit manager: %v", err)
+		}
+	}()
+	decoy := `{"id":"01JHZQ8M3K5N7P9R2T4V6W8X0Y","details":{"operation_id":"operation-1"}}` + "\n"
+	if err := os.WriteFile(filepath.Join(directory, "audit.log.tmp"), []byte(decoy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id, err := manager.WriteAuditRequiredWithID(AuditEvent{
+		Event: "test.operation", Category: "server", ActorType: "system", Success: true,
+		Details: map[string]any{"operation_id": "operation-1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id == "01JHZQ8M3K5N7P9R2T4V6W8X0Y" {
+		t.Fatal("audit operation lookup accepted an unrelated prefix file")
+	}
+	contents, err := os.ReadFile(filepath.Join(directory, "audit.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(contents), `"event":"test.operation"`) {
+		t.Fatalf("authoritative audit log lacks the required operation: %s", contents)
+	}
+}
+
+func TestWriteAuditWithOperationIDSupportsGlobCharactersInFilename(t *testing.T) {
+	directory := t.TempDir()
+	config := Config{Files: map[string]FileConfig{
+		"audit": {Filename: "events[archive].jsonl", Format: "json", Enabled: true},
+	}}
+	manager, err := Configure(directory, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := AuditEvent{
+		Event: "test.operation", Category: "server", ActorType: "system", Success: true,
+		Details: map[string]any{"operation_id": "operation-2"},
+	}
+	firstID, err := manager.WriteAuditRequiredWithID(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondID, err := manager.WriteAuditRequiredWithID(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if firstID != secondID {
+		t.Fatalf("operation IDs = %q and %q, want an idempotent append", firstID, secondID)
 	}
 }
 

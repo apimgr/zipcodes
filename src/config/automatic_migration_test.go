@@ -63,6 +63,48 @@ func TestMigrateLegacyPIDFileKeyInPlace(t *testing.T) {
 	}
 }
 
+func TestMigrateLegacyOverlaySectionsToTopLevel(t *testing.T) {
+	root := t.TempDir()
+	serverPath := filepath.Join(root, "server.yml")
+	contents := "server:\n  tor:\n    enabled: false\n    binary: /legacy/tor\n    expose: false\n  i2p:\n    enabled: true\n    binary: /legacy/i2pd\n    sam_address: 127.0.0.1:7656\ntor:\n  enabled: true\n  contact_email: onion@example.test\ni2p:\n  expose: true\n"
+	if err := os.WriteFile(serverPath, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := MigrateConfiguration(serverPath); err != nil || !changed {
+		t.Fatalf("MigrateConfiguration() = (%t, %v), want changed", changed, err)
+	}
+	values, err := readMigrationMap(serverPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := getPath(values, []string{"server", "tor"}); exists {
+		t.Fatal("legacy server.tor section remained")
+	}
+	if _, exists := getPath(values, []string{"server", "i2p"}); exists {
+		t.Fatal("legacy server.i2p section remained")
+	}
+	want := map[string]any{
+		"tor": map[string]any{
+			"enabled":       true,
+			"binary":        "/legacy/tor",
+			"expose":        false,
+			"contact_email": "onion@example.test",
+		},
+		"i2p": map[string]any{
+			"enabled":     true,
+			"binary":      "/legacy/i2pd",
+			"sam_address": "127.0.0.1:7656",
+			"expose":      true,
+		},
+	}
+	for section, expected := range want {
+		got, exists := values[section]
+		if !exists || !reflect.DeepEqual(got, expected) {
+			t.Errorf("%s = %#v, want %#v", section, got, expected)
+		}
+	}
+}
+
 func TestBackupRetentionMigratesToTopLevelConfigWithDropInPrecedence(t *testing.T) {
 	root := t.TempDir()
 	serverPath := filepath.Join(root, "server.yml")
@@ -2217,6 +2259,22 @@ func TestFindUnknownConfigKeysReportsOnlyUndefinedPaths(t *testing.T) {
 	}
 	if unknown[0].path != "server.unknown_setting" || unknown[0].line != 3 {
 		t.Fatalf("unknown key = %#v, want server.unknown_setting at line 3", unknown[0])
+	}
+}
+
+func TestFindUnknownConfigKeysRejectsFixedOverlayTunables(t *testing.T) {
+	data := []byte("tor:\n  max_circuits: 99\ni2p:\n  virtual_port: 9999\n")
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	unknown := findUnknownConfigKeys(document.Content[0], reflect.TypeOf(ServerConfig{}), "")
+	want := []unknownConfigKey{
+		{path: "tor.max_circuits", line: 2},
+		{path: "i2p.virtual_port", line: 4},
+	}
+	if !reflect.DeepEqual(unknown, want) {
+		t.Fatalf("fixed overlay tunables = %#v, want warnings %#v", unknown, want)
 	}
 }
 

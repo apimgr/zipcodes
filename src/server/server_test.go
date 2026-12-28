@@ -10,6 +10,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -225,7 +226,11 @@ func TestSecurityHeadersOmitHSTSOnOverlayHosts(t *testing.T) {
 			request.Host = host
 			request.TLS = &tls.ConnectionState{}
 			response := httptest.NewRecorder()
-			server.Router().ServeHTTP(response, request)
+			handler := http.Handler(server.Router())
+			if strings.HasSuffix(host, ".b32.i2p") {
+				handler = I2PBackendHandler(handler)
+			}
+			handler.ServeHTTP(response, request)
 			if response.Header().Get("Strict-Transport-Security") != "" {
 				t.Fatalf("HSTS must be omitted on overlay hosts: %q", response.Header().Get("Strict-Transport-Security"))
 			}
@@ -348,6 +353,35 @@ func TestRequestIDRandomnessFailureStillProducesDistinctUUIDs(t *testing.T) {
 	}
 }
 
+func TestCanonicalErrorJSONOmitsOnlyEmptyDetails(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		details    map[string]any
+		wantDetail bool
+	}{
+		{name: "empty details omitted", details: map[string]any{}},
+		{name: "structured details retained", details: map[string]any{"field": "email"}, wantDetail: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			respondJSON(response, http.StatusBadRequest, map[string]any{
+				"ok": false, "error": "VALIDATION_FAILED", "message": "Invalid value", "details": test.details,
+			})
+			var payload map[string]any
+			if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+				t.Fatal(err)
+			}
+			details, exists := payload["details"]
+			if exists != test.wantDetail {
+				t.Fatalf("details presence = %t, want %t: %s", exists, test.wantDetail, response.Body.String())
+			}
+			if test.wantDetail && details.(map[string]any)["field"] != "email" {
+				t.Fatalf("structured details changed: %#v", details)
+			}
+		})
+	}
+}
+
 func TestConsentCookieUsesCookieSafeJSONEncoding(t *testing.T) {
 	consent := cookieConsent{Essential: true, Preferences: true, Analytics: false, Timestamp: 1704067200}
 	value := encodeCookieConsent(consent)
@@ -449,7 +483,7 @@ func TestWellKnownPGPKeyRequiresFeatureAndExistingKey(t *testing.T) {
 
 func TestWellKnownOperatorFilesOverrideOnlyClearnetBodies(t *testing.T) {
 	server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
-		cfg.Server.Tor.ContactEmail = "tor-reports@example.onion"
+		cfg.Tor.ContactEmail = "tor-reports@example.onion"
 	})
 	server.SetTorState(true, "healthy", "exampleonionaddress.onion")
 	directory := filepath.Join(server.dataDir, "web", ".well-known")
@@ -633,7 +667,7 @@ func TestPrivacyPageAndCCPAActionFollowConfiguredSaleState(t *testing.T) {
 		t.Fatalf("CCPA opt-out response = %d location=%q", response.Code, response.Header().Get("Location"))
 	}
 	cookie := response.Result().Cookies()
-	if len(cookie) == 0 || cookie[0].Name != "ccpa_opt_out" || cookie[0].Value != "true" || cookie[0].Path != "/" || cookie[0].SameSite != http.SameSiteLaxMode {
+	if len(cookie) == 0 || cookie[0].Name != "ccpa_opt_out" || cookie[0].Value != "true" || cookie[0].Path != "/" || !cookie[0].HttpOnly || cookie[0].SameSite != http.SameSiteLaxMode {
 		t.Fatalf("CCPA opt-out cookie = %#v", cookie)
 	}
 	api := httptest.NewRecorder()
@@ -1315,9 +1349,9 @@ func TestOperatorContentRemovesExternalClearnetLinksOnOverlayHosts(t *testing.T)
 	})
 	server.SetI2PState(true, "sam", "running", host)
 	var got string
-	server.i2pRequestMiddleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+	I2PBackendHandler(server.i2pRequestMiddleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		got = string(operatorHTML(r, server.configSnapshot(), "about"))
-	})).ServeHTTP(httptest.NewRecorder(), request)
+	}))).ServeHTTP(httptest.NewRecorder(), request)
 	if strings.Contains(got, `href="https://clearnet.example.test/policy"`) || strings.Contains(got, "clearnet.example.test") || !strings.Contains(got, "Clearnet policy") || !strings.Contains(got, `href="/server/privacy"`) || !strings.Contains(got, `href="http://same.b32.i2p/policy"`) {
 		t.Fatalf("I2P operator content = %q; external clearnet link should be plain text while relative and same-overlay links remain", got)
 	}
@@ -1329,11 +1363,61 @@ func TestI2PBuildURLUsesTheInstanceAddressForAliases(t *testing.T) {
 	server.SetI2PState(true, "sam", "running", address)
 	request := httptest.NewRequest(http.MethodGet, "http://visitor-alias.i2p:8080/path", nil)
 	response := httptest.NewRecorder()
-	server.i2pRequestMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	I2PBackendHandler(server.i2pRequestMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, BuildURL(r, "/server/contact"))
-	})).ServeHTTP(response, request)
+	}))).ServeHTTP(response, request)
 	if got, want := response.Body.String(), "http://"+address+"/server/contact"; got != want {
 		t.Fatalf("I2P alias URL = %q, want instance address %q", got, want)
+	}
+}
+
+func TestI2PBackendHandlerMarksListenerAndStripsIdentityHeaders(t *testing.T) {
+	server, _ := newTestServer(t)
+	address := strings.Repeat("f", 52) + ".b32.i2p"
+	server.SetI2PState(true, "sam", "running", address)
+	request := httptest.NewRequest(http.MethodGet, "http://clearnet.example.test/path", nil)
+	request.RemoteAddr = "127.0.0.1:1234"
+	request.Header.Set("X-I2P-DestHash", "spoofed")
+	request.Header.Set("X-I2P-Other", "untrusted")
+	request.Header.Set("X-Forwarded-For", "192.0.2.10")
+	var gotIdentity string
+	var gotHeaders http.Header
+	handler := I2PBackendHandler(server.i2pRequestMiddleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		gotIdentity = rateLimitIdentity(nil, nil, r)
+		gotHeaders = r.Header.Clone()
+	})))
+	handler.ServeHTTP(httptest.NewRecorder(), request)
+	if gotIdentity != "i2p" {
+		t.Fatalf("I2P backend rate-limit identity = %q, want the shared I2P bucket", gotIdentity)
+	}
+	if gotHeaders.Get("X-I2P-DestHash") != "" || gotHeaders.Get("X-I2P-Other") != "" {
+		t.Fatalf("I2P identity headers reached the application: %#v", gotHeaders)
+	}
+	if gotHeaders.Get("X-Forwarded-For") != "192.0.2.10" {
+		t.Fatalf("non-I2P forwarding header was unexpectedly removed: %#v", gotHeaders)
+	}
+
+	spoofed := httptest.NewRequest(http.MethodGet, "http://visitor.i2p/path", nil)
+	if got := rateLimitIdentity(nil, nil, spoofed); got == "i2p" {
+		t.Fatal("a request-controlled .i2p Host was trusted as the dedicated listener")
+	}
+}
+
+func TestI2PBackendIgnoresLoopbackIPBlocks(t *testing.T) {
+	server, db := newTestServer(t)
+	now := time.Now()
+	if _, err := db.AddTemporaryIPBlock("127.0.0.1", "clearnet test block", now, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodGet, "http://site.b32.i2p/", nil)
+	request.RemoteAddr = "127.0.0.1:1234"
+	reached := false
+	handler := I2PBackendHandler(server.ipBlockMiddleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		reached = true
+	})))
+	handler.ServeHTTP(httptest.NewRecorder(), request)
+	if !reached {
+		t.Fatal("loopback IP block rejected a request from the dedicated I2P listener")
 	}
 }
 
@@ -1637,8 +1721,11 @@ func TestMetricsEndpointsRequireDistinctServiceTokens(t *testing.T) {
 			t.Fatalf("unauthenticated Prometheus response for %s = %d", path, response.Code)
 		}
 		var payload map[string]any
-		if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || payload["ok"] != false || payload["error"] != "UNAUTHORIZED" || payload["message"] == "" || payload["details"] == nil {
+		if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || payload["ok"] != false || payload["error"] != "UNAUTHORIZED" || payload["message"] == "" {
 			t.Fatalf("unauthenticated Prometheus error envelope for %s = %#v, decode error = %v", path, payload, err)
+		}
+		if _, exists := payload["details"]; exists {
+			t.Fatalf("unauthenticated Prometheus error included empty details for %s: %#v", path, payload)
 		}
 	}
 	secrets := server.config.Secrets.Metrics
@@ -1748,7 +1835,7 @@ func TestSecurityTxtPreferredLanguagesFollowI18NAndOverlayRules(t *testing.T) {
 		host := strings.Repeat("b", 52) + ".b32.i2p"
 		server.SetI2PState(true, "sam", "running", host)
 		response := httptest.NewRecorder()
-		server.Router().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://"+host+"/.well-known/security.txt", nil))
+		I2PBackendHandler(server.Router()).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://"+host+"/.well-known/security.txt", nil))
 		if strings.Contains(response.Body.String(), "Preferred-Languages:") {
 			t.Fatalf("I2P security.txt advertised languages: %s", response.Body.String())
 		}
@@ -1758,12 +1845,12 @@ func TestSecurityTxtPreferredLanguagesFollowI18NAndOverlayRules(t *testing.T) {
 			cfg.Web.Security.ReportURL = "https://clearnet.example.test/security"
 			cfg.Server.Contact.Security.Email = "security@example.test"
 			cfg.Server.Contact.Admin.Email = "admin@example.test"
-			cfg.Server.Tor.ContactEmail = "tor@example.onion"
+			cfg.Tor.ContactEmail = "tor@example.onion"
 		})
 		host := strings.Repeat("b", 52) + ".b32.i2p"
 		server.SetI2PState(true, "sam", "running", host)
 		response := httptest.NewRecorder()
-		server.Router().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://"+host+"/.well-known/security.txt", nil))
+		I2PBackendHandler(server.Router()).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://"+host+"/.well-known/security.txt", nil))
 		body := response.Body.String()
 		if response.Code != http.StatusOK || strings.Contains(body, "@") || strings.Contains(body, "clearnet.example.test") || strings.Contains(body, "tor@example.onion") || !strings.Contains(body, "http://"+host+"/server/contact?security_id=") {
 			t.Fatalf("I2P security.txt = (%d, %q), want an I2P form contact without email or clearnet URL", response.Code, body)
@@ -1811,6 +1898,8 @@ func TestPublicAndAPIEndpoints(t *testing.T) {
 		{http.MethodGet, "/server/docs/graphql", "", "GraphQL", http.StatusOK},
 		{http.MethodGet, "/graphql", "", "page you requested does not exist", http.StatusNotFound},
 		{http.MethodGet, "/api/v1/server/swagger", "", "openapi", http.StatusOK},
+		{http.MethodGet, "/me", "", "Your connection", http.StatusOK},
+		{http.MethodGet, "/api/v1/search?q=90210", "", "Beverly Hills", http.StatusOK},
 		{http.MethodGet, "/api/v1/zipcodes/search?q=90210", "", "Beverly Hills", http.StatusOK},
 		{http.MethodGet, "/api/v1/zipcodes/nearby?lat=34.09&lng=-118.40&radius=10", "", "Beverly Hills", http.StatusOK},
 		{http.MethodGet, "/api/v1/zipcodes/autocomplete?q=Bev", "", "Beverly Hills", http.StatusOK},
@@ -1829,6 +1918,7 @@ func TestPublicAndAPIEndpoints(t *testing.T) {
 		{http.MethodPost, "/api/v1/server/graphql", `{"query":"{ zipcodesStats { totalZipcodes } }"}`, "totalZipcodes", http.StatusOK},
 		{http.MethodPost, "/api/v1/server/graphql", `{"query":"{ apiRoot { name apiVersion links { about health } } }"}`, `"apiVersion": "v1"`, http.StatusOK},
 		{http.MethodPost, "/api/v1/server/graphql", `{"query":"{ zipcodesCode(code: \"90210\") { zip city state } }"}`, "Beverly Hills", http.StatusOK},
+		{http.MethodPost, "/api/v1/server/graphql", `{"query":"{ search(q: \"90210\") { results { zip city state } count } }"}`, "Beverly Hills", http.StatusOK},
 		{http.MethodPost, "/api/v1/server/graphql", `{"query":"{ homepage { title } }"}`, "United States ZIP code lookup", http.StatusOK},
 		{http.MethodPost, "/api/v1/server/graphql", `{"query":"{ serverAbout { title content format } }"}`, "About Zipcodes", http.StatusOK},
 		{http.MethodPost, "/api/v1/server/graphql", `{"query":"{ health { status checks { name status message } stats { name value } } }"}`, `"checks"`, http.StatusOK},
@@ -2043,6 +2133,90 @@ func TestPublicAndAPIEndpoints(t *testing.T) {
 	server.Router().ServeHTTP(batch, httptest.NewRequest(http.MethodPost, "/api/v1/geoip/batch", bytes.NewBufferString(`{"ips":["invalid"]}`)))
 	if batch.Code != http.StatusOK || !strings.Contains(batch.Body.String(), "results") {
 		t.Fatalf("batch response = %d %s", batch.Code, batch.Body.String())
+	}
+}
+
+func TestFrontendJSONUsesPairedAPIResponseAndGraphQLRead(t *testing.T) {
+	server, _ := newTestServer(t)
+	root := httptest.NewRecorder()
+	rootRequest := httptest.NewRequest(http.MethodGet, "/", nil)
+	rootRequest.Header.Set("Accept", "application/json")
+	server.Router().ServeHTTP(root, rootRequest)
+	homepage := httptest.NewRecorder()
+	server.Router().ServeHTTP(homepage, httptest.NewRequest(http.MethodGet, "/api/v1/homepage", nil))
+	if root.Code != http.StatusOK || homepage.Code != root.Code || root.Body.String() != homepage.Body.String() {
+		t.Fatalf("root JSON = %d %s; homepage API = %d %s", root.Code, root.Body.String(), homepage.Code, homepage.Body.String())
+	}
+
+	for _, rawQuery := range []string{"", "?ip=192.0.2.1", "?ip=invalid"} {
+		pageResponse := httptest.NewRecorder()
+		pageRequest := httptest.NewRequest(http.MethodGet, "/geoip"+rawQuery, nil)
+		pageRequest.Header.Set("Accept", "application/json")
+		pageRequest.RemoteAddr = "192.0.2.25:4321"
+		server.Router().ServeHTTP(pageResponse, pageRequest)
+		apiResponse := httptest.NewRecorder()
+		apiRequest := httptest.NewRequest(http.MethodGet, "/api/v1/geoip"+rawQuery, nil)
+		apiRequest.RemoteAddr = "192.0.2.25:4321"
+		server.Router().ServeHTTP(apiResponse, apiRequest)
+		if pageResponse.Code != apiResponse.Code || pageResponse.Body.String() != apiResponse.Body.String() {
+			t.Fatalf("GeoIP page query %q = %d %s; API = %d %s", rawQuery, pageResponse.Code, pageResponse.Body.String(), apiResponse.Code, apiResponse.Body.String())
+		}
+	}
+	for _, rawQuery := range []string{"", "?ip=192.0.2.1", "?ip=invalid"} {
+		pageResponse := httptest.NewRecorder()
+		pageRequest := httptest.NewRequest(http.MethodGet, "/me"+rawQuery, nil)
+		pageRequest.Header.Set("Accept", "application/json")
+		pageRequest.RemoteAddr = "192.0.2.25:4321"
+		server.Router().ServeHTTP(pageResponse, pageRequest)
+		apiResponse := httptest.NewRecorder()
+		apiRequest := httptest.NewRequest(http.MethodGet, "/api/v1/me"+rawQuery, nil)
+		apiRequest.RemoteAddr = "192.0.2.25:4321"
+		server.Router().ServeHTTP(apiResponse, apiRequest)
+		if pageResponse.Code != apiResponse.Code || pageResponse.Body.String() != apiResponse.Body.String() {
+			t.Fatalf("me page query %q = %d %s; API = %d %s", rawQuery, pageResponse.Code, pageResponse.Body.String(), apiResponse.Code, apiResponse.Body.String())
+		}
+	}
+
+	page := httptest.NewRecorder()
+	pageRequest := httptest.NewRequest(http.MethodGet, "/search?q=90210", nil)
+	pageRequest.Header.Set("Accept", "application/json")
+	server.Router().ServeHTTP(page, pageRequest)
+	if page.Code != http.StatusOK {
+		t.Fatalf("search page JSON status = %d: %s", page.Code, page.Body.String())
+	}
+
+	api := httptest.NewRecorder()
+	apiRequest := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=90210", nil)
+	server.Router().ServeHTTP(api, apiRequest)
+	if api.Code != http.StatusOK || api.Body.String() != page.Body.String() {
+		t.Fatalf("paired API response = %d %s; page response = %d %s", api.Code, api.Body.String(), page.Code, page.Body.String())
+	}
+	pageError := httptest.NewRecorder()
+	pageErrorRequest := httptest.NewRequest(http.MethodGet, "/search?radius=invalid&lat=34.09&lng=-118.40", nil)
+	pageErrorRequest.Header.Set("Accept", "application/json")
+	server.Router().ServeHTTP(pageError, pageErrorRequest)
+	apiError := httptest.NewRecorder()
+	server.Router().ServeHTTP(apiError, httptest.NewRequest(http.MethodGet, "/api/v1/search?radius=invalid&lat=34.09&lng=-118.40", nil))
+	if apiError.Code != pageError.Code || apiError.Body.String() != pageError.Body.String() {
+		t.Fatalf("paired API error = %d %s; page error = %d %s", apiError.Code, apiError.Body.String(), pageError.Code, pageError.Body.String())
+	}
+	if strings.Contains(apiError.Body.String(), `"details"`) {
+		t.Fatalf("unstructured search error unexpectedly contains details: %s", apiError.Body.String())
+	}
+
+	graphqlResponse := httptest.NewRecorder()
+	graphqlRequest := httptest.NewRequest(http.MethodPost, "/api/v1/server/graphql", strings.NewReader(`{"query":"{ search(q: \"90210\") { results { zip city state } nearby { zipcode { zip } distanceMiles } count stats { totalZipcodes totalCities totalStates } } }"}`))
+	graphqlRequest.Header.Set("Content-Type", "application/json")
+	server.Router().ServeHTTP(graphqlResponse, graphqlRequest)
+	if graphqlResponse.Code != http.StatusOK || !strings.Contains(graphqlResponse.Body.String(), `"city": "Beverly Hills"`) || !strings.Contains(graphqlResponse.Body.String(), `"count": 1`) {
+		t.Fatalf("search GraphQL response = %d %s", graphqlResponse.Code, graphqlResponse.Body.String())
+	}
+	numericSearchResponse := httptest.NewRecorder()
+	numericSearchRequest := httptest.NewRequest(http.MethodPost, "/api/v1/server/graphql", strings.NewReader(`{"query":"{ search(radius: 5.0, lat: 34.0901, lng: -118.4065) { results { zip } nearby { zipcode { zip } } count } }"}`))
+	numericSearchRequest.Header.Set("Content-Type", "application/json")
+	server.Router().ServeHTTP(numericSearchResponse, numericSearchRequest)
+	if numericSearchResponse.Code != http.StatusOK || !strings.Contains(numericSearchResponse.Body.String(), `"zip": "90210"`) {
+		t.Fatalf("numeric search GraphQL response = %d %s", numericSearchResponse.Code, numericSearchResponse.Body.String())
 	}
 }
 
@@ -2988,8 +3162,8 @@ func TestPreferencesLanguageSelectorRequiresConsentAndSupportsAutomatic(t *testi
 			languageCookie = cookie
 		}
 	}
-	if languageCookie == nil || languageCookie.Value != "fr" || languageCookie.HttpOnly {
-		t.Fatalf("selected language cookie = %#v, want readable lang=fr", languageCookie)
+	if languageCookie == nil || languageCookie.Value != "fr" || !languageCookie.HttpOnly {
+		t.Fatalf("selected language cookie = %#v, want HttpOnly lang=fr", languageCookie)
 	}
 	automatic := postLanguage("auto", true)
 	for _, cookie := range automatic.Result().Cookies() {
@@ -3029,8 +3203,8 @@ func TestQueryLanguagePersistsOnlyAfterPreferencesConsent(t *testing.T) {
 			languageCookie = cookie
 		}
 	}
-	if languageCookie == nil || languageCookie.Value != "fr" || languageCookie.HttpOnly {
-		t.Fatalf("consented language cookie = %#v, headers=%#v, want readable lang=fr", languageCookie, response.Header())
+	if languageCookie == nil || languageCookie.Value != "fr" || !languageCookie.HttpOnly {
+		t.Fatalf("consented language cookie = %#v, headers=%#v, want HttpOnly lang=fr", languageCookie, response.Header())
 	}
 
 	request = httptest.NewRequest(http.MethodGet, "/server/about?lang=fr", nil)
@@ -3055,11 +3229,11 @@ func TestLanguagePreferenceCookieMiddlewareWritesWithConsent(t *testing.T) {
 		t.Fatalf("middleware exposed an undocumented language debug header: %q", response.Header().Get("X-Language-Debug"))
 	}
 	for _, cookie := range response.Result().Cookies() {
-		if cookie.Name == "lang" && cookie.Value == "fr" && !cookie.HttpOnly {
+		if cookie.Name == "lang" && cookie.Value == "fr" && cookie.HttpOnly {
 			return
 		}
 	}
-	t.Fatalf("middleware did not set a readable lang cookie: %#v", response.Result().Cookies())
+	t.Fatalf("middleware did not set an HttpOnly lang cookie: %#v", response.Result().Cookies())
 }
 
 func TestRespondHelpersAndStaticAsset(t *testing.T) {
@@ -3109,7 +3283,7 @@ func TestPublicAssetsNeverPersistRawOwnerTokens(t *testing.T) {
 	}
 	defer func() {
 		if err := asset.Close(); err != nil {
-			t.Errorf("close app.js asset: %v", err)
+			t.Errorf("close health.js asset: %v", err)
 		}
 	}()
 
@@ -3914,9 +4088,12 @@ func TestIPAllowlistNormalizesIPv4MappedAddresses(t *testing.T) {
 }
 
 func TestConfiguredAPIVersionAndAutodiscovery(t *testing.T) {
+	cliDir := t.TempDir()
+	writeAutodiscoverCLITestRelease(t, cliDir, "1.2.3")
 	server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
 		cfg.Server.APIVersion = "v2"
 		cfg.Server.Update.CLIMinVersion = "1.4.2"
+		cfg.CLI.BinaryDownload.Dir = cliDir
 	})
 	request := func(path string) *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
@@ -3948,6 +4125,66 @@ func TestConfiguredAPIVersionAndAutodiscovery(t *testing.T) {
 	openapi := request("/api/swagger")
 	if openapi.Code != http.StatusOK || !strings.Contains(openapi.Body.String(), "/api/v2") || !strings.Contains(openapi.Body.String(), "/server/auth/check") {
 		t.Fatalf("OpenAPI server version = %d %s", openapi.Code, openapi.Body.String())
+	}
+}
+
+func TestAutodiscoveryOmitsInvalidCLIMinVersionAndWarnsOnce(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		minimum    string
+		artifact   string
+		wantReason string
+	}{
+		{name: "malformed", minimum: "1.2.3-rc.1", artifact: "1.2.3", wantReason: "configured minimum has an unsupported format"},
+		{name: "format mismatch", minimum: "1.2.3-beta", artifact: "1.2.3", wantReason: "configured minimum format does not match the published CLI artifact"},
+		{name: "no verified artifact", minimum: "1.2.3", wantReason: "no verified CLI artifact is available"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cliDir := t.TempDir()
+			if test.artifact != "" {
+				writeAutodiscoverCLITestRelease(t, cliDir, test.artifact)
+			}
+			server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
+				cfg.Server.Update.CLIMinVersion = test.minimum
+				cfg.CLI.BinaryDownload.Dir = cliDir
+			})
+			var output bytes.Buffer
+			previousWriter := log.Writer()
+			log.SetOutput(&output)
+			t.Cleanup(func() { log.SetOutput(previousWriter) })
+			for range 2 {
+				response := httptest.NewRecorder()
+				server.Router().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/autodiscover", nil))
+				var body struct {
+					Data map[string]json.RawMessage `json:"data"`
+				}
+				if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+					t.Fatal(err)
+				}
+				if _, exists := body.Data["cli_min_version"]; exists {
+					t.Fatalf("invalid minimum was published: %s", response.Body.String())
+				}
+			}
+			if got := strings.Count(output.String(), test.wantReason); got != 1 {
+				t.Fatalf("warning count = %d, want one; log=%q", got, output.String())
+			}
+		})
+	}
+}
+
+func writeAutodiscoverCLITestRelease(t *testing.T, directory, version string) {
+	t.Helper()
+	name := "zipcodes-cli-linux-amd64"
+	binary := []byte("versioned test CLI")
+	if err := os.WriteFile(filepath.Join(directory, name), binary, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(binary)
+	if err := os.WriteFile(filepath.Join(directory, "version.txt"), []byte(version+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "sha256.txt"), []byte(hex.EncodeToString(digest[:])+"  "+name+"\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -4078,6 +4315,63 @@ func TestLocalizedBrandingFlowsThroughHealthPagesAndMachineDocuments(t *testing.
 	page := request("/", "text/html")
 	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `<meta name="description" content="Description francaise">`) || !strings.Contains(page.Body.String(), "Zipcodes API - Accroche francaise") {
 		t.Fatalf("HTML metadata did not resolve French branding: %d %s", page.Code, page.Body.String())
+	}
+}
+
+func TestHealthPageRefreshContract(t *testing.T) {
+	server, _ := newTestServer(t, func(*config.ServerConfig) {})
+	request := httptest.NewRequest(http.MethodGet, "/server/healthz?lang=fr", nil)
+	request.Header.Set("Accept", "text/html")
+	response := httptest.NewRecorder()
+	server.Router().ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("health page status = %d", response.Code)
+	}
+	body := response.Body.String()
+	if !strings.Contains(body, `<a href="/server/healthz?lang=fr">Actualiser</a>`) {
+		t.Fatalf("health page does not link to the same URL for manual refresh")
+	}
+	if !strings.Contains(body, "Dernière vérification: <time datetime=") {
+		t.Fatal("health page does not show its last checked time")
+	}
+	templateStart := strings.Index(body, "<template>")
+	templateEnd := strings.Index(body, "</template>")
+	refreshMarkup := strings.Index(body, `class="auto-refresh"`)
+	if templateStart < 0 || templateEnd < templateStart || refreshMarkup < templateStart || refreshMarkup > templateEnd {
+		t.Fatal("health page did not keep the JavaScript-only countdown inside an inert template")
+	}
+	if !strings.Contains(body, `data-js-health-refresh`) {
+		t.Fatal("health page omitted the refresh enhancement hook")
+	}
+	if !strings.Contains(body, "/static/js/app.js") {
+		t.Fatal("health page did not request the global script containing its declared refresh feature")
+	}
+	asset, err := staticFS.Open("js/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := asset.Close(); err != nil {
+			t.Errorf("close app.js asset: %v", err)
+		}
+	}()
+	script, err := io.ReadAll(asset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, contract := range []string{
+		"zipcodes_health_refresh_paused",
+		"prefers-reduced-motion: reduce",
+		"setAttribute('aria-pressed', String(paused))",
+		"setInterval(() =>",
+		"}, 1000)",
+		"window.location.reload()",
+		"dataset.pauseLabel",
+		"dataset.resumeLabel",
+	} {
+		if !strings.Contains(string(script), contract) {
+			t.Errorf("health.js is missing health refresh contract %q", contract)
+		}
 	}
 }
 
@@ -4222,8 +4516,8 @@ func TestDocumentationPagesUseConfiguredVersionAndBasePath(t *testing.T) {
 
 func TestAutoDiscoverExposesOnlyOptedInOverlayAddresses(t *testing.T) {
 	server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
-		cfg.Server.Tor.Expose = true
-		cfg.Server.I2P.Expose = true
+		cfg.Tor.Expose = true
+		cfg.I2P.Expose = true
 		cfg.Server.Branding.Title = "Custom public title"
 	})
 	server.SetTorState(true, "healthy", strings.Repeat("a", 56)+".onion")
@@ -4343,8 +4637,8 @@ func TestTorRequestUsesOnionURLsAndSecureCookies(t *testing.T) {
 	t.Setenv("DOMAIN", "")
 	server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
 		cfg.Server.FQDN = "clearnet.example.test"
-		cfg.Server.Tor.Expose = true
-		cfg.Server.Tor.ContactEmail = "onion@example.test"
+		cfg.Tor.Expose = true
+		cfg.Tor.ContactEmail = "onion@example.test"
 		cfg.Server.Contact.Security.Email = "clearnet@example.test"
 	})
 	onion := strings.Repeat("a", 56) + ".onion"
@@ -4460,7 +4754,7 @@ func TestI2PContactResponsesOmitEveryProjectEmail(t *testing.T) {
 		cfg.Server.Contact.Admin.Email = "admin@example.test"
 		cfg.Server.Contact.DPO.Email = "dpo@example.test"
 		cfg.Server.Contact.General.Email = "general@example.test"
-		cfg.Server.Tor.ContactEmail = "tor@example.onion"
+		cfg.Tor.ContactEmail = "tor@example.onion"
 	})
 	server.contactWorkflow.PublicAbuseEmail = "abuse@example.test"
 	host := strings.Repeat("c", 52) + ".b32.i2p"
@@ -4472,7 +4766,7 @@ func TestI2PContactResponsesOmitEveryProjectEmail(t *testing.T) {
 		request := httptest.NewRequest(http.MethodGet, "http://"+host+path, nil)
 		request.Header.Set("Accept", "application/json")
 		response := httptest.NewRecorder()
-		server.Router().ServeHTTP(response, request)
+		I2PBackendHandler(server.Router()).ServeHTTP(response, request)
 		body := response.Body.String()
 		if strings.Contains(body, "@") || strings.Contains(body, "clearnet.example.test") || strings.Contains(body, "github.com/apimgr/zipcodes/security") {
 			t.Errorf("I2P response %s exposed project contact data: status=%d body=%s", path, response.Code, body)
@@ -4722,12 +5016,12 @@ func TestFailedAuthenticationPrefixAndGlobalBudgetsAcrossIPs(t *testing.T) {
 	if response := serve(string(prefixGuess), "192.0.2.11:1000"); response.Code != http.StatusTooManyRequests {
 		t.Fatalf("cross-IP prefix-budget status = %d, want %d", response.Code, http.StatusTooManyRequests)
 	} else {
-		var body struct {
-			Error   string         `json:"error"`
-			Details map[string]any `json:"details"`
+		var body map[string]any
+		if response.Header().Get("Retry-After") == "" || json.Unmarshal(response.Body.Bytes(), &body) != nil || body["error"] != "RATE_LIMITED" {
+			t.Fatalf("cross-IP prefix-budget response lacks its canonical rate-limit error: %#v %s", response.Header(), response.Body.String())
 		}
-		if response.Header().Get("Retry-After") == "" || json.Unmarshal(response.Body.Bytes(), &body) != nil || body.Error != "RATE_LIMITED" || body.Details == nil {
-			t.Fatalf("cross-IP prefix-budget response lacks canonical rate-limit details: %#v %s", response.Header(), response.Body.String())
+		if _, exists := body["details"]; exists {
+			t.Fatalf("cross-IP prefix-budget response included empty details: %s", response.Body.String())
 		}
 	}
 	if response := serve(string(unknownPrefixGuess), "192.0.2.12:1000"); response.Code != http.StatusTooManyRequests {

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -14,6 +15,10 @@ import (
 )
 
 func newFakeSAM(t *testing.T) (string, <-chan string) {
+	return newFakeSAMWithSessionResult(t, "OK")
+}
+
+func newFakeSAMWithSessionResult(t *testing.T, sessionResult string) (string, <-chan string) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -52,7 +57,7 @@ func newFakeSAM(t *testing.T) (string, <-chan string) {
 						priv := i2pBase64.EncodeToString(raw)
 						_, _ = fmt.Fprintf(conn, "DEST REPLY PUB=%s PRIV=%s RESULT=OK\n", base64.RawStdEncoding.EncodeToString(raw), priv)
 					case strings.HasPrefix(line, "SESSION CREATE"):
-						_, _ = fmt.Fprintln(conn, "SESSION STATUS RESULT=OK DESTINATION=local")
+						_, _ = fmt.Fprintf(conn, "SESSION STATUS RESULT=%s DESTINATION=local\n", sessionResult)
 					case strings.HasPrefix(line, "STREAM FORWARD"):
 						_, _ = fmt.Fprintln(conn, "STREAM STATUS RESULT=OK")
 					case line == "QUIT":
@@ -63,6 +68,33 @@ func newFakeSAM(t *testing.T) (string, <-chan string) {
 		}
 	}()
 	return listener.Addr().String(), commands
+}
+
+func TestI2PStartupRetrySchedule(t *testing.T) {
+	want := []time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second}
+	for attempt, delay := range want {
+		got, retry := i2pSAMReadinessRetryDelay(attempt)
+		if !retry || got != delay {
+			t.Errorf("retry delay %d = %s, %t; want %s, true", attempt, got, retry, delay)
+		}
+	}
+	if got, retry := i2pSAMReadinessRetryDelay(len(want)); retry || got != 0 {
+		t.Fatalf("exhausted retry delay = %s, %t; want 0, false", got, retry)
+	}
+}
+
+func TestStartI2PRejectsDuplicateDestinationWithoutRecreatingKey(t *testing.T) {
+	address, _ := newFakeSAMWithSessionResult(t, "DUPLICATED_DEST")
+	root := t.TempDir()
+	dirs := Paths{Config: filepath.Join(root, "config"), Data: filepath.Join(root, "data"), Logs: filepath.Join(root, "logs")}
+	_, err := StartI2P(context.Background(), I2PConfig{Enabled: true, Binary: filepath.Join(root, "missing-i2pd"), SAMAddress: address, BootstrapTimeout: 30}, dirs)
+	if !errors.Is(err, ErrDuplicatedDestination) {
+		t.Fatalf("duplicate destination error = %v, want ErrDuplicatedDestination", err)
+	}
+	keyPath := filepath.Join(root, "data", "i2p", "site", "site-keys.dat")
+	if _, statErr := os.Stat(keyPath); statErr != nil {
+		t.Fatalf("duplicate session removed or failed to persist destination key: %v", statErr)
+	}
 }
 
 func TestStartI2PUsesSAMAndPersistsDestination(t *testing.T) {
@@ -93,6 +125,16 @@ func TestStartI2PUsesSAMAndPersistsDestination(t *testing.T) {
 		t.Fatalf("I2P hostname mode = %04o, want 0600", hostnameInfo.Mode().Perm())
 	}
 	keyPath := filepath.Join(root, "data", "i2p", "site", "site-keys.dat")
+	keyData, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsAny(string(keyData), "\r\n") {
+		t.Fatalf("destination key file has a line ending: %q", keyData)
+	}
+	if _, err := destinationBytes(string(keyData)); err != nil {
+		t.Fatalf("destination key file contains an invalid bare key: %v", err)
+	}
 	info, err := os.Stat(keyPath)
 	if err != nil {
 		t.Fatal(err)

@@ -624,3 +624,63 @@ window.addEventListener('pageshow', (event) => {
   if (!event.persisted) return;
   document.querySelectorAll('form[data-submitting]').forEach((form) => setSubmitFormBusy(form, false));
 });
+
+// Project feature: Health page auto-refresh
+document.querySelectorAll('[data-js-health-refresh]').forEach((control) => {
+  const template = control.querySelector('template');
+  if (!template) return;
+  const fragment = template.content.cloneNode(true);
+  const countdown = fragment.querySelector('#countdown');
+  const button = fragment.querySelector('button');
+  if (!countdown || !button) return;
+
+  control.setAttribute('role', 'group');
+  control.setAttribute('aria-label', control.dataset.controlsLabel);
+
+  const storageKey = 'zipcodes_health_refresh_paused';
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let paused = reducedMotion.matches;
+  try {
+    paused = paused || sessionStorage.getItem(storageKey) === 'true';
+  } catch (_) {}
+
+  let seconds = 30;
+  let timer;
+  const updateControl = () => {
+    button.textContent = paused ? control.dataset.resumeLabel : control.dataset.pauseLabel;
+    button.setAttribute('aria-pressed', String(paused));
+    countdown.textContent = String(seconds);
+    if (paused) {
+      window.clearInterval(timer);
+      timer = undefined;
+      return;
+    }
+    if (timer) return;
+    timer = window.setInterval(() => {
+      seconds -= 1;
+      countdown.textContent = String(seconds);
+      if (seconds <= 0) window.location.reload();
+    }, 1000);
+  };
+
+  button.addEventListener('click', () => {
+    paused = !paused;
+    seconds = 30;
+    try {
+      sessionStorage.setItem(storageKey, String(paused));
+    } catch (_) {}
+    updateControl();
+  });
+  reducedMotion.addEventListener?.('change', (event) => {
+    if (!event.matches) return;
+    paused = true;
+    try {
+      sessionStorage.setItem(storageKey, 'true');
+    } catch (_) {}
+    updateControl();
+  });
+
+  template.replaceWith(fragment);
+  updateControl();
+});
+// End project feature: Health page auto-refresh

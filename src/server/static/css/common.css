@@ -311,3 +311,13 @@ pre code { display: block; padding: 0; background: transparent; white-space: pre
   main, .container { width: 100%; max-width: none; margin: 0; padding: 0; }
 }
 }
+
+@layer components {
+@media (forced-colors: active) {
+  .input, .btn, .tile, .toggle-track { border-color: CanvasText; }
+  :focus-visible { outline: var(--border-width) solid Highlight; }
+}
+@media (prefers-contrast: more) {
+  .input, .btn, .tile, .toggle-track { border-color: var(--color-text); }
+}
+}

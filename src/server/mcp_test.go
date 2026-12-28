@@ -57,10 +57,13 @@ func TestMCPPreParseRejectionsUseCanonicalErrorEnvelope(t *testing.T) {
 			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 				t.Fatalf("decode canonical error: %v", err)
 			}
-			for _, field := range []string{"ok", "error", "message", "details"} {
+			for _, field := range []string{"ok", "error", "message"} {
 				if _, exists := body[field]; !exists {
 					t.Errorf("canonical error omitted %q: %#v", field, body)
 				}
+			}
+			if _, exists := body["details"]; exists {
+				t.Errorf("canonical error included empty details: %#v", body)
 			}
 			if body["ok"] != false || body["jsonrpc"] != nil {
 				t.Errorf("pre-parse error shape = %#v", body)

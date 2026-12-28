@@ -1041,7 +1041,7 @@ func TestRunHelpAndVersion(t *testing.T) {
 	if err := run([]string{"--version"}, &stdout, &stderr); err != nil {
 		t.Fatalf("version error = %v", err)
 	}
-	if !strings.Contains(stdout.String(), "dev") {
+	if !strings.Contains(stdout.String(), "devel") {
 		t.Errorf("version = %q", stdout.String())
 	}
 	if !strings.Contains(stdout.String(), "Built:") || !strings.Contains(stdout.String(), "OS/Arch:") {
@@ -1058,7 +1058,7 @@ func TestRunHelpAndVersion(t *testing.T) {
 	if err := run([]string{"-v"}, &stdout, &stderr); err != nil {
 		t.Fatalf("short version error = %v", err)
 	}
-	if !strings.Contains(stdout.String(), "dev") {
+	if !strings.Contains(stdout.String(), "devel") {
 		t.Errorf("short version = %q", stdout.String())
 	}
 }
@@ -1383,12 +1383,87 @@ func TestCompareVersions(t *testing.T) {
 	}{
 		{"1.2.3", "1.2.4", -1},
 		{"v1.2.3", "1.2.3", 0},
-		{"1.2.3", "1.2.3-rc.1", 1},
-		{"1.2.3-rc.1", "1.2.3-rc.2", -1},
-		{"dev", "1.0.0", -1},
+		{"1.2.3", "1.2.3-beta", 0},
+		{"1.2.3-beta", "1.2.4-beta", -1},
+		{"20261226120000-beta", "20261227120000-beta", -1},
+		{"a1b2c3d", "a1b2c3d", 0},
+		{"a1b2c3d", "d4e5f6a", -1},
+		{"1.2.3-rc.1", "1.2.3", -1},
 	} {
 		if got := compareVersions(test.left, test.right); got != test.want {
 			t.Errorf("compareVersions(%q, %q) = %d, want %d", test.left, test.right, got, test.want)
+		}
+	}
+}
+
+func TestCLIVersionFormatsAndUpdatePolicy(t *testing.T) {
+	for _, test := range []struct {
+		version string
+		valid   bool
+	}{
+		{"1.2.3", true},
+		{"v1.2.3", true},
+		{"V1.2.3", true},
+		{"1.2.3-beta", true},
+		{"v1.2.3-beta", true},
+		{"20261227120000-beta", true},
+		{"20260230120000-beta", false},
+		{"a1b2c3d", true},
+		{"a1b2c3d4", false},
+		{"1.2.3-rc.1", false},
+		{"1.02.3", false},
+	} {
+		if got := validCLIVersion(test.version); got != test.valid {
+			t.Errorf("validCLIVersion(%q) = %v, want %v", test.version, got, test.valid)
+		}
+	}
+
+	for _, test := range []struct {
+		current, published string
+		want               bool
+	}{
+		{"1.2.3", "1.2.4", true},
+		{"1.2.3", "1.2.3", false},
+		{"1.2.3", "20261227120000-beta", true},
+		{"20261226120000-beta", "20261227120000-beta", true},
+		{"20261227120000-beta", "1.2.3-beta", true},
+		{"a1b2c3d", "a1b2c3d", false},
+		{"a1b2c3d", "d4e5f6a", true},
+		{"devel", "1.2.3", true},
+	} {
+		if got := cliVersionNeedsUpdate(test.current, test.published); got != test.want {
+			t.Errorf("cliVersionNeedsUpdate(%q, %q) = %v, want %v", test.current, test.published, got, test.want)
+		}
+	}
+
+	for _, test := range []struct {
+		current, minimum string
+		want             bool
+	}{
+		{"1.2.3", "1.2.4", true},
+		{"1.2.4", "1.2.4", false},
+		{"20261226120000-beta", "20261227120000-beta", true},
+		{"20261227120000-beta", "1.2.3-beta", true},
+		{"a1b2c3d", "d4e5f6a", true},
+		{"devel", "a1b2c3d", true},
+		{"1.2.3", "invalid", false},
+	} {
+		if got := cliVersionBelowMinimum(test.current, test.minimum); got != test.want {
+			t.Errorf("cliVersionBelowMinimum(%q, %q) = %v, want %v", test.current, test.minimum, got, test.want)
+		}
+	}
+}
+
+func TestDisplayVersionUsesDevelForUnidentifiedBuild(t *testing.T) {
+	for _, test := range []struct {
+		version, commit, want string
+	}{
+		{"1.2.3", "a1b2c3d", "1.2.3"},
+		{"devel", "a1b2c3d4e5f6", "a1b2c3d"},
+		{"devel", "", "devel"},
+	} {
+		if got := displayVersion(test.version, test.commit); got != test.want {
+			t.Errorf("displayVersion(%q, %q) = %q, want %q", test.version, test.commit, got, test.want)
 		}
 	}
 }

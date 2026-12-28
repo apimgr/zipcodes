@@ -122,22 +122,22 @@ func (s *Server) handleTorValidate(w http.ResponseWriter, r *http.Request) {
 		torControlError(w, r, http.StatusBadRequest, "BAD_REQUEST", torControlMessage(r, "errors.invalid_request"), nil)
 		return
 	}
-	cfg := s.configSnapshot().Server.Tor
+	cfg := s.configSnapshot().Tor
 	issues := make([]map[string]string, 0)
 	checked := overlay.TorConfig{
-		Binary: cfg.Binary, StartupTimeout: cfg.StartupTimeout, BootstrapTimeout: cfg.BootstrapTimeout,
-		UseNetwork: cfg.UseNetwork, MaxCircuits: cfg.MaxCircuits, CircuitTimeout: cfg.CircuitTimeout,
-		SafeLogging: cfg.SafeLogging, MaxStreamsPerCircuit: cfg.MaxStreamsPerCircuit,
-		CloseCircuitOnStreamLimit: cfg.CloseCircuitOnStreamLimit, BandwidthRate: cfg.BandwidthRate,
-		BandwidthBurst: cfg.BandwidthBurst, MaxMonthlyBandwidth: cfg.MaxMonthlyBandwidth,
-		NumIntroPoints: cfg.NumIntroPoints, VirtualPort: cfg.VirtualPort,
+		Binary: cfg.Binary, StartupTimeout: 60, BootstrapTimeout: 180,
+		UseNetwork: cfg.UseNetwork, MaxCircuits: 32, CircuitTimeout: 60,
+		SafeLogging: true, MaxStreamsPerCircuit: 100,
+		CloseCircuitOnStreamLimit: true, BandwidthRate: "1 MB",
+		BandwidthBurst: "2 MB", MaxMonthlyBandwidth: "100 GB",
+		NumIntroPoints: 3, VirtualPort: 80,
 	}
 	if err := overlay.ValidateTorConfig(checked); err != nil {
-		issues = append(issues, map[string]string{"field": "server.tor", "message": torControlMessage(r, "errors.validation_failed")})
+		issues = append(issues, map[string]string{"field": "tor", "message": torControlMessage(r, "errors.validation_failed")})
 	}
 	if binary := strings.TrimSpace(cfg.Binary); binary != "" {
 		if _, err := overlay.ResolveTorBinary(binary); err != nil {
-			issues = append(issues, map[string]string{"field": "server.tor.binary", "message": torControlMessage(r, "errors.service_unavailable")})
+			issues = append(issues, map[string]string{"field": "tor.binary", "message": torControlMessage(r, "errors.service_unavailable")})
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"valid": len(issues) == 0, "errors": issues}})

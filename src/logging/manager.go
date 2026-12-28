@@ -576,11 +576,17 @@ func (m *Manager) writeAuditWithID(event AuditEvent, required bool) (string, err
 }
 
 func findAuditOperation(path, operationID string) (string, bool, error) {
-	files, err := filepath.Glob(path + "*")
+	directory := filepath.Dir(path)
+	entries, err := os.ReadDir(directory)
 	if err != nil {
 		return "", false, err
 	}
-	for _, name := range files {
+	basename := filepath.Base(path)
+	for _, entry := range entries {
+		if entry.Name() != basename && !isRotatedLogName(entry.Name(), basename) {
+			continue
+		}
+		name := filepath.Join(directory, entry.Name())
 		info, err := os.Lstat(name)
 		if err != nil {
 			return "", false, err
@@ -1258,7 +1264,15 @@ func formatSecurity(format, message string) []byte {
 	}
 	switch format {
 	case "syslog":
-		return []byte(fmt.Sprintf("<134>1 %s zipcodes - security - - %s\n", timeText, asciiText(message)))
+		level := messageLevel(message)
+		var event struct {
+			Severity string `json:"severity"`
+		}
+		if json.Unmarshal([]byte(message), &event) == nil && event.Severity != "" {
+			level = strings.ToUpper(event.Severity)
+		}
+		line := formatRFC5424(1, remoteEvent{kind: "security", line: message, level: level, at: time.Now().UTC()}, "zipcodes")
+		return []byte(line + "\n")
 	case "cef":
 		return []byte(fmt.Sprintf("CEF:0|Zipcodes|Zipcodes|1|security|Security Event|5|msg=%s\n", escapeCEF(asciiText(message))))
 	case "text":

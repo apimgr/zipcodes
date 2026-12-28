@@ -142,7 +142,7 @@ func (s *Server) handleSecurityPolicy(w http.ResponseWriter, r *http.Request) {
 	lang := i18n.FromContext(r.Context())
 	policy := strings.TrimSpace(s.configSnapshot().Web.Security.Policy)
 	if isTorRequest(r) {
-		policy = string(rewriteClearnetHosts([]byte(policy), s.configSnapshot(), s.torHealthSnapshot().Hostname, s.configSnapshot().Server.Tor.ContactEmail))
+		policy = string(rewriteClearnetHosts([]byte(policy), s.configSnapshot(), s.torHealthSnapshot().Hostname, s.configSnapshot().Tor.ContactEmail))
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		if policy != "" {
@@ -243,7 +243,7 @@ func (s *Server) handleDPO(w http.ResponseWriter, r *http.Request) {
 	if isOverlayHost(r) {
 		email = ""
 		if isTorRequest(r) {
-			email = strings.TrimSpace(s.configSnapshot().Server.Tor.ContactEmail)
+			email = strings.TrimSpace(s.configSnapshot().Tor.ContactEmail)
 		}
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
@@ -261,7 +261,7 @@ func (s *Server) handleDPO(w http.ResponseWriter, r *http.Request) {
 func securityContactEmail(r *http.Request, cfg *config.ServerConfig) string {
 	if isOverlayHost(r) {
 		if isTorRequest(r) {
-			return strings.TrimSpace(cfg.Server.Tor.ContactEmail)
+			return strings.TrimSpace(cfg.Tor.ContactEmail)
 		}
 		return ""
 	}

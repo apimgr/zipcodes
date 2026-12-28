@@ -64,13 +64,36 @@ func TestSetSchedulerTaskEnabledRejectsMandatoryTasksWithoutChanges(t *testing.T
 
 	configDir, dataDir := t.TempDir(), t.TempDir()
 	cfg := config.DefaultConfig()
-	cfg.Server.I2P.Enabled = true
+	cfg.I2P.Enabled = true
 	err := setSchedulerTaskEnabled(configDir, dataDir, cfg, "i2p_health", false, "es")
 	if err == nil || !strings.Contains(err.Error(), "i2p_health") {
 		t.Fatalf("enabled I2P health task disable error = %v", err)
 	}
 	if _, statErr := os.Stat(filepath.Join(configDir, "server.yml")); !os.IsNotExist(statErr) {
 		t.Fatalf("enabled I2P health task disable changed server configuration: stat error = %v", statErr)
+	}
+}
+
+func TestTorHealthTaskDisablingFollowsEffectiveTorAvailability(t *testing.T) {
+	cfg := config.DefaultConfig()
+	torPath := filepath.Join(t.TempDir(), "tor")
+	if err := os.WriteFile(torPath, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Tor.Binary = torPath
+	if schedulerTaskCanBeDisabled("tor_health", cfg) {
+		t.Fatal("tor_health can be disabled while Tor is enabled and available")
+	}
+
+	cfg.Tor.Enabled = false
+	if !schedulerTaskCanBeDisabled("tor_health", cfg) {
+		t.Fatal("tor_health cannot be disabled while Tor is disabled")
+	}
+
+	cfg.Tor.Enabled = true
+	cfg.Tor.Binary = filepath.Join(t.TempDir(), "missing-tor")
+	if !schedulerTaskCanBeDisabled("tor_health", cfg) {
+		t.Fatal("tor_health cannot be disabled when Tor is unavailable")
 	}
 }
 

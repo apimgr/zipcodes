@@ -572,36 +572,6 @@ func TestParseConfigDuration(t *testing.T) {
 	}
 }
 
-func TestResolveI2PEnabledPrecedence(t *testing.T) {
-	for _, test := range []struct {
-		name         string
-		configured   bool
-		flagProvided bool
-		flagEnabled  bool
-		envValue     string
-		envSet       bool
-		want         bool
-		wantErr      bool
-	}{
-		{name: "explicit false flag overrides environment true", configured: true, flagProvided: true, envValue: "true", envSet: true, want: false},
-		{name: "explicit true flag overrides environment false", configured: false, flagProvided: true, flagEnabled: true, envValue: "false", envSet: true, want: true},
-		{name: "environment overrides configured value", configured: false, envValue: "true", envSet: true, want: true},
-		{name: "configuration applies when environment is unset", configured: true, want: true},
-		{name: "invalid environment uses configured default", configured: true, envValue: "sometimes", envSet: true, want: true},
-		{name: "invalid environment defaults disabled", envValue: "sometimes", envSet: true, want: false},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			got, err := resolveI2PEnabled(test.configured, test.flagProvided, test.flagEnabled, test.envValue, test.envSet)
-			if (err != nil) != test.wantErr {
-				t.Fatalf("resolveI2PEnabled() error = %v, wantErr %t", err, test.wantErr)
-			}
-			if err == nil && got != test.want {
-				t.Fatalf("resolveI2PEnabled() = %t, want %t", got, test.want)
-			}
-		})
-	}
-}
-
 func TestBooleanFlagUsesSharedParser(t *testing.T) {
 	flag := &booleanFlag{}
 	if err := flag.Set("oui"); err != nil || !flag.value {
@@ -616,25 +586,22 @@ func TestBooleanFlagUsesSharedParser(t *testing.T) {
 }
 
 func TestNormalizeServerBooleanArgs(t *testing.T) {
-	got := normalizeServerBooleanArgs([]string{"--debug", "oui", "--include-data", "no", "--i2p"})
-	want := []string{"--debug=oui", "--include-data=no", "--i2p"}
+	got := normalizeServerBooleanArgs([]string{"--debug", "oui", "--include-data", "no"})
+	want := []string{"--debug=oui", "--include-data=no"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("normalized boolean args = %#v, want %#v", got, want)
 	}
 }
 
 func TestTorConfigFromConfig(t *testing.T) {
-	input := config.TorConfig{
-		Binary: "/usr/bin/tor", StartupTimeout: 60, BootstrapTimeout: 180, UseNetwork: true,
-		MaxCircuits: 40, CircuitTimeout: 70, SafeLogging: true, MaxStreamsPerCircuit: 120,
-		CloseCircuitOnStreamLimit: true, BandwidthRate: "2 MB", BandwidthBurst: "4 MB",
-		MaxMonthlyBandwidth: "200 GB", NumIntroPoints: 5, VirtualPort: 8080,
-	}
+	input := config.TorConfig{Binary: "/usr/bin/tor", UseNetwork: true}
 	want := overlay.TorConfig{
-		Binary: "/usr/bin/tor", StartupTimeout: 60, BootstrapTimeout: 180, UseNetwork: true,
-		MaxCircuits: 40, CircuitTimeout: 70, SafeLogging: true, MaxStreamsPerCircuit: 120,
-		CloseCircuitOnStreamLimit: true, BandwidthRate: "2 MB", BandwidthBurst: "4 MB",
-		MaxMonthlyBandwidth: "200 GB", NumIntroPoints: 5, VirtualPort: 8080,
+		Binary: "/usr/bin/tor", StartupTimeout: 60, BootstrapTimeout: 180,
+		UseNetwork: true, MaxCircuits: 32, CircuitTimeout: 60,
+		SafeLogging: true, MaxStreamsPerCircuit: 100,
+		CloseCircuitOnStreamLimit: true, BandwidthRate: "1 MB",
+		BandwidthBurst: "2 MB", MaxMonthlyBandwidth: "100 GB",
+		NumIntroPoints: 3, VirtualPort: 80,
 	}
 	if got := app.TorConfigFromConfig(input); !reflect.DeepEqual(got, want) {
 		t.Fatalf("app.TorConfigFromConfig() = %#v, want %#v", got, want)

@@ -11,10 +11,20 @@ import (
 
 	"github.com/apimgr/zipcodes/src/config"
 	"github.com/apimgr/zipcodes/src/database"
+	"github.com/apimgr/zipcodes/src/logging"
 	"github.com/apimgr/zipcodes/src/server"
 )
 
 func TestRuntimeDatabaseRecoveryClearsMaintenanceAfterWriteProbe(t *testing.T) {
+	dataDir := t.TempDir()
+	auditDir := t.TempDir()
+	manager, err := logging.Configure(auditDir, logging.Config{Files: map[string]logging.FileConfig{
+		"audit": {Filename: "audit.log", Format: "json", Enabled: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = manager.Close() })
 	db, err := database.Initialize(filepath.Join(t.TempDir(), "runtime-recovery.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -24,7 +34,7 @@ func TestRuntimeDatabaseRecoveryClearsMaintenanceAfterWriteProbe(t *testing.T) {
 	application := server.New(db, cfg, "127.0.0.1", "8080", "1.0.0", "", "", nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	recovery := &runtimeDatabaseRecovery{ctx: ctx, cfg: cfg, db: db, server: application, interval: 5 * time.Millisecond, maxAttempts: 2}
+	recovery := &runtimeDatabaseRecovery{ctx: ctx, cfg: cfg, db: db, server: application, dataDir: dataDir, interval: 100 * time.Millisecond, maxAttempts: 2}
 	recovery.enter(errors.New("disk I/O error"))
 
 	maintenanceResponse := httptest.NewRecorder()
@@ -48,6 +58,9 @@ func TestRuntimeDatabaseRecoveryClearsMaintenanceAfterWriteProbe(t *testing.T) {
 	recovery.mu.Unlock()
 	if active {
 		t.Fatal("runtime maintenance did not clear after a successful write probe")
+	}
+	if marker, err := readMaintenanceRecoveryMarker(dataDir); err != nil || marker != nil {
+		t.Fatalf("runtime maintenance state after recovery = %#v, %v", marker, err)
 	}
 
 	resumedResponse := httptest.NewRecorder()

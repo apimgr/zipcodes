@@ -17,9 +17,20 @@ import (
 )
 
 var (
-	ErrI2PDisabled = errors.New("i2p disabled")
-	ErrNoProvider  = errors.New("no I2P provider available")
+	ErrI2PDisabled                = errors.New("i2p disabled")
+	ErrNoProvider                 = errors.New("no I2P provider available")
+	ErrDuplicatedDestination      = errors.New("I2P destination already has an active session")
+	ErrI2PStartupRetriesExhausted = errors.New("I2P SAM readiness retries exhausted")
 )
+
+var i2pSAMReadinessRetryDelays = [...]time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second}
+
+func i2pSAMReadinessRetryDelay(attempt int) (time.Duration, bool) {
+	if attempt < 0 || attempt >= len(i2pSAMReadinessRetryDelays) {
+		return 0, false
+	}
+	return i2pSAMReadinessRetryDelays[attempt], true
+}
 
 type Provider string
 
@@ -374,6 +385,10 @@ func (s *I2PService) createSession() error {
 			id = fmt.Sprintf("site-%d-retry", os.Getpid())
 			continue
 		}
+		if rep.kv["RESULT"] == "DUPLICATED_DEST" {
+			_ = conn.Close()
+			return ErrDuplicatedDestination
+		}
 		_ = conn.Close()
 		return fmt.Errorf("SESSION CREATE failed: %s", rep.kv["RESULT"])
 	}
@@ -453,7 +468,7 @@ func (s *I2PService) loadOrCreateDestination(conn net.Conn, reader *bufioReader)
 		_ = tmp.Close()
 		return "", err
 	}
-	if _, err := tmp.WriteString(priv + "\n"); err != nil {
+	if _, err := tmp.WriteString(priv); err != nil {
 		_ = tmp.Close()
 		return "", err
 	}
@@ -624,6 +639,8 @@ func (s *I2PService) reconnect() {
 				if err = s.StartForward(); err == nil {
 					return
 				}
+			} else if errors.Is(err, ErrDuplicatedDestination) {
+				backoff = 60 * time.Second
 			}
 		}
 		s.setStatus("error")

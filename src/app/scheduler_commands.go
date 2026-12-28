@@ -284,11 +284,13 @@ func schedulerTaskCanBeDisabled(name string, cfg *config.ServerConfig) bool {
 	case "cookie_key_rotation", "ssl_renewal", "security_cleanup", "keyserver_retry", "token_cleanup", "ip_block_cleanup", "log_rotation", "healthcheck_self", "health_probe":
 		return false
 	case "tor_health":
-		if _, err := overlay.ResolveTorBinary(cfg.Server.Tor.Binary); err == nil {
-			return false
+		if !cfg.Tor.Enabled {
+			return true
 		}
+		_, err := overlay.ResolveTorBinary(cfg.Tor.Binary)
+		return err != nil
 	case "i2p_health":
-		return !cfg.Server.I2P.Enabled
+		return !cfg.I2P.Enabled
 	}
 	return true
 }

@@ -52,7 +52,7 @@ func (s *Server) configuredLanguages() []i18n.Language {
 }
 
 func setPreferenceCookie(w http.ResponseWriter, r *http.Request, name, value string) {
-	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: 31536000, Secure: requestIsSecureContext(r), SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: 31536000, Secure: requestIsSecureContext(r), HttpOnly: true, SameSite: http.SameSiteLaxMode})
 }
 
 func safePreferenceRedirect(r *http.Request, fallback string) string {

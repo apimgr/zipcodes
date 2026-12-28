@@ -492,6 +492,23 @@ type legacyMigrationWarnings struct {
 }
 
 func migrateLegacyKeys(root map[string]any, warningFlags ...*legacyMigrationWarnings) error {
+	for _, section := range []string{"tor", "i2p"} {
+		legacyPath := []string{"server", section}
+		legacy, ok := takePath(root, legacyPath)
+		if !ok {
+			continue
+		}
+		canonicalPath := []string{section}
+		if canonical, exists := getPath(root, canonicalPath); exists {
+			legacyMap, legacyIsMap := legacy.(map[string]any)
+			canonicalMap, canonicalIsMap := canonical.(map[string]any)
+			if legacyIsMap && canonicalIsMap {
+				mergeMigrationMaps(canonicalMap, legacyMap)
+			}
+			continue
+		}
+		putPath(root, canonicalPath, legacy)
+	}
 	if value, ok := takePath(root, []string{"server", "backup", "retention"}); ok {
 		putLegacyPath(root, []string{"backup", "retention"}, value)
 	}

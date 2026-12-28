@@ -38,6 +38,7 @@ var serverPageRouteRegistry = []string{
 	"/",
 	"/search",
 	"/geoip",
+	"/me",
 	"/server",
 	"/server/about",
 	"/server/help",

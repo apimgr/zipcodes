@@ -164,6 +164,42 @@ func TestRequestFloodAlwaysBlocksAndAlerts(t *testing.T) {
 	}
 }
 
+func TestI2PRequestFloodUsesSharedBucketWithoutBlockingLoopback(t *testing.T) {
+	db, err := database.Initialize(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	cfg := config.DefaultConfig()
+	cfg.Server.RateLimit.Read = config.RateLimitRule{Requests: 1, Window: 60}
+	var flooded bool
+	var notices int
+	handler := I2PBackendHandler(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		flooded = blockRequestFlood(db, cfg, r, "read", cfg.Server.RateLimit.Read, time.Now(), func(address, details string) {
+			notices++
+			if address != "i2p" || details != "request flood detected and throttled on I2P" {
+				t.Errorf("I2P flood notification = %q, %q", address, details)
+			}
+		})
+	}))
+	request := httptest.NewRequest(http.MethodGet, "http://visitor.b32.i2p/", nil)
+	request.RemoteAddr = "127.0.0.1:1234"
+	for index := range 11 {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request.Clone(request.Context()))
+		if got := flooded; got != (index == 10) {
+			t.Fatalf("request %d flood=%t, want %t", index+1, got, index == 10)
+		}
+	}
+	blocked, err := db.IsTemporaryIPBlocked("127.0.0.1", time.Now())
+	if err != nil || blocked {
+		t.Fatalf("I2P flood created loopback IP block: blocked=%t err=%v", blocked, err)
+	}
+	if notices != 1 {
+		t.Fatalf("I2P flood notifications=%d, want 1", notices)
+	}
+}
+
 func TestNormalizedClassLimitUsesFixedSixtySecondWindow(t *testing.T) {
 	for _, test := range []struct {
 		requests int

@@ -95,6 +95,7 @@ No product-specific exception to AI.md. Public ZIP and GeoIP lookups are read-on
 
 | Path | Method | Authentication | GraphQL field | Description |
 |------|--------|----------------|---------------|-------------|
+| `/api/{api_version}/search` | GET | None | `search` | Return the JSON data model used by the `/search` page for text or radius searches. |
 | `/api/{api_version}/zipcodes/{code}` | GET | None | `zipcodesCode` | Look up one five-digit ZIP and return its record. |
 | `/api/{api_version}/zipcodes/search` | GET | None | `zipcodesSearch` | Search ZIP, city, state, or city/state with pagination. |
 | `/api/{api_version}/zipcodes/autocomplete` | GET | None | `zipcodesAutocomplete` | Return bounded matching suggestions. |
@@ -110,11 +111,12 @@ No product-specific exception to AI.md. Public ZIP and GeoIP lookups are read-on
 
 ### Page routes
 
-| Path | Method | Description |
-|------|--------|-------------|
-| `/geoip` | GET | Show the request caller's approximate location and look up one entered IPv4 or IPv6 address without storing the result. |
-| `/search` | GET | Render ZIP search results as HTML from optional `q`, `zip`, `radius`, `lat`, and `lng` query values. |
-| `/server/docs/graphql` | POST | Submit the no-JavaScript GraphQL query form with CSRF protection and render the read-only result. |
+| Path | Method | Page or action | Auth | Purpose | Form fields | Paired API route |
+|------|--------|---------------|------|---------|-------------|------------------|
+| `/geoip` | GET | GeoIP lookup page | None | Show the request caller's approximate location and look up one entered IPv4 or IPv6 address without storing the result. | `ip` (optional) | `GET /api/{api_version}/geoip` |
+| `/me` | GET | Caller location page | None | Show the request caller's IP and available approximate GeoIP fields. | None | `GET /api/{api_version}/me` |
+| `/search` | GET | ZIP search page | None | Render ZIP search results as HTML from optional `q`, `zip`, `radius`, `lat`, and `lng` query values. JSON uses the same response as its paired API route. | `q`, `zip`, `radius`, `lat`, `lng` (optional query fields) | `GET /api/{api_version}/search` |
+| `/server/docs/graphql` | POST | GraphQL query form action | CSRF token | Submit the no-JavaScript GraphQL query and render the read-only result. | `query`, `csrf_token` | `POST /api/{api_version}/server/graphql` |
 
 ### UI components
 

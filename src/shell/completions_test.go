@@ -112,13 +112,19 @@ func TestClientCompletionCommandsMatchSharedCommandDefinitions(t *testing.T) {
 func TestServerCompletionDefinitionsMatchHelpAndMaintenanceModes(t *testing.T) {
 	helper := i18n.T("en", "cli.server_help", map[string]any{"command": "zipcodes", "version": "1.0.0", "docs": "https://example.test/docs"})
 	spec := completionSpecFor("zipcodes")
-	for _, flag := range []string{"help", "version", "status", "config", "logs", "log", "cache", "pid", "backup", "address", "port", "baseurl", "daemon", "debug", "i2p", "color", "lang", "shell", "mode", "update", "maintenance", "service", "include-ssl", "include-data"} {
+	for _, flag := range []string{"help", "version", "status", "config", "logs", "log", "cache", "pid", "backup", "address", "port", "baseurl", "daemon", "debug", "color", "lang", "shell", "mode", "update", "maintenance", "service", "include-ssl", "include-data"} {
 		if !strings.Contains(helper, "--"+flag) {
 			t.Fatalf("server help does not define --%s", flag)
 		}
 		if _, found := findCompletionFlag(spec, flag); !found {
 			t.Errorf("server completion schema omitted --%s from server help", flag)
 		}
+	}
+	if strings.Contains(helper, "--i2p") {
+		t.Fatal("server help exposes an I2P flag despite I2P being configuration-only")
+	}
+	if _, found := findCompletionFlag(spec, "i2p"); found {
+		t.Fatal("server completion exposes an I2P flag despite I2P being configuration-only")
 	}
 	for _, test := range []struct {
 		line string

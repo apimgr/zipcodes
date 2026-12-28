@@ -35,6 +35,17 @@ type PublicReadStore interface {
 	ReadPublic(name string) (any, error)
 }
 
+type SearchPageData struct {
+	Results []database.Zipcode       `json:"results"`
+	Nearby  []database.NearbyZipcode `json:"nearby"`
+	Count   int                      `json:"count"`
+	Stats   map[string]interface{}   `json:"stats"`
+}
+
+type PublicSearchStore interface {
+	ReadSearch(args map[string]interface{}) (SearchPageData, error)
+}
+
 type Request struct {
 	Query         string                 `json:"query"`
 	OperationName string                 `json:"operationName"`

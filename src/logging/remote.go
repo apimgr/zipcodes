@@ -428,13 +428,59 @@ type lokiStream struct {
 	Values [][2]string       `json:"values"`
 }
 
+// ValidateLokiPushURL checks the required push endpoint and permits cleartext
+// HTTP only for loopback or private-network destinations.
+func ValidateLokiPushURL(raw string) error {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed == nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.User != nil || !strings.HasSuffix(parsed.Path, "/loki/api/v1/push") || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return errors.New("invalid Loki push URL")
+	}
+	if parsed.Scheme == "http" && !privateNetworkHost(parsed.Hostname()) {
+		return errors.New("loki HTTP is allowed only for loopback or private-network hosts")
+	}
+	return nil
+}
+
+func privateNetworkHost(host string) bool {
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback() || ip.IsPrivate()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	addresses, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil || len(addresses) == 0 {
+		return false
+	}
+	for _, address := range addresses {
+		if !address.IP.IsLoopback() && !address.IP.IsPrivate() {
+			return false
+		}
+	}
+	return true
+}
+
+func privateNetworkDialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	dialer := &net.Dialer{}
+	connection, err := dialer.DialContext(ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	remote, ok := connection.RemoteAddr().(*net.TCPAddr)
+	if !ok || (!remote.IP.IsLoopback() && !remote.IP.IsPrivate()) {
+		_ = connection.Close()
+		return nil, errors.New("loki HTTP resolved to a non-private address")
+	}
+	return connection, nil
+}
+
 func newLokiSink(cfg LokiConfig, remote RemoteConfig, manager *Manager) (*lokiSink, error) {
 	parsed, err := url.Parse(strings.TrimSpace(cfg.PushURL))
-	if err != nil || parsed == nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.User != nil || !strings.HasSuffix(parsed.Path, "/loki/api/v1/push") {
+	if err != nil || parsed == nil || ValidateLokiPushURL(cfg.PushURL) != nil {
 		return nil, errors.New("invalid Loki push URL")
-	}
-	if parsed.RawQuery != "" || parsed.Fragment != "" {
-		return nil, errors.New("loki push URL cannot contain query or fragment")
 	}
 	mode := strings.ToLower(strings.TrimSpace(cfg.AuthType))
 	switch mode {
@@ -491,7 +537,11 @@ func newLokiSink(cfg LokiConfig, remote RemoteConfig, manager *Manager) (*lokiSi
 	if flush <= 0 || flush > time.Minute {
 		flush = time.Second
 	}
-	client := &http.Client{Timeout: requestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	transport := &http.Transport{}
+	if parsed.Scheme == "http" {
+		transport.DialContext = privateNetworkDialContext
+	}
+	client := &http.Client{Timeout: requestTimeout, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	sink := &lokiSink{queuedSink: base, config: cfg, client: client, url: parsed.String(), labels: labels, flush: flush, batch: batch, status: LokiDeliveryStatus{Enabled: true, State: "idle"}}
 	go sink.runBatches()
 	return sink, nil

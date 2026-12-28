@@ -96,6 +96,7 @@ type publicPage struct {
 	ConsentCSRF               string              `json:"-"`
 	ConsentRedirect           string              `json:"-"`
 	CurrentPath               string              `json:"-"`
+	RefreshURL                string              `json:"-"`
 	SuppressHeaderThemeToggle bool                `json:"-"`
 	CanonicalURL              string              `json:"-"`
 	SEO                       seoTemplateData     `json:"-"`
@@ -519,6 +520,7 @@ func (s *Server) handleHealthPage(w http.ResponseWriter, r *http.Request) {
 		Lead:        response.Project.Tagline,
 		Description: response.Project.Description,
 		Health:      &response,
+		RefreshURL:  r.URL.RequestURI(),
 	})
 }
 
@@ -546,6 +548,7 @@ func WriteStartupMaintenanceHealthPage(w http.ResponseWriter, r *http.Request, c
 		Lead:        i18n.T(lang, "errors.service_unavailable", nil),
 		Description: health.Project.Description,
 		Health:      &health,
+		RefreshURL:  r.URL.RequestURI(),
 		NoIndex:     true,
 	}
 	instance.writePublicPageStatus(w, r, http.StatusServiceUnavailable, page)
@@ -862,7 +865,7 @@ func (s *Server) writePublicPageStatus(w http.ResponseWriter, r *http.Request, s
 		payload, err := json.Marshal(map[string]any{"ok": true, "data": page})
 		if err == nil {
 			if isTorRequest(r) {
-				payload = rewriteClearnetHosts(payload, cfg, s.torHealthSnapshot().Hostname, cfg.Server.Tor.ContactEmail)
+				payload = rewriteClearnetHosts(payload, cfg, s.torHealthSnapshot().Hostname, cfg.Tor.ContactEmail)
 			}
 			_, _ = w.Write(append(payload, '\n'))
 		}
@@ -906,7 +909,7 @@ func (s *Server) writePublicPageStatus(w http.ResponseWriter, r *http.Request, s
 		return
 	}
 	if isTorRequest(r) {
-		renderedBytes := rewriteClearnetHosts(rendered.Bytes(), cfg, s.torHealthSnapshot().Hostname, cfg.Server.Tor.ContactEmail)
+		renderedBytes := rewriteClearnetHosts(rendered.Bytes(), cfg, s.torHealthSnapshot().Hostname, cfg.Tor.ContactEmail)
 		rendered.Reset()
 		_, _ = rendered.Write(renderedBytes)
 	}

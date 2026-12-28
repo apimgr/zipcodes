@@ -167,6 +167,12 @@ func cssMediaBehaviorViolations(source []byte) []cssMediaViolation {
 					query = "@media (prefers-reduced-motion: reduce)"
 				}
 				mediaLines[query] = sourceLine(source, parser.Offset())
+			} else if cssMediaQueryMatches(atRule, "@media (forced-colors: active)") {
+				query = "@media (forced-colors: active)"
+				mediaLines[query] = sourceLine(source, parser.Offset())
+			} else if cssMediaQueryMatches(atRule, "@media (prefers-contrast: more)") {
+				query = "@media (prefers-contrast: more)"
+				mediaLines[query] = sourceLine(source, parser.Offset())
 			}
 		case css.EndAtRuleGrammar:
 			if len(frames) > 0 {
@@ -225,7 +231,37 @@ func cssMediaBehaviorViolations(source []byte) []cssMediaViolation {
 	if !hasCSSMediaDeclarationContaining(rules, printQuery, "utilities", "a[href]::after", "content", "attr(href)") {
 		violations = append(violations, cssMediaViolation{line: printLine, message: "print utilities must show link URLs"})
 	}
+	forcedColorsQuery := "@media (forced-colors: active)"
+	forcedColorsLine := mediaLines[forcedColorsQuery]
+	if forcedColorsLine == 0 {
+		forcedColorsLine = 1
+	}
+	for _, selector := range []string{".input", ".btn", ".tile", ".toggle-track"} {
+		if !hasCSSMediaDeclaration(rules, forcedColorsQuery, "components", selector, "border-color", "canvastext") {
+			violations = append(violations, cssMediaViolation{line: forcedColorsLine, message: "forced-colors components must preserve the " + selector + " border with CanvasText"})
+		}
+	}
+	if !hasCSSMediaDeclarationContaining(rules, forcedColorsQuery, "components", ":focus-visible", "outline", "highlight") {
+		violations = append(violations, cssMediaViolation{line: forcedColorsLine, message: "forced-colors components must preserve focus rings with Highlight"})
+	}
+	contrastQuery := "@media (prefers-contrast: more)"
+	contrastLine := mediaLines[contrastQuery]
+	if contrastLine == 0 {
+		contrastLine = 1
+	}
+	for _, selector := range []string{".input", ".btn", ".tile", ".toggle-track"} {
+		if !hasCSSMediaDeclaration(rules, contrastQuery, "components", selector, "border-color", "var(--color-text)") {
+			violations = append(violations, cssMediaViolation{line: contrastLine, message: "high-contrast components must raise the " + selector + " border to --color-text"})
+		}
+	}
 	return violations
+}
+
+func cssMediaQueryMatches(atRule, want string) bool {
+	normalize := func(value string) string {
+		return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(value))), "")
+	}
+	return normalize(atRule) == normalize(want)
 }
 
 func hasCSSMediaDeclaration(rules []cssMediaDeclaration, query, layer, selector, property, value string) bool {
@@ -265,6 +301,16 @@ func TestCSSMediaBehaviorRequirements(t *testing.T) {
   .site-header, .nav-panel, .nav-overlay, .toast-container, .banner-dock, .cookie-banner, .site-banner, .update-banner { display: none; }
   a[href]::after { content: " (" attr(href) ")"; }
 }
+}
+@layer components {
+@media (forced-colors: active) {
+  .input, .btn, .tile, .toggle-track { border-color: CanvasText; }
+  :focus-visible { outline: var(--border-width) solid Highlight; }
+}
+@media (prefers-contrast: more) {
+  .input, .btn, .tile, .toggle-track { border-color: var(--color-text); }
+}
+}
 }`
 	if violations := cssMediaBehaviorViolations([]byte(valid)); len(violations) != 0 {
 		t.Fatalf("valid motion and print rules were rejected: %+v", violations)
@@ -294,6 +340,21 @@ func TestCSSMediaBehaviorRequirements(t *testing.T) {
 			name:    "print link URLs",
 			badCSS:  strings.Replace(valid, `content: " (" attr(href) ")"`, "content: none", 1),
 			message: "print utilities must show link URLs",
+		},
+		{
+			name:    "forced-colors control border",
+			badCSS:  strings.Replace(valid, ".input, .btn, .tile, .toggle-track { border-color: CanvasText; }", ".input, .btn, .tile { border-color: CanvasText; }", 1),
+			message: "forced-colors components must preserve the .toggle-track border with CanvasText",
+		},
+		{
+			name:    "forced-colors focus ring",
+			badCSS:  strings.Replace(valid, "outline: var(--border-width) solid Highlight", "outline: none", 1),
+			message: "forced-colors components must preserve focus rings with Highlight",
+		},
+		{
+			name:    "high-contrast control border",
+			badCSS:  strings.Replace(valid, ".input, .btn, .tile, .toggle-track { border-color: var(--color-text); }", ".input, .btn, .tile { border-color: var(--color-text); }", 1),
+			message: "high-contrast components must raise the .toggle-track border to --color-text",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

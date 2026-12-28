@@ -36,10 +36,10 @@ func setupTestAPI(t *testing.T) *database.DB {
 func TestPublicZIPResponsesSetCachePolicy(t *testing.T) {
 	setupTestAPI(t)
 	for _, test := range []struct {
-		path    string
-		code    string
-		text    bool
-		want    string
+		path string
+		code string
+		text bool
+		want string
 	}{
 		{path: "/zipcodes/90210", code: "90210", want: "public, max-age=60"},
 		{path: "/zipcodes/90210.txt", code: "90210", text: true, want: "public, max-age=60"},
@@ -293,10 +293,40 @@ func TestRespondErrorLogsContextWithoutExposingInternals(t *testing.T) {
 	if err := json.Unmarshal(payload["error"], &code); err != nil || code != "SERVER_ERROR" {
 		t.Fatalf("error code = %q, error = %v; want SERVER_ERROR", code, err)
 	}
-	for _, field := range []string{"ok", "message", "details"} {
+	for _, field := range []string{"ok", "message"} {
 		if _, exists := payload[field]; !exists {
 			t.Errorf("error envelope is missing %q: %s", field, response.Body.String())
 		}
+	}
+	if _, exists := payload["details"]; exists {
+		t.Errorf("error envelope includes empty details: %s", response.Body.String())
+	}
+}
+
+func TestAPIErrorJSONOmitsOnlyEmptyDetails(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/example", nil)
+	for _, test := range []struct {
+		name       string
+		details    map[string]any
+		wantDetail bool
+	}{
+		{name: "empty details omitted", details: map[string]any{}},
+		{name: "structured details retained", details: map[string]any{"field": "email"}, wantDetail: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			respondJSON(response, request, http.StatusBadRequest, map[string]any{
+				"ok": false, "error": "VALIDATION_FAILED", "message": "Invalid value", "details": test.details,
+			})
+			var payload map[string]any
+			if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+				t.Fatal(err)
+			}
+			_, hasDetails := payload["details"]
+			if hasDetails != test.wantDetail {
+				t.Fatalf("details presence = %t, want %t: %s", hasDetails, test.wantDetail, response.Body.String())
+			}
+		})
 	}
 }
 

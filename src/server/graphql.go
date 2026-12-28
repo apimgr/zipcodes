@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 
 	"github.com/apimgr/zipcodes/src/common/contentpolicy"
 	"github.com/apimgr/zipcodes/src/common/i18n"
@@ -17,6 +19,46 @@ type graphQLStore struct {
 	dataset []byte
 	server  *Server
 	request *http.Request
+}
+
+func (store graphQLStore) ReadSearch(args map[string]interface{}) (graphqlapi.SearchPageData, error) {
+	query := url.Values{}
+	for _, name := range []string{"q", "zip", "radius", "lat", "lng"} {
+		if value := graphQLSearchArgument(args[name]); value != "" {
+			query.Set(name, value)
+		}
+	}
+	request := store.request.Clone(store.request.Context())
+	request.Method = http.MethodGet
+	request.URL.Path = store.server.apiBasePath() + "/search"
+	request.URL.RawPath = ""
+	request.URL.RawQuery = query.Encode()
+	request.Header.Set("Accept", "application/json")
+	recorder := httptest.NewRecorder()
+	store.server.handleSearchAPI(recorder, request)
+	if recorder.Code >= http.StatusBadRequest {
+		code := publicReadErrorCode(recorder.Body.Bytes())
+		message := i18n.T(i18n.FromContext(store.request.Context()), "web.docs.graphql.schema.public_read_unavailable", nil)
+		return graphqlapi.SearchPageData{}, graphqlapi.NewResolverError(message, code, recorder.Code)
+	}
+	var envelope struct {
+		Data graphqlapi.SearchPageData `json:"data"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &envelope); err != nil {
+		return graphqlapi.SearchPageData{}, fmt.Errorf("%s", i18n.T(i18n.FromContext(store.request.Context()), "web.docs.graphql.schema.public_read_unavailable", nil))
+	}
+	return envelope.Data, nil
+}
+
+func graphQLSearchArgument(value any) string {
+	switch typed := value.(type) {
+	case string:
+		return typed
+	case float64:
+		return strconv.FormatFloat(typed, 'f', -1, 64)
+	default:
+		return ""
+	}
 }
 
 func (store graphQLStore) ReadPublic(name string) (any, error) {

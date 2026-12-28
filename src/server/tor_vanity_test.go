@@ -121,7 +121,7 @@ func TestTorStatusInternalRouteIsLoopbackOnly(t *testing.T) {
 
 func TestTorValidateInternalRouteReportsConfigurationErrors(t *testing.T) {
 	server, _ := newTestServer(t)
-	server.config.Server.Tor.MaxCircuits = 0
+	server.config.Tor.Binary = "/no/such/tor"
 	remote := httptest.NewRequest(http.MethodPost, "/server/tor/validate", nil)
 	remote.RemoteAddr = "203.0.113.25:41000"
 	remoteResponse := httptest.NewRecorder()
@@ -134,7 +134,7 @@ func TestTorValidateInternalRouteReportsConfigurationErrors(t *testing.T) {
 	local.RemoteAddr = "127.0.0.1:41000"
 	localResponse := httptest.NewRecorder()
 	server.Router().ServeHTTP(localResponse, local)
-	if localResponse.Code != http.StatusOK || !strings.Contains(localResponse.Body.String(), `"valid": false`) || !strings.Contains(localResponse.Body.String(), `"field": "server.tor"`) {
+	if localResponse.Code != http.StatusOK || !strings.Contains(localResponse.Body.String(), `"valid": false`) || !strings.Contains(localResponse.Body.String(), `"field": "tor.binary"`) {
 		t.Fatalf("local Tor validate response = %d %s", localResponse.Code, localResponse.Body.String())
 	}
 }

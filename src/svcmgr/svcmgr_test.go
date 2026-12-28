@@ -61,7 +61,7 @@ func TestUninstallConfirmationUsesSelectedLanguage(t *testing.T) {
 }
 
 func TestSystemdInstallPathsAddOnlyEffectiveWritableDirectories(t *testing.T) {
-	content := "Environment=CONFIG_DIR=/etc/apimgr/zipcodes\nEnvironment=DATA_DIR=/var/lib/apimgr/zipcodes\nProtectSystem=true\nExecReload=/bin/kill -HUP $MAINPID\nReadWritePaths=-/usr/local/bin\n"
+	content := "Environment=CONFIG_DIR=/etc/apimgr/zipcodes\nEnvironment=DATA_DIR=/var/lib/apimgr/zipcodes\nEnvironment=HOME=/var/lib/apimgr/zipcodes\nProtectSystem=true\nExecReload=/bin/kill -HUP $MAINPID\nReadWritePaths=-/usr/local/bin\n"
 	paths := SystemdInstallPaths{
 		ConfigDir: "/etc/custom/zipcodes", DataDir: "/srv/zipcodes/data",
 		DatabaseDir: "/srv/zipcodes/data/database", BackupDir: "/mnt/archive/zipcodes",
@@ -74,6 +74,7 @@ func TestSystemdInstallPathsAddOnlyEffectiveWritableDirectories(t *testing.T) {
 	for _, required := range []string{
 		`Environment="CONFIG_DIR=/etc/custom/zipcodes"`,
 		`Environment="DATA_DIR=/srv/zipcodes/data"`,
+		`Environment="HOME=/srv/zipcodes/data"`,
 		`Environment="DATABASE_DIR=/srv/zipcodes/data/database"`,
 		`Environment="BACKUP_DIR=/mnt/archive/zipcodes"`,
 		`ExecStartPre=+/usr/bin/install -d -m 0755 "/etc/custom/zipcodes"`,
@@ -90,6 +91,26 @@ func TestSystemdInstallPathsAddOnlyEffectiveWritableDirectories(t *testing.T) {
 	}
 	if strings.Contains(updated, `ReadWritePaths="-/srv/zipcodes/data/database"`) {
 		t.Fatal("nested database path duplicated the broader effective data-directory grant")
+	}
+}
+
+func TestServiceDefinitionsSetHomeToResolvedDataDirectory(t *testing.T) {
+	unit, err := systemdServiceContent(SystemdInstallPaths{DataDir: "/srv/zip codes/data"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(unit, `Environment="HOME=/srv/zip codes/data"`) {
+		t.Fatalf("systemd unit does not set HOME to the resolved data directory:\n%s", unit)
+	}
+
+	openRC := openRCServiceContent("/srv/zip codes/data")
+	if !strings.Contains(openRC, "export HOME='/srv/zip codes/data'") {
+		t.Fatalf("OpenRC script does not safely set HOME to the resolved data directory:\n%s", openRC)
+	}
+
+	openRC = openRCServiceContent("/srv/operator's data")
+	if !strings.Contains(openRC, `export HOME='/srv/operator'"'"'s data'`) {
+		t.Fatalf("OpenRC script does not safely quote an apostrophe in the data directory:\n%s", openRC)
 	}
 }
 

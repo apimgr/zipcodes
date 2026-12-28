@@ -22,7 +22,7 @@ func TestTorHealthSnapshot(t *testing.T) {
 	if got := s.torHealthSnapshot(); got.Status != "healthy" || got.State != "running" || !got.Running || got.Hostname != "" {
 		t.Fatalf("healthy Tor health = %+v", got)
 	}
-	s.config.Server.Tor.Expose = true
+	s.config.Tor.Expose = true
 	if got := s.torHealthSnapshot(); got.Status != "healthy" || !got.Running || got.Hostname == "" {
 		t.Fatalf("exposed Tor health = %+v", got)
 	}
@@ -40,7 +40,7 @@ func TestTorRequestClassificationDoesNotDependOnPublication(t *testing.T) {
 	for _, expose := range []bool{false, true} {
 		t.Run(map[bool]string{false: "private", true: "published"}[expose], func(t *testing.T) {
 			server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
-				cfg.Server.Tor.Expose = expose
+				cfg.Tor.Expose = expose
 			})
 			onion := strings.Repeat("c", 56) + ".onion"
 			server.SetTorState(true, "starting", onion)
@@ -84,11 +84,11 @@ func TestI2PHealthLifecycleContract(t *testing.T) {
 			if tc.running && got.Hostname != "" {
 				t.Fatalf("I2P hostname exposed without opt-in: %q", got.Hostname)
 			}
-			s.config.Server.I2P.Expose = true
+			s.config.I2P.Expose = true
 			if tc.running && s.i2pHealthSnapshot().Hostname != address {
 				t.Fatal("exposed healthy I2P hostname was omitted")
 			}
-			s.config.Server.I2P.Expose = false
+			s.config.I2P.Expose = false
 		})
 	}
 }

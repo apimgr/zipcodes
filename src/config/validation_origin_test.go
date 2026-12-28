@@ -492,14 +492,12 @@ func TestEmptyFallbackWarningsIncludeSourceLocation(t *testing.T) {
 	cfg.Backup.Retention.MaxTotalSize = ""
 	cfg.Server.Scheduler.Tasks["ip_block_cleanup"] = ScheduledTaskConfig{Enabled: true}
 	cfg.Server.Compression.Types = nil
-	cfg.Server.Tor.MaxMonthlyBandwidth = ""
 	cfg.Server.SEO.OpenGraph.Type = ""
 	validateConfigWithSources(cfg, serverPath)
 	for _, want := range []string{
 		"server.yml:3: backup.retention.max_total_size",
 		"scheduler.ip_block_cleanup.schedule",
 		"server.yml:6: server.compression.types",
-		"server.yml:8: server.tor.max_monthly_bandwidth",
 		"server.yml:11: server.seo.opengraph.type",
 	} {
 		if !strings.Contains(output.String(), want) {

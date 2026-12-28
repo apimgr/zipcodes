@@ -10,7 +10,6 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -166,6 +165,11 @@ func tlsListenerConfigured(cfg *config.ServerConfig, ports string, index int) bo
 		return index == 1
 	}
 	return strings.TrimSpace(ports) == "443" || cfg.Server.SSL.Enabled
+}
+
+func httpsOnlyPortPair(ports string, index int) bool {
+	portValues := strings.Split(strings.TrimSpace(ports), ",")
+	return len(portValues) == 2 && index == 0 && strings.TrimSpace(portValues[0]) == "0"
 }
 
 func tlsListenerUsable(isTLS bool, tlsConfig *tls.Config) bool {
@@ -395,10 +399,6 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	}
 	// Ensure directories exist
 	databaseDir := paths.GetDatabaseDir(*dataDir)
-	databaseDir, err = resolveRuntimeAppPath(databaseDir)
-	if err != nil {
-		runtimeFatalExit(70, "database directory %s cannot be resolved; fix its path: %v", paths.GetDatabaseDir(*dataDir), err)
-	}
 	ensureDirectory := func(path string) error {
 		created, err := paths.EnsureDirWithCreated(path)
 		if err != nil {
@@ -409,10 +409,26 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 		}
 		return nil
 	}
-	if !pathWithin(databaseDir, *dataDir) {
-		if err := ensureDirectory(databaseDir); err != nil {
-			runtimeFatalExit(70, "Failed to create directory %s: %v", databaseDir, err)
+	databaseDirectoryReady := false
+	resolvedDatabaseDir, databaseDirErr := resolveRuntimeAppPath(databaseDir)
+	if databaseDirErr == nil {
+		databaseDir = resolvedDatabaseDir
+		if !pathWithin(databaseDir, *dataDir) {
+			if err := ensureDirectory(databaseDir); err != nil {
+				log.Printf("WARN database directory %s is not ready; database initialization will retry it in maintenance: %v", databaseDir, err)
+			} else {
+				databaseDirectoryReady = true
+			}
+		} else {
+			info, statErr := os.Stat(databaseDir)
+			databaseDirectoryReady = statErr == nil && info.IsDir()
 		}
+	} else {
+		absoluteDatabaseDir, absErr := filepath.Abs(databaseDir)
+		if absErr == nil {
+			databaseDir = absoluteDatabaseDir
+		}
+		log.Printf("WARN database directory %s cannot be resolved yet; database initialization will retry it in maintenance: %v", databaseDir, databaseDirErr)
 	}
 	cacheDirectoryErr := ensureDirectory(*cacheDir)
 	cacheDirectoryReady := cacheDirectoryErr == nil
@@ -449,7 +465,10 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 				return fmt.Errorf("invalid service account IDs")
 			}
 		}
-		managedPaths := []startupRepairPath{{path: *configDir}, {path: *dataDir}, {path: databaseDir}}
+		managedPaths := []startupRepairPath{{path: *configDir}, {path: *dataDir}}
+		if databaseDirectoryReady {
+			managedPaths = append(managedPaths, startupRepairPath{path: databaseDir})
+		}
 		if assetsDir != "" {
 			managedPaths = append(managedPaths, startupRepairPath{path: assetsDir, private: true})
 		}
@@ -555,8 +574,12 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 		}
 	}
 	if startedElevated && runtime.GOOS != "windows" {
-		for _, portValue := range strings.Split(*port, ",") {
+		for index, portValue := range strings.Split(*port, ",") {
 			portValue = strings.TrimSpace(portValue)
+			if httpsOnlyPortPair(*port, index) {
+				prebound = append(prebound, nil)
+				continue
+			}
 			parsedPort, parseErr := strconv.Atoi(portValue)
 			if parseErr != nil || parsedPort < 1 || parsedPort > 65535 {
 				return fmt.Errorf("invalid server port %q", portValue)
@@ -673,12 +696,6 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	if portWasInvalid {
 		cfg.Server.Port = ""
 	}
-	i2pEnvValue, i2pEnvSet := os.LookupEnv("I2P_ENABLED")
-	i2pEnabled, err := ResolveI2PEnabled(cfg.Server.I2P.Enabled, runConfig.I2PRequested, runConfig.I2PFlagValue, i2pEnvValue, i2pEnvSet)
-	if err != nil {
-		return fmt.Errorf("resolve I2P setting: %w", err)
-	}
-	cfg.Server.I2P.Enabled = i2pEnabled
 	if err := mode.Initialize(runConfig.ModeOverride, cfg.Server.Mode); err != nil {
 		log.Printf("Warning: invalid mode: %v", err)
 	}
@@ -734,10 +751,17 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 			ReloadNotifications(notificationManager, cfg, *configDir)
 			maintenanceNotificationInitialized = true
 		}
-		if template == "maintenance_recovered" {
-			values = maintenanceRecoveredValues(values, "self_healing", time.Now().UTC())
-		}
 		SendOperatorNotification(notificationManager, cfg, template, values, 5*time.Second)
+	}
+	sendMaintenanceRecoveredEmail := func(values map[string]string) {
+		if notificationManager == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err := notificationManager.Notify(ctx, "maintenance_recovered", strings.TrimSpace(cfg.Server.Contact.Admin.Email), values); err != nil {
+			log.Printf("WARN email notification failed template=maintenance_recovered")
+		}
 	}
 
 	// Initialize the configured local SQLite or remote database.
@@ -749,31 +773,6 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	dbPath := databaseURL
 	if databaseDriver == "libsql" {
 		dbPath = filepath.Join(databaseDir, "server.db")
-	}
-	if databaseDriver == "sqlite" && databaseURL != ":memory:" {
-		sqlitePath := databaseURL
-		fileURL := strings.HasPrefix(strings.ToLower(databaseURL), "file:")
-		if fileURL {
-			parsed, parseErr := url.Parse(databaseURL)
-			if parseErr != nil || parsed.Path == "" {
-				return fmt.Errorf("invalid SQLite file URL %q", databaseURL)
-			}
-			sqlitePath = parsed.Path
-		}
-		resolved, resolveErr := paths.ResolveAppFileTarget(sqlitePath)
-		if resolveErr != nil {
-			return fmt.Errorf("resolve SQLite database target %s: %w", sqlitePath, resolveErr)
-		}
-		log.Printf("INFO: resolved app path %s -> %s", sqlitePath, resolved)
-		dbPath = resolved
-		if fileURL {
-			parsed, _ := url.Parse(databaseURL)
-			parsed.Path = resolved
-			parsed.RawPath = ""
-			databaseURL = parsed.String()
-		} else {
-			databaseURL = resolved
-		}
 	}
 	maxLifetime, lifetimeErr := time.ParseDuration(cfg.Server.Database.Pool.MaxLifetime)
 	if lifetimeErr != nil {
@@ -796,8 +795,14 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	case "sqlite":
 		log.Printf("Database path: %s", databaseURL)
 		initializeDatabase = func() (*database.DB, error) {
+			resolvedURL, resolvedPath, resolveErr := resolveRuntimeSQLiteURL(databaseURL)
+			if resolveErr != nil {
+				return nil, resolveErr
+			}
+			databaseURL = resolvedURL
+			dbPath = resolvedPath
 			if databaseURL != ":memory:" {
-				if err := os.MkdirAll(filepath.Dir(databaseURL), 0o700); err != nil {
+				if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 					return nil, err
 				}
 			}
@@ -885,12 +890,49 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 			}, 5*time.Second)
 		})
 	}
+	if priorMaintenanceMarker != nil && priorMaintenanceMarker.Phase != "open" {
+		if cleanupErr := removeMaintenanceRecoveryMarker(*dataDir); cleanupErr != nil {
+			log.Printf("WARN could not clear completed maintenance recovery state: %v", cleanupErr)
+		} else {
+			priorMaintenanceMarker = nil
+		}
+	}
+	operatorRestartRecovery := priorMaintenanceMarker != nil && priorMaintenanceMarker.Phase == "open"
+	finishMaintenanceRecovery := func(cause string) error {
+		marker, readErr := readMaintenanceRecoveryMarker(*dataDir)
+		if readErr != nil {
+			return readErr
+		}
+		notificationReady := func() bool {
+			if !cfg.Server.Maintenance.Notify.OnExit || strings.TrimSpace(cfg.Server.Contact.Admin.Email) == "" {
+				return false
+			}
+			return ReloadNotifications(notificationManager, cfg, *configDir).Enabled
+		}
+		return completeMaintenanceRecovery(*dataDir, marker, cause, time.Now().UTC(), notificationReady, sendMaintenanceRecoveredEmail)
+	}
+	if operatorRestartRecovery && err == nil {
+		if recoveryErr := finishMaintenanceRecovery("operator_restart"); recoveryErr != nil {
+			if db != nil {
+				_ = db.Close()
+				db = nil
+			}
+			err = recoveryErr
+		} else {
+			priorMaintenanceMarker = nil
+		}
+	}
 	enteredMaintenance := err != nil
 	if err != nil {
-		if priorMaintenanceMarker == nil {
-			if markerErr := writeMaintenanceRecoveryMarker(*dataDir, time.Now().UTC()); markerErr != nil {
-				log.Printf("WARN could not persist maintenance recovery state: %v", markerErr)
+		ensureRecoveryState := func() error {
+			return ensureMaintenanceRecoveryEpisode(*dataDir, &priorMaintenanceMarker, time.Now().UTC())
+		}
+		finishRecovery := func() error {
+			cause := "self_healing"
+			if operatorRestartRecovery {
+				cause = "operator_restart"
 			}
+			return finishMaintenanceRecovery(cause)
 		}
 		listen := runConfig.Listen
 		if listen == nil {
@@ -904,22 +946,14 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 		if tlsErr != nil {
 			log.Printf("ERROR HTTPS maintenance listener disabled; certificate lookup or TLS setup failed: %v", tlsErr)
 		}
-		db, startupDispatchers, err = waitForDatabaseWithNotifier(ctx, cfg, *address, maintenancePorts, prebound, listen, err, initializeDatabase, nil, runConfig.Version, runConfig.BuildDate, runConfig.CommitID, maintenanceTLS, notifyStartupMaintenance)
+		db, startupDispatchers, err = waitForDatabaseWithRecovery(ctx, cfg, *address, maintenancePorts, prebound, listen, err, initializeDatabase, nil, runConfig.Version, runConfig.BuildDate, runConfig.CommitID, maintenanceTLS, notifyStartupMaintenance, ensureRecoveryState, finishRecovery)
 		if err != nil {
-			if priorMaintenanceMarker == nil {
-				if markerErr := removeMaintenanceRecoveryMarker(*dataDir); markerErr != nil {
-					log.Printf("WARN could not clear maintenance recovery state: %v", markerErr)
-				}
-			}
 			for _, dispatcher := range startupDispatchers {
 				if dispatcher != nil {
 					_ = dispatcher.Close()
 				}
 			}
 			return err
-		}
-		if markerErr := removeMaintenanceRecoveryMarker(*dataDir); markerErr != nil {
-			log.Printf("WARN could not clear maintenance recovery state: %v", markerErr)
 		}
 		defer func() {
 			for _, dispatcher := range startupDispatchers {
@@ -1112,7 +1146,13 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 
 	// Create HTTP server
 	srv := server.NewWithPaths(db, cfg, *address, *port, runConfig.Version, runConfig.BuildDate, runConfig.CommitID, runConfig.ZipcodeData, *dataDir, *configDir, assetsDir)
-	startRuntimeDatabaseRecovery(ctx, cfg, db, srv, notifyStartupMaintenance)
+	maintenanceRecoveryNotificationReady := func() bool {
+		if !cfg.Server.Maintenance.Notify.OnExit || strings.TrimSpace(cfg.Server.Contact.Admin.Email) == "" {
+			return false
+		}
+		return ReloadNotifications(notificationManager, cfg, *configDir).Enabled
+	}
+	startRuntimeDatabaseRecovery(ctx, cfg, db, srv, *dataDir, notifyStartupMaintenance, maintenanceRecoveryNotificationReady, sendMaintenanceRecoveredEmail)
 	srv.SetAbuseAlertHandler(func(address, details string) {
 		current := config.Get()
 		if strings.HasPrefix(details, "IP blocked:") {
@@ -1394,6 +1434,12 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 		portValues := strings.Split(*port, ",")
 		for index, portValue := range portValues {
 			portValue = strings.TrimSpace(portValue)
+			if httpsOnlyPortPair(*port, index) {
+				for len(dispatchers) <= index {
+					dispatchers = append(dispatchers, nil)
+				}
+				continue
+			}
 			if portValue == "" {
 				runtimeFatalExit(70, "empty server port in %q", *port)
 			}
@@ -1513,7 +1559,6 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	torCtx, cancelTor := context.WithCancel(ctx)
 	defer cancelTor()
 	var i2pService *overlay.I2PService
-	var i2pHTTPServer *http.Server
 	var i2pMu sync.Mutex
 	var i2pAddressLogged sync.Once
 	var torService *overlay.TorService
@@ -1523,6 +1568,26 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	torManagerStarted := false
 	torReload := make(chan struct{}, 1)
 	torDone := make(chan struct{})
+	i2pReload := make(chan struct{}, 1)
+	i2pDone := make(chan struct{})
+	i2pManagerStarted := false
+	disableOverlayHealthTask := func(name string, current *config.ServerConfig) {
+		geoipScheduler.RemoveTask(name)
+		task := current.Server.Scheduler.Tasks[name]
+		schedule := strings.TrimSpace(task.Schedule)
+		if schedule == "" {
+			schedule = "@every 10m"
+		}
+		interval := scheduledInterval(schedule)
+		if interval <= 0 {
+			interval = 10 * time.Minute
+		}
+		location := schedulerLocation(current.Server.Scheduler.Timezone)
+		next := schedulerNext(schedule, time.Now(), location, interval)
+		if err := db.SaveScheduledTaskWithSchedule(name, schedule, next, false); err != nil {
+			log.Printf("WARN could not persist disabled %s task: %v", name, err)
+		}
+	}
 	torHealthCheck := func(healthCtx context.Context) error {
 		torMu.Lock()
 		active := torService
@@ -1549,220 +1614,304 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 		active := i2pService
 		i2pMu.Unlock()
 		if active == nil {
+			select {
+			case i2pReload <- struct{}{}:
+			default:
+			}
 			return errors.New("managed I2P service is not running")
 		}
 		if status := active.Status(); status != "running" {
+			select {
+			case i2pReload <- struct{}{}:
+			default:
+			}
 			return fmt.Errorf("managed I2P service status is %s", status)
 		}
 		return nil
 	}
-	startTorManager := runConfig.SchedulerTask == "" || runConfig.SchedulerTask == "tor_health"
-	if startTorManager {
-		if _, torErr := overlay.ResolveTorBinary(cfg.Server.Tor.Binary); torErr == nil {
-			torManagerStarted = true
-			RegisterOverlayHealthTask(geoipScheduler, db, cfg, "tor_health", "@every 10m", torHealthCheck)
-			vanityManager, vanityErr := overlay.NewVanityManager(*dataDir)
-			if vanityErr != nil {
-				log.Printf("Tor vanity search unavailable: %v", vanityErr)
-			} else {
-				srv.SetTorVanityManager(vanityManager)
-			}
-			srv.SetTorState(true, "starting", "")
-			go func() {
-				defer close(torDone)
-				for {
-					current := config.Get()
-					service, startErr := overlay.StartTor(torCtx, TorConfigFromConfig(current.Server.Tor), overlay.Paths{Config: *configDir, Data: *dataDir, Logs: *logsDir})
-					if startErr != nil {
-						if torCtx.Err() != nil {
-							srv.SetTorState(false, "disabled", "")
-						} else {
-							log.Printf("WARN: Tor hidden service unavailable: %v", startErr)
-							srv.SetTorState(true, "unavailable", "")
-						}
-						select {
-						case <-torCtx.Done():
-							return
-						case <-time.After(time.Minute):
-							continue
-						}
-					}
-					torMu.Lock()
-					torService = service
-					torMu.Unlock()
-					srv.SetTorService(service)
-					backendHTTPServer := &http.Server{
-						Addr: service.BackendListener().Addr().String(), Handler: srv.Router(),
-						ReadTimeout:  ParseConfigDuration(current.Server.Limits.ReadTimeout, 30*time.Second),
-						WriteTimeout: ParseConfigDuration(current.Server.Limits.WriteTimeout, 30*time.Second),
-						IdleTimeout:  ParseConfigDuration(current.Server.Limits.IdleTimeout, 120*time.Second),
-					}
-					torMu.Lock()
-					torHTTPServer = backendHTTPServer
-					torMu.Unlock()
-					go func() {
-						if err := backendHTTPServer.Serve(service.BackendListener()); err != nil && err != http.ErrServerClosed && !errors.Is(err, net.ErrClosed) {
-							log.Printf("Tor backend server error: %v", err)
-							srv.SetTorState(true, "unavailable", "")
-						}
-					}()
-					srv.SetTorState(true, "healthy", service.OnionAddress())
-					if address := service.OnionAddress(); address != "" {
-						torAddressLogged.Do(func() {
-							log.Printf("INFO: Tor hidden service address available: %s", address)
-						})
-					}
-					healthTicker := time.NewTicker(30 * time.Second)
-					select {
-					case <-torCtx.Done():
-						healthTicker.Stop()
-						shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-						_ = backendHTTPServer.Shutdown(shutdownCtx)
-						shutdownCancel()
-						_ = service.Close()
-						srv.SetTorService(nil)
-						srv.SetTorState(false, "disabled", "")
-						return
-					case <-torReload:
-						healthTicker.Stop()
-						shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-						_ = backendHTTPServer.Shutdown(shutdownCtx)
-						shutdownCancel()
-						_ = service.Close()
-						srv.SetTorService(nil)
-						srv.SetTorState(true, "starting", "")
-						continue
-					case <-service.Done():
-						healthTicker.Stop()
-						shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-						_ = backendHTTPServer.Shutdown(shutdownCtx)
-						shutdownCancel()
-						_ = service.Close()
-						srv.SetTorService(nil)
-						srv.SetTorState(true, "unavailable", "")
-						log.Printf("WARN: Tor process exited; restarting the hidden service")
-					case <-healthTicker.C:
-						healthTicker.Stop()
-						healthCtx, healthCancel := context.WithTimeout(torCtx, 5*time.Second)
-						healthErr := service.CheckControl(healthCtx)
-						healthCancel()
-						if healthErr == nil {
-							continue
-						}
-						log.Printf("WARN: Tor control health check failed; restarting the hidden service: %v", healthErr)
-						shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-						_ = backendHTTPServer.Shutdown(shutdownCtx)
-						shutdownCancel()
-						_ = service.Close()
-						srv.SetTorService(nil)
-						srv.SetTorState(true, "unavailable", "")
-					}
-					healthTicker.Stop()
-					select {
-					case <-torCtx.Done():
-						srv.SetTorState(false, "disabled", "")
-						return
-					case <-time.After(time.Second):
-					}
-				}
-			}()
-		} else if errors.Is(torErr, overlay.ErrTorUnavailable) {
-			close(torDone)
-			log.Printf("INFO: Tor binary not found, hidden service disabled")
-			srv.SetTorState(false, "disabled", "")
-		} else {
-			close(torDone)
-			log.Printf("WARN: configured Tor binary unavailable: %v", torErr)
-			srv.SetTorState(true, "unavailable", "")
-		}
+	torBinaryAvailable := false
+	if cfg.Tor.Enabled {
+		_, torErr := overlay.ResolveTorBinary(cfg.Tor.Binary)
+		torBinaryAvailable = torErr == nil
 	}
-	startI2PManager := runConfig.SchedulerTask == "" || runConfig.SchedulerTask == "i2p_health"
-	if startI2PManager && cfg.Server.I2P.Enabled {
-		RegisterOverlayHealthTask(geoipScheduler, db, cfg, "i2p_health", "@every 10m", i2pHealthCheck)
-		srv.SetI2PState(true, "none", "starting", "")
+	startTorManager := runConfig.SchedulerTask == "" || runConfig.SchedulerTask == "tor_health" && cfg.Tor.Enabled && torBinaryAvailable
+	if startTorManager {
+		torManagerStarted = true
+		if cfg.Tor.Enabled && torBinaryAvailable {
+			RegisterOverlayHealthTask(geoipScheduler, db, cfg, "tor_health", "@every 10m", torHealthCheck)
+		} else {
+			disableOverlayHealthTask("tor_health", cfg)
+		}
+		srv.SetTorState(false, "disabled", "")
 		go func() {
-			var service *overlay.I2PService
+			defer close(torDone)
+			var service *overlay.TorService
+			var backendHTTPServer *http.Server
+			var vanityManager *overlay.VanityManager
+			stopService := func() {
+				if backendHTTPServer != nil {
+					shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					_ = backendHTTPServer.Shutdown(shutdownCtx)
+					shutdownCancel()
+					backendHTTPServer = nil
+				}
+				if service != nil {
+					_ = service.Close()
+					service = nil
+				}
+				torMu.Lock()
+				torService = nil
+				torHTTPServer = nil
+				torMu.Unlock()
+				srv.SetTorService(nil)
+			}
+			waitForChange := func(delay time.Duration) bool {
+				timer := time.NewTimer(delay)
+				defer timer.Stop()
+				select {
+				case <-torCtx.Done():
+					return false
+				case <-torReload:
+					return true
+				case <-timer.C:
+					return true
+				}
+			}
 			for {
-				started, startErr := overlay.StartI2P(i2pCtx, overlay.I2PConfig{
-					Enabled: true, Binary: cfg.Server.I2P.Binary, SAMAddress: cfg.Server.I2P.SAMAddress,
-					VirtualPort: cfg.Server.I2P.VirtualPort, InboundLength: cfg.Server.I2P.InboundLength,
-					OutboundLength: cfg.Server.I2P.OutboundLength, InboundQuantity: cfg.Server.I2P.InboundQuantity,
-					OutboundQuantity: cfg.Server.I2P.OutboundQuantity, SignatureType: cfg.Server.I2P.SignatureType,
-					BootstrapTimeout: cfg.Server.I2P.BootstrapTimeout,
-				}, overlay.Paths{Config: *configDir, Data: *dataDir, Logs: *logsDir})
-				if startErr == nil {
-					service = started
-					break
+				current := config.Get()
+				if current == nil {
+					current = cfg
 				}
-				state := "error"
-				if errors.Is(startErr, overlay.ErrNoProvider) {
-					state = "no_provider"
+				if !current.Tor.Enabled {
+					stopService()
+					if vanityManager != nil {
+						srv.SetTorVanityManager(nil)
+						vanityManager = nil
+					}
+					srv.SetTorState(false, "disabled", "")
+					if !waitForChange(time.Hour) {
+						return
+					}
+					continue
 				}
-				log.Printf("WARN: I2P not started: %v", startErr)
-				srv.SetI2PState(state != "no_provider", "none", state, "")
+				if vanityManager == nil {
+					created, vanityErr := overlay.NewVanityManager(*dataDir)
+					if vanityErr != nil {
+						log.Printf("Tor vanity search unavailable: %v", vanityErr)
+					} else {
+						vanityManager = created
+						srv.SetTorVanityManager(created)
+					}
+				}
+				srv.SetTorState(true, "starting", "")
+				started, startErr := overlay.StartTor(torCtx, TorConfigFromConfig(current.Tor), overlay.Paths{Config: *configDir, Data: *dataDir, Logs: *logsDir})
+				if startErr != nil {
+					if errors.Is(startErr, overlay.ErrTorUnavailable) {
+						log.Printf("INFO: Tor binary not found, hidden service disabled")
+						srv.SetTorState(false, "disabled", "")
+					} else {
+						log.Printf("WARN: Tor hidden service unavailable: %v", startErr)
+						srv.SetTorState(true, "unavailable", "")
+					}
+					retryDelay := time.Minute
+					if errors.Is(startErr, overlay.ErrI2PStartupRetriesExhausted) {
+						retryDelay = 10 * time.Minute
+					}
+					if !waitForChange(retryDelay) {
+						return
+					}
+					continue
+				}
+				service = started
+				torMu.Lock()
+				torService = service
+				torMu.Unlock()
+				srv.SetTorService(service)
+				backendHTTPServer = &http.Server{
+					Addr: service.BackendListener().Addr().String(), Handler: srv.Router(),
+					ReadTimeout:  ParseConfigDuration(current.Server.Limits.ReadTimeout, 30*time.Second),
+					WriteTimeout: ParseConfigDuration(current.Server.Limits.WriteTimeout, 30*time.Second),
+					IdleTimeout:  ParseConfigDuration(current.Server.Limits.IdleTimeout, 120*time.Second),
+				}
+				torMu.Lock()
+				torHTTPServer = backendHTTPServer
+				torMu.Unlock()
+				go func(server *http.Server, active *overlay.TorService) {
+					if err := server.Serve(active.BackendListener()); err != nil && err != http.ErrServerClosed && !errors.Is(err, net.ErrClosed) {
+						log.Printf("Tor backend server error: %v", err)
+						srv.SetTorState(true, "unavailable", "")
+					}
+				}(backendHTTPServer, service)
+				address := service.OnionAddress()
+				srv.SetTorState(true, "healthy", address)
+				if address != "" {
+					torAddressLogged.Do(func() { log.Printf("INFO: Tor hidden service address available: %s", address) })
+				}
+				healthTicker := time.NewTicker(30 * time.Second)
+				select {
+				case <-torCtx.Done():
+					healthTicker.Stop()
+					stopService()
+					srv.SetTorState(false, "disabled", "")
+					return
+				case <-torReload:
+					healthTicker.Stop()
+					stopService()
+					continue
+				case <-service.Done():
+					healthTicker.Stop()
+					stopService()
+					srv.SetTorState(true, "unavailable", "")
+					log.Printf("WARN: Tor process exited; restarting the hidden service")
+				case <-healthTicker.C:
+					healthTicker.Stop()
+					healthCtx, healthCancel := context.WithTimeout(torCtx, 5*time.Second)
+					healthErr := service.CheckControl(healthCtx)
+					healthCancel()
+					if healthErr != nil {
+						log.Printf("WARN: Tor control health check failed; restarting the hidden service: %v", healthErr)
+						stopService()
+					}
+				}
+				healthTicker.Stop()
+				if !waitForChange(time.Second) {
+					srv.SetTorState(false, "disabled", "")
+					return
+				}
+			}
+		}()
+	}
+	if cfg.I2P.Enabled && (runConfig.SchedulerTask == "" || runConfig.SchedulerTask == "i2p_health") {
+		RegisterOverlayHealthTask(geoipScheduler, db, cfg, "i2p_health", "@every 10m", i2pHealthCheck)
+	} else if runConfig.SchedulerTask == "" {
+		disableOverlayHealthTask("i2p_health", cfg)
+	}
+	startI2PManager := runConfig.SchedulerTask == "" || runConfig.SchedulerTask == "i2p_health" && cfg.I2P.Enabled
+	if startI2PManager {
+		i2pManagerStarted = true
+		srv.SetI2PState(false, "none", "disabled", "")
+		go func() {
+			defer close(i2pDone)
+			var service *overlay.I2PService
+			var backendHTTPServer *http.Server
+			stopService := func() {
+				if backendHTTPServer != nil {
+					shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					_ = backendHTTPServer.Shutdown(shutdownCtx)
+					shutdownCancel()
+					backendHTTPServer = nil
+				}
+				if service != nil {
+					_ = service.Close()
+					service = nil
+				}
+				i2pMu.Lock()
+				i2pService = nil
+				i2pMu.Unlock()
+			}
+			waitForChange := func(delay time.Duration) bool {
+				timer := time.NewTimer(delay)
+				defer timer.Stop()
 				select {
 				case <-i2pCtx.Done():
-					return
-				case <-time.After(time.Minute):
+					return false
+				case <-i2pReload:
+					return true
+				case <-timer.C:
+					return true
 				}
 			}
-			i2pMu.Lock()
-			i2pService = service
-			i2pMu.Unlock()
-			address := service.Address()
-			if address != "" {
-				i2pAddressLogged.Do(func() {
-					log.Printf("INFO: I2P destination address available: %s", address)
-				})
-			}
-			srv.SetI2PState(true, string(service.Provider()), service.Status(), address)
-			backend := service.BackendListener()
-			backendHTTPServer := &http.Server{
-				Addr: backend.Addr().String(), Handler: srv.Router(),
-				ReadTimeout:  ParseConfigDuration(cfg.Server.Limits.ReadTimeout, 30*time.Second),
-				WriteTimeout: ParseConfigDuration(cfg.Server.Limits.WriteTimeout, 30*time.Second),
-				IdleTimeout:  ParseConfigDuration(cfg.Server.Limits.IdleTimeout, 120*time.Second),
-			}
-			i2pMu.Lock()
-			i2pHTTPServer = backendHTTPServer
-			i2pMu.Unlock()
-			go func() {
-				if err := backendHTTPServer.Serve(backend); err != nil && err != http.ErrServerClosed && !errors.Is(err, net.ErrClosed) {
-					log.Printf("I2P backend server error: %v", err)
-					srv.SetI2PState(true, string(service.Provider()), "error", "")
+			for {
+				current := config.Get()
+				if current == nil {
+					current = cfg
 				}
-			}()
-			if err := service.StartForward(); err != nil {
-				log.Printf("WARN: I2P forwarding unavailable: %v", err)
-				srv.SetI2PState(true, string(service.Provider()), "error", "")
-				return
-			}
-			srv.SetI2PState(true, string(service.Provider()), service.Status(), service.Address())
-			go func() {
-				ticker := time.NewTicker(time.Second)
-				defer ticker.Stop()
-				for {
-					select {
-					case <-i2pCtx.Done():
+				if !current.I2P.Enabled {
+					stopService()
+					srv.SetI2PState(false, "none", "disabled", "")
+					if !waitForChange(time.Hour) {
 						return
-					case <-ticker.C:
-						state := service.Status()
-						address := ""
-						if state == "running" {
-							address = service.Address()
-						}
-						if address != "" {
-							i2pAddressLogged.Do(func() {
-								log.Printf("INFO: I2P destination address available: %s", address)
-							})
-						}
-						srv.SetI2PState(true, string(service.Provider()), state, address)
 					}
+					continue
 				}
-			}()
+				srv.SetI2PState(true, "none", "starting", "")
+				started, startErr := overlay.StartI2P(i2pCtx, overlay.I2PConfig{
+					Enabled: true, Binary: current.I2P.Binary, SAMAddress: current.I2P.SAMAddress,
+					VirtualPort: 80, InboundLength: 3, OutboundLength: 3, InboundQuantity: 5,
+					OutboundQuantity: 5, SignatureType: 7, BootstrapTimeout: 300,
+				}, overlay.Paths{Config: *configDir, Data: *dataDir, Logs: *logsDir})
+				if startErr != nil {
+					state := "error"
+					if errors.Is(startErr, overlay.ErrNoProvider) {
+						state = "no_provider"
+					}
+					log.Printf("WARN: I2P not started: %v", startErr)
+					srv.SetI2PState(state != "no_provider", "none", state, "")
+					if !waitForChange(time.Minute) {
+						return
+					}
+					continue
+				}
+				service = started
+				i2pMu.Lock()
+				i2pService = service
+				i2pMu.Unlock()
+				backend := service.BackendListener()
+				backendHTTPServer = &http.Server{
+					Addr: backend.Addr().String(), Handler: server.I2PBackendHandler(srv.Router()),
+					ReadTimeout:  ParseConfigDuration(current.Server.Limits.ReadTimeout, 30*time.Second),
+					WriteTimeout: ParseConfigDuration(current.Server.Limits.WriteTimeout, 30*time.Second),
+					IdleTimeout:  ParseConfigDuration(current.Server.Limits.IdleTimeout, 120*time.Second),
+				}
+				go func(httpServer *http.Server, active *overlay.I2PService) {
+					if err := httpServer.Serve(active.BackendListener()); err != nil && err != http.ErrServerClosed && !errors.Is(err, net.ErrClosed) {
+						log.Printf("I2P backend server error: %v", err)
+						srv.SetI2PState(true, string(active.Provider()), "error", "")
+					}
+				}(backendHTTPServer, service)
+				if err := service.StartForward(); err != nil {
+					log.Printf("WARN: I2P forwarding unavailable: %v", err)
+					srv.SetI2PState(true, string(service.Provider()), "error", "")
+					stopService()
+					if !waitForChange(time.Minute) {
+						return
+					}
+					continue
+				}
+				address := service.Address()
+				if address != "" {
+					i2pAddressLogged.Do(func() { log.Printf("INFO: I2P destination address available: %s", address) })
+				}
+				srv.SetI2PState(true, string(service.Provider()), service.Status(), address)
+				ticker := time.NewTicker(time.Second)
+				select {
+				case <-i2pCtx.Done():
+					ticker.Stop()
+					stopService()
+					srv.SetI2PState(false, "none", "disabled", "")
+					return
+				case <-i2pReload:
+					ticker.Stop()
+					stopService()
+					continue
+				case <-ticker.C:
+					state := service.Status()
+					address := ""
+					if state == "running" {
+						address = service.Address()
+					}
+					if address != "" {
+						i2pAddressLogged.Do(func() { log.Printf("INFO: I2P destination address available: %s", address) })
+					}
+					srv.SetI2PState(true, string(service.Provider()), state, address)
+				}
+				ticker.Stop()
+				if !waitForChange(time.Second) {
+					srv.SetI2PState(false, "none", "disabled", "")
+					return
+				}
+			}
 		}()
-	} else if runConfig.SchedulerTask == "" {
-		srv.SetI2PState(false, "none", "disabled", "")
 	}
 	if runConfig.SchedulerTask == "" {
 		logSchedulerStartup(geoipScheduler)
@@ -1864,11 +2013,27 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 				srv.RefreshHealth()
 				return ctx.Err()
 			}, timezoneChanged)
-			if torManagerStarted && schedulerTaskReloadRequired(previous, next, "tor_health") {
-				RegisterOverlayHealthTask(geoipScheduler, db, next, "tor_health", "@every 10m", torHealthCheck, timezoneChanged)
+		}
+		if torManagerStarted && (!reflect.DeepEqual(previous.Tor, next.Tor) || schedulerTaskReloadRequired(previous, next, "tor_health")) {
+			select {
+			case torReload <- struct{}{}:
+			default:
 			}
-			if cfg.Server.I2P.Enabled && schedulerTaskReloadRequired(previous, next, "i2p_health") {
-				RegisterOverlayHealthTask(geoipScheduler, db, next, "i2p_health", "@every 10m", i2pHealthCheck, timezoneChanged)
+			if next.Tor.Enabled {
+				RegisterOverlayHealthTask(geoipScheduler, db, next, "tor_health", "@every 10m", torHealthCheck, previous.Server.Scheduler.Timezone != next.Server.Scheduler.Timezone)
+			} else {
+				disableOverlayHealthTask("tor_health", next)
+			}
+		}
+		if i2pManagerStarted && (!reflect.DeepEqual(previous.I2P, next.I2P) || schedulerTaskReloadRequired(previous, next, "i2p_health")) {
+			select {
+			case i2pReload <- struct{}{}:
+			default:
+			}
+			if next.I2P.Enabled {
+				RegisterOverlayHealthTask(geoipScheduler, db, next, "i2p_health", "@every 10m", i2pHealthCheck, previous.Server.Scheduler.Timezone != next.Server.Scheduler.Timezone)
+			} else {
+				disableOverlayHealthTask("i2p_health", next)
 			}
 		}
 		if !reflect.DeepEqual(previous.Server.Notifications, next.Server.Notifications) || !secretStringEqual(previous.Secrets.Server.Notifications.Email.SMTP.Password, next.Secrets.Server.Notifications.Email.SMTP.Password) || !reflect.DeepEqual(previous.Server.Contact, next.Server.Contact) {
@@ -1921,7 +2086,7 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 			default:
 			}
 		}
-		if !reflect.DeepEqual(TorConfigFromConfig(previous.Server.Tor), TorConfigFromConfig(next.Server.Tor)) {
+		if !reflect.DeepEqual(TorConfigFromConfig(previous.Tor), TorConfigFromConfig(next.Tor)) {
 			select {
 			case torReload <- struct{}{}:
 			default:
@@ -1961,29 +2126,9 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	displayHostMu.RLock()
 	startupDisplayHost := displayHost
 	displayHostMu.RUnlock()
-	printStartupBanner(ctx, cfg, runConfig, *dataDir, httpServers, serverTLS, torManagerStarted, torAddress, i2pAddress, setupToken, startupDisplayHost, notificationManager.Status())
+	printStartupBanner(ctx, cfg, runConfig, *dataDir, httpServers, serverTLS, torManagerStarted && cfg.Tor.Enabled && torBinaryAvailable, torAddress, i2pAddress, setupToken, startupDisplayHost, notificationManager.Status())
 	if err := db.RecordAuditEvent("server", "server.started", "", "server", runConfig.Version, map[string]any{"version": runConfig.Version, "mode": mode.GetAppModeString()}, true); err != nil {
 		log.Printf("WARN could not record server start audit event: %v", err)
-	}
-	if priorMaintenanceMarker != nil && !enteredMaintenance {
-		startedAt, parseErr := time.Parse(time.RFC3339, priorMaintenanceMarker.Since)
-		if parseErr == nil {
-			recoveredAt := time.Now().UTC()
-			duration := recoveredAt.Sub(startedAt)
-			if duration < 0 {
-				duration = 0
-			}
-			if auditErr := db.RecordAuditEvent("server", "server.maintenance_exited", "", "server", "", map[string]any{"reason": "database_connection", "recovery_cause": "operator_restart", "duration_seconds": int64(duration.Seconds())}, true); auditErr != nil {
-				log.Printf("WARN could not record maintenance recovery audit event: %v", auditErr)
-			}
-			if markerErr := removeMaintenanceRecoveryMarker(*dataDir); markerErr != nil {
-				log.Printf("WARN could not clear maintenance recovery state: %v", markerErr)
-			}
-			if cfg.Server.Maintenance.Notify.OnExit {
-				values := maintenanceRecoveredValues(map[string]string{"reason": "database_connection", "duration": duration.Round(time.Second).String(), "duration_seconds": strconv.FormatInt(int64(duration.Seconds()), 10)}, "operator_restart", recoveredAt)
-				SendOperatorNotification(notificationManager, cfg, "maintenance_recovered", values, 5*time.Second)
-			}
-		}
 	}
 	if cfg.Server.Notifications.Email.Events.Startup {
 		SendOperatorNotification(notificationManager, cfg, "startup", map[string]string{"version": runConfig.Version, "mode": mode.GetAppModeString(), "hostname": notificationHostname(os.Hostname)}, 5*time.Second)
@@ -2033,19 +2178,12 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 					log.Printf("Server forced to shutdown: %v", err)
 				}
 			}
-			i2pMu.Lock()
-			backendHTTPServer := i2pHTTPServer
-			activeI2PService := i2pService
-			i2pMu.Unlock()
-			if backendHTTPServer != nil {
-				if err := backendHTTPServer.Shutdown(ctx); err != nil {
-					log.Printf("I2P backend forced to shutdown: %v", err)
-				}
-			}
 			cancelI2P()
-			if activeI2PService != nil {
-				if err := activeI2PService.Close(); err != nil {
-					log.Printf("I2P provider shutdown failed: %v", err)
+			if i2pManagerStarted {
+				select {
+				case <-i2pDone:
+				case <-ctx.Done():
+					log.Printf("I2P startup or shutdown exceeded its deadline")
 				}
 			}
 			cancelTor()

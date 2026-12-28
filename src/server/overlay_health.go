@@ -47,7 +47,7 @@ func (s *Server) markTorRequest(r *http.Request) *http.Request {
 }
 
 // torRuntimeAddress returns the active Tor hostname for request classification.
-// Publication remains separately gated by server.tor.expose.
+// Publication remains separately gated by tor.expose.
 func (s *Server) torRuntimeAddress() string {
 	s.overlayMu.RLock()
 	defer s.overlayMu.RUnlock()
@@ -135,7 +135,7 @@ func (s *Server) torHealthSnapshot() healthTor {
 	}
 	running := status == "healthy"
 	cfg := s.configSnapshot()
-	if cfg == nil || !cfg.Server.Tor.Expose {
+	if cfg == nil || !cfg.Tor.Expose {
 		address = ""
 	}
 	if !enabled {
@@ -189,7 +189,7 @@ func (s *Server) i2pHealthSnapshot() healthI2P {
 	}
 	running := status == "healthy"
 	cfg := s.configSnapshot()
-	if cfg == nil || !cfg.Server.I2P.Expose {
+	if cfg == nil || !cfg.I2P.Expose {
 		address = ""
 	}
 	if !enabled {

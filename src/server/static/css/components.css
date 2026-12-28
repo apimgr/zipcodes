@@ -312,6 +312,8 @@
 .status-error { background: var(--color-error-bg); color: var(--color-error-text); }
 .status-info { background: var(--color-info-bg); color: var(--color-info-text); }
 .status-neutral { background: var(--color-bg-active); color: var(--color-text); }
+.health-refresh { margin-block-start: var(--space-3); }
+.auto-refresh { color: var(--color-muted); font-size: var(--font-size-sm); }
 .status-banner { display: flex; min-width: 0; flex-wrap: wrap; align-items: flex-start; gap: var(--space-2); }
 .status-icon { flex: 0 0 auto; }
 .status-text { min-width: 0; }

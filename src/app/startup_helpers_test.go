@@ -168,6 +168,35 @@ func TestResolveRuntimeAppPathRejectsSymlinkLoop(t *testing.T) {
 	}
 }
 
+func TestResolveRuntimeSQLiteURLCanRecoverAfterPathRepair(t *testing.T) {
+	root := t.TempDir()
+	blockedParent := filepath.Join(root, "blocked")
+	if err := os.WriteFile(blockedParent, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	databasePath := filepath.Join(blockedParent, "server.db")
+	if _, _, err := resolveRuntimeSQLiteURL(databasePath); err == nil {
+		t.Fatal("resolveRuntimeSQLiteURL() succeeded with a regular-file parent")
+	}
+	if err := os.Remove(blockedParent); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(blockedParent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gotURL, gotPath, err := resolveRuntimeSQLiteURL(databasePath)
+	if err != nil {
+		t.Fatalf("resolveRuntimeSQLiteURL() after path repair: %v", err)
+	}
+	wantPath, err := filepath.Abs(databasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotURL != wantPath || gotPath != wantPath {
+		t.Fatalf("resolved URL/path = %q/%q, want %q", gotURL, gotPath, wantPath)
+	}
+}
+
 func TestPendingInstalledUpdateIsAuditedBeforeNotification(t *testing.T) {
 	logDir := t.TempDir()
 	manager, err := logging.Configure(logDir, logging.Config{

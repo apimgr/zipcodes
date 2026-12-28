@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/apimgr/zipcodes/src/config"
 	projectpaths "github.com/apimgr/zipcodes/src/paths"
@@ -18,6 +19,13 @@ import (
 )
 
 var cliPlatformPattern = regexp.MustCompile(`^[a-z0-9]+-[a-z0-9]+$`)
+
+var (
+	cliStableReleasePattern = regexp.MustCompile(`^(?:v|V)?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+	cliSemverBetaPattern    = regexp.MustCompile(`^(?:v|V)?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-beta$`)
+	cliTimestampBetaPattern = regexp.MustCompile(`^[0-9]{14}-beta$`)
+	cliDevelReleasePattern  = regexp.MustCompile(`^[0-9a-f]{7}$`)
+)
 
 func (s *Server) cliBinaryDirectory(cfg *config.ServerConfig) string {
 	if directory := strings.TrimSpace(cfg.CLI.BinaryDownload.Dir); directory != "" {
@@ -35,6 +43,10 @@ func (s *Server) cliVersions(cfg *config.ServerConfig) map[string]map[string]str
 	}
 	version := strings.TrimSpace(string(versionData))
 	if version == "" {
+		return versions
+	}
+	if _, ok := cliReleaseVersionFormat(version); !ok {
+		s.warnCLIDiscoveryOnce("release-version\x00"+version, "ignoring CLI release with an invalid version.txt value")
 		return versions
 	}
 	checksums, err := readCLIReleaseChecksums(filepath.Join(directory, "sha256.txt"))
@@ -77,6 +89,69 @@ func (s *Server) cliVersions(cfg *config.ServerConfig) map[string]map[string]str
 		versions[platform] = map[string]string{"version": version, "sha256": actual}
 	}
 	return versions
+}
+
+func cliReleaseVersionFormat(value string) (string, bool) {
+	value = strings.TrimSpace(value)
+	switch {
+	case cliStableReleasePattern.MatchString(value):
+		return "stable", true
+	case cliSemverBetaPattern.MatchString(value):
+		return "semver-beta", true
+	case cliTimestampBetaPattern.MatchString(value):
+		if _, err := time.ParseInLocation("20060102150405", strings.TrimSuffix(value, "-beta"), time.UTC); err != nil {
+			return "", false
+		}
+		return "timestamp-beta", true
+	case cliDevelReleasePattern.MatchString(value):
+		return "devel", true
+	default:
+		return "", false
+	}
+}
+
+func (s *Server) cliMinVersion(cfg *config.ServerConfig, versions map[string]map[string]string) (string, bool) {
+	minimum := strings.TrimSpace(cfg.Server.Update.CLIMinVersion)
+	if minimum == "" {
+		return "", true
+	}
+	minimumFormat, minimumOK := cliReleaseVersionFormat(minimum)
+	if !minimumOK {
+		s.warnCLIMinVersionOnce("malformed\x00"+minimum, "configured minimum has an unsupported format")
+		return "", false
+	}
+	published := ""
+	for _, entry := range versions {
+		published = entry["version"]
+		break
+	}
+	if published == "" {
+		s.warnCLIMinVersionOnce("unpublished\x00"+minimum, "no verified CLI artifact is available")
+		return "", false
+	}
+	publishedFormat, publishedOK := cliReleaseVersionFormat(published)
+	if !publishedOK || minimumFormat != publishedFormat {
+		s.warnCLIMinVersionOnce("format\x00"+minimum+"\x00"+published, "configured minimum format does not match the published CLI artifact")
+		return "", false
+	}
+	return minimum, true
+}
+
+func (s *Server) warnCLIMinVersionOnce(key, reason string) {
+	s.warnCLIDiscoveryOnce("minimum\x00"+key, "ignoring update.cli_min_version: "+reason)
+}
+
+func (s *Server) warnCLIDiscoveryOnce(key, message string) {
+	s.cliMinWarningMu.Lock()
+	defer s.cliMinWarningMu.Unlock()
+	if s.cliMinWarnings == nil {
+		s.cliMinWarnings = make(map[string]struct{})
+	}
+	if _, warned := s.cliMinWarnings[key]; warned {
+		return
+	}
+	s.cliMinWarnings[key] = struct{}{}
+	log.Printf("Warning: %s", message)
 }
 
 func readCLIReleaseChecksums(path string) (map[string]string, error) {

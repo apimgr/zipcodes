@@ -281,8 +281,13 @@ check 'server.token generated in secrets.yml' test -n "$operator_token"
 cli_path="/usr/local/bin/${project_name}-cli"
 : > "$test_tmp/cli.yml"
 chmod 0600 "$test_tmp/cli.yml"
-client_zip=$("$cli_path" --server "$base" --config "$test_tmp/cli.yml" --output json lookup 90210)
-check 'CLI reads a ZIP record' sh -c 'printf "%s" "$1" | jq -e "$2" >/dev/null' _ "$client_zip" '.data.city == "Beverly Hills"'
+client_zip=$("$cli_path" --server "$base" --config "$test_tmp/cli.yml" --format json lookup 90210)
+if printf '%s' "$client_zip" | jq -e '.city == "Beverly Hills"' >/dev/null 2>&1; then
+  echo 'PASS: CLI reads a ZIP record'
+else
+  echo "CLI ZIP response did not match the expected record: $client_zip" >&2
+  fail 'CLI reads a ZIP record'
+fi
 client_health=$("$cli_path" --server "$base" --config "$test_tmp/cli.yml" api GET /api/v1/server/healthz)
 check 'CLI reads server health' sh -c 'printf "%s" "$1" | jq -e "$2" >/dev/null' _ "$client_health" '.status != null'
 owner_response=$("$cli_path" --server "$base" --config "$test_tmp/cli.yml" api POST /api/v1/server/preferences/tokens/primary)
@@ -304,19 +309,26 @@ check 'MCP rejects invalid token' test "$mcp_status" = 401
 mcp_status=$(curl -q -sS -o "$test_tmp/mcp-operator.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H "Authorization: Bearer $operator_token" -H 'MCP-Protocol-Version: 2026-07-28' -H 'Mcp-Method: tools/list' --data "$mcp_body" "$api/server/mcp")
 check 'MCP accepts operator token' test "$mcp_status" = 200
 prometheus_token=$(awk '
-  /^server:/ { server=1; next }
-  /^[^[:space:]#]/ { server=0; metrics=auth=tokens=0 }
-  server && /^  metrics:/ { metrics=1; auth=tokens=0; next }
-  server && /^  [^[:space:]#]/ { metrics=auth=tokens=0 }
-  metrics && /^    auth:/ { auth=1; tokens=0; next }
-  metrics && /^    [^[:space:]#]/ { auth=tokens=0 }
-  auth && /^      tokens:/ { tokens=1; next }
-  auth && /^      [^[:space:]#]/ { tokens=0 }
-  tokens && /^        prometheus:/ { sub(/^        prometheus:[[:space:]]*/, ""); gsub(/["\047]/, ""); print; exit }
+  /^metrics:/ { metrics=1; next }
+  /^[^[:space:]#]/ { metrics=0 }
+  metrics && /^  prometheus:/ { prometheus=1; next }
+  metrics && /^  [^[:space:]#]/ { prometheus=0 }
+  prometheus && /^    token:/ {
+    sub(/^    token:[[:space:]]*/, "")
+    gsub(/["\047]/, "")
+    print
+    exit
+  }
 ' "$secret_file")
+check 'Prometheus token generated in secrets.yml' test -n "$prometheus_token"
 metrics_status=$(curl -q -sS -o "$test_tmp/metrics-missing.txt" -w '%{http_code}' "$base/server/metrics")
 check 'metrics rejects missing token' test "$metrics_status" = 401
-check 'metrics accepts its service token' sh -c "curl -q -LSsf -H 'Authorization: Bearer $prometheus_token' '$base/server/metrics' | grep zipcodes_http_requests_total >/dev/null"
+if [ -n "$prometheus_token" ] && metrics_status=$(curl -q -sS -o "$test_tmp/metrics-authenticated.txt" -w '%{http_code}' -H "Authorization: Bearer $prometheus_token" "$base/server/metrics") && [ "$metrics_status" = 200 ] && grep -q 'zipcodes_http_requests_total' "$test_tmp/metrics-authenticated.txt"; then
+  echo 'PASS: metrics accepts its service token'
+else
+  echo "Authenticated metrics check failed with HTTP ${metrics_status:-unavailable}." >&2
+  fail 'metrics accepts its service token'
+fi
 
 echo "[$INIT_MODE] Tor and I2P service features"
 check 'Tor package installed' command -v tor
@@ -366,6 +378,8 @@ check 'I2P provider remains installed during enabled run' command -v i2pd
 i2pd_binary=$(readlink -f "$(command -v i2pd)")
 if [ "$INIT_MODE" = systemd ]; then
   systemctl stop i2pd 2>/dev/null || true
+elif [ "$INIT_MODE" = openrc ]; then
+  rc-service i2pd stop 2>/dev/null || true
 fi
 mv "$i2pd_binary" "$i2pd_binary.hidden"
 __restart_service

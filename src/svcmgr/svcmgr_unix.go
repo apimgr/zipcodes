@@ -167,7 +167,3 @@ func appleScriptQuote(value string) string {
 	value = strings.ReplaceAll(value, "\"", "\\\"")
 	return "\"" + value + "\""
 }
-
-func shellQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
-}

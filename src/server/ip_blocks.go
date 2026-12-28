@@ -14,6 +14,10 @@ import (
 
 func (s *Server) ipBlockMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isI2PBackendRequest(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		address := requestClientIP(r)
 		cfg := s.configSnapshot()
 		if requestIsAllowlisted(r) || isIPAllowlisted(cfg, address) {

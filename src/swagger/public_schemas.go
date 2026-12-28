@@ -41,6 +41,10 @@ func publicDataSchemas() map[string]interface{} {
 		"StatsData": object(map[string]interface{}{
 			"total_zipcodes": integerSchema(), "total_cities": integerSchema(), "total_states": integerSchema(),
 		}),
+		"SearchPageData": object(map[string]interface{}{
+			"results": array(ref("Zipcode")), "nearby": array(ref("NearbyZipcode")),
+			"count": integerSchema(), "stats": ref("StatsData"),
+		}),
 		"MCPHelpData": object(map[string]interface{}{
 			"enabled": booleanSchema(), "url": map[string]interface{}{"type": "string", "format": "uri"},
 			"aliases": array(map[string]interface{}{"type": "string", "format": "uri"}),
@@ -133,6 +137,7 @@ func publicDataSchemas() map[string]interface{} {
 		"SecurityData": "SecurityResponse", "SecurityPolicyData": "SecurityPolicyResponse",
 		"SecurityThanksData": "SecurityThanksResponse", "TermsData": "TermsResponse",
 		"AutocompleteData": "AutocompleteResponse", "NearbyData": "NearbyResponse", "StatsData": "StatsResponse",
+		"SearchPageData": "SearchPageResponse",
 	} {
 		data[responseName] = successEnvelope(ref(name))
 	}

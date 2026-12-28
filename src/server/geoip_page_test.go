@@ -85,14 +85,13 @@ func TestGeoIPPageNegotiatesJSONAndText(t *testing.T) {
 		}
 		if accept == "application/json" {
 			var payload struct {
-				OK     bool           `json:"ok"`
-				Data   map[string]any `json:"data"`
-				Caller map[string]any `json:"caller"`
+				OK   bool           `json:"ok"`
+				Data map[string]any `json:"data"`
 			}
 			if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
 				t.Fatal(err)
 			}
-			if !payload.OK || payload.Caller["ip"] != "192.0.2.1" || payload.Data["ip"] != "10.0.0.1" {
+			if !payload.OK || payload.Data["ip"] != "10.0.0.1" {
 				t.Fatalf("unexpected JSON payload: %+v", payload)
 			}
 			if !strings.Contains(response.Header().Get("Content-Type"), "application/json") {

@@ -23,7 +23,7 @@ func TestRefreshInstalledScriptDefinitionsOnlyUpdatesCanonicalFiles(t *testing.T
 		path    string
 		content string
 	}{
-		{name: "openrc", manager: ServiceOpenRC, path: "/etc/init.d/zipcodes", content: openRCServiceContent()},
+		{name: "openrc", manager: ServiceOpenRC, path: "/etc/init.d/zipcodes", content: openRCServiceContent("/var/lib/apimgr/zipcodes")},
 		{name: "sysv", manager: ServiceSysV, path: "/etc/init.d/zipcodes", content: sysVServiceContent()},
 		{name: "bsd", manager: ServiceBSDRC, path: "/usr/local/etc/rc.d/zipcodes", content: bsdRCServiceContent()},
 	} {
@@ -36,7 +36,7 @@ func TestRefreshInstalledScriptDefinitionsOnlyUpdatesCanonicalFiles(t *testing.T
 			if err := os.WriteFile(path, []byte("stale service definition\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := RefreshInstalledService(SystemdInstallPaths{}); err != nil {
+			if err := RefreshInstalledService(SystemdInstallPaths{DataDir: "/var/lib/apimgr/zipcodes"}); err != nil {
 				t.Fatal(err)
 			}
 			got, err := os.ReadFile(path)

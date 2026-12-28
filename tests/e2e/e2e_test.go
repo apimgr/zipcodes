@@ -201,7 +201,7 @@ func TestTier1SSRZipSearch(t *testing.T) {
 }
 
 func TestTier1SSRStandardPagesAndUnknownRoute(t *testing.T) {
-	for _, path := range []string{"/", "/search", "/healthz", "/server/about", "/server/help", "/server/healthz", "/server/privacy", "/server/terms", "/server/preferences", "/server/preferences/sync", "/server/preferences/tokens", "/server/security", "/server/security/policy", "/server/security/thanks", "/server/dpo", "/server/help/mcp", "/server/docs/swagger", "/server/docs/graphql"} {
+	for _, path := range []string{"/", "/search", "/geoip", "/me", "/healthz", "/server/about", "/server/help", "/server/healthz", "/server/privacy", "/server/terms", "/server/preferences", "/server/preferences/sync", "/server/preferences/tokens", "/server/security", "/server/security/policy", "/server/security/thanks", "/server/dpo", "/server/help/mcp", "/server/docs/swagger", "/server/docs/graphql"} {
 		t.Run(path, func(t *testing.T) {
 			response, html := get(t, path)
 			if response.StatusCode != http.StatusOK || !strings.Contains(html, "<main") || !strings.Contains(html, "<title>") {
@@ -212,6 +212,83 @@ func TestTier1SSRStandardPagesAndUnknownRoute(t *testing.T) {
 	response, _ := get(t, "/this-route-does-not-exist")
 	if response.StatusCode != http.StatusNotFound {
 		t.Errorf("unknown route status = %d, want 404", response.StatusCode)
+	}
+}
+
+func TestTier1HealthPageAccessibleRefresh(t *testing.T) {
+	noJSContext, cancelNoJS := newBrowser(t, true)
+	defer cancelNoJS()
+	if err := chromedp.Run(noJSContext, chromedp.Navigate(baseURL(t)+"/server/healthz?lang=fr"), chromedp.WaitReady("body", chromedp.ByQuery)); err != nil {
+		t.Fatal(err)
+	}
+	var noJSState struct {
+		RefreshHref string `json:"refreshHref"`
+		Countdown   bool   `json:"countdown"`
+		LastChecked bool   `json:"lastChecked"`
+	}
+	if err := chromedp.Run(noJSContext, chromedp.Evaluate(`(() => ({refreshHref: document.querySelector('.health-refresh a')?.getAttribute('href') || '', countdown: !!document.querySelector('.auto-refresh'), lastChecked: !!document.querySelector('.health-refresh time[datetime]')}))()`, &noJSState)); err != nil {
+		t.Fatal(err)
+	}
+	if noJSState.RefreshHref != "/server/healthz?lang=fr" || noJSState.Countdown || !noJSState.LastChecked {
+		t.Fatalf("no-JavaScript refresh baseline = %+v", noJSState)
+	}
+
+	context, cancel := newBrowser(t, false)
+	defer cancel()
+	if err := chromedp.Run(context, chromedp.Navigate(baseURL(t)+"/server/healthz?lang=fr"), chromedp.WaitReady("body", chromedp.ByQuery)); err != nil {
+		t.Fatal(err)
+	}
+	var initial struct {
+		Countdown string `json:"countdown"`
+		Label     string `json:"label"`
+		Pressed   string `json:"pressed"`
+		Live      string `json:"live"`
+	}
+	if err := chromedp.Run(context, chromedp.Evaluate(`(() => { const line = document.querySelector('.auto-refresh'); const button = line?.querySelector('button'); const countdown = line?.querySelector('#countdown'); return {countdown: countdown?.textContent || '', label: button?.textContent || '', pressed: button?.getAttribute('aria-pressed') || '', live: countdown?.getAttribute('aria-live') || ''}; })()`, &initial)); err != nil {
+		t.Fatal(err)
+	}
+	if initial.Countdown != "30" || initial.Label != "Suspendre" || initial.Pressed != "false" || initial.Live != "" {
+		t.Fatalf("initial refresh control = %+v", initial)
+	}
+	if err := chromedp.Run(context, chromedp.Click(".auto-refresh button", chromedp.ByQuery)); err != nil {
+		t.Fatal(err)
+	}
+	var paused struct {
+		Label   string `json:"label"`
+		Pressed string `json:"pressed"`
+		Stored  string `json:"stored"`
+	}
+	if err := chromedp.Run(context, chromedp.Evaluate(`(() => ({label: document.querySelector('.auto-refresh button')?.textContent || '', pressed: document.querySelector('.auto-refresh button')?.getAttribute('aria-pressed') || '', stored: sessionStorage.getItem('zipcodes_health_refresh_paused') || ''}))()`, &paused)); err != nil {
+		t.Fatal(err)
+	}
+	if paused.Label != "Reprendre" || paused.Pressed != "true" || paused.Stored != "true" {
+		t.Fatalf("paused refresh control = %+v", paused)
+	}
+	if err := chromedp.Run(context, chromedp.Navigate(baseURL(t)+"/server/healthz?lang=fr"), chromedp.WaitReady("body", chromedp.ByQuery)); err != nil {
+		t.Fatal(err)
+	}
+	var persistedPause string
+	if err := chromedp.Run(context, chromedp.Evaluate(`document.querySelector('.auto-refresh button')?.getAttribute('aria-pressed') || ''`, &persistedPause)); err != nil {
+		t.Fatal(err)
+	}
+	if persistedPause != "true" {
+		t.Fatalf("previously paused visitor started with aria-pressed=%q, want true", persistedPause)
+	}
+	if err := chromedp.Run(context, chromedp.Evaluate(`sessionStorage.removeItem('zipcodes_health_refresh_paused')`, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCDP(context, emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-reduced-motion", Value: "reduce"}}).Do); err != nil {
+		t.Fatal(err)
+	}
+	if err := chromedp.Run(context, chromedp.Navigate(baseURL(t)+"/server/healthz?lang=fr"), chromedp.WaitReady("body", chromedp.ByQuery)); err != nil {
+		t.Fatal(err)
+	}
+	var reducedMotionPressed string
+	if err := chromedp.Run(context, chromedp.Evaluate(`document.querySelector('.auto-refresh button')?.getAttribute('aria-pressed') || ''`, &reducedMotionPressed)); err != nil {
+		t.Fatal(err)
+	}
+	if reducedMotionPressed != "true" {
+		t.Fatalf("reduced-motion visitor started with aria-pressed=%q, want true", reducedMotionPressed)
 	}
 }
 
@@ -1028,13 +1105,37 @@ func TestTier2PrivacyConsentModal(t *testing.T) {
 		chromedp.Click(`#cookie-preferences input[name="consent_analytics"]`),
 		chromedp.Click(`#cookie-preferences button.btn-primary[type="submit"]`),
 		chromedp.WaitNotPresent(`#cookie-consent`),
-		chromedp.Evaluate(`(() => { const cookie = document.cookie.split(';').map(value => value.trim()).find(value => value.startsWith('cookie_consent=')); return cookie ? JSON.parse(decodeURIComponent(cookie.slice('cookie_consent='.length))).analytics : false; })()`, &analyticsConsent),
 	)
 	if err != nil {
 		t.Fatalf("privacy consent modal flow failed: %v", err)
 	}
 	if !modalOpen || !isModal {
 		t.Fatalf("manage preferences did not open a native modal: open=%v modal=%v", modalOpen, isModal)
+	}
+	var cookies []*network.Cookie
+	if err := chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+		var err error
+		cookies, err = storage.GetCookies().Do(ctx)
+		return err
+	})); err != nil {
+		t.Fatal(err)
+	}
+	for _, cookie := range cookies {
+		if cookie.Name != "cookie_consent" {
+			continue
+		}
+		value, err := url.QueryUnescape(cookie.Value)
+		if err != nil {
+			t.Fatalf("decode consent cookie from browser cookie jar: %v", err)
+		}
+		var consent struct {
+			Analytics bool `json:"analytics"`
+		}
+		if err := json.Unmarshal([]byte(value), &consent); err != nil {
+			t.Fatalf("decode consent state from browser cookie jar: %v", err)
+		}
+		analyticsConsent = consent.Analytics
+		break
 	}
 	if !analyticsConsent {
 		t.Fatal("saving modal consent did not persist the analytics choice")

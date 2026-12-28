@@ -77,14 +77,14 @@ func TestYAMLConfigurationBooleanAliases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Server.SSL.Enabled || cfg.Server.I2P.Enabled || !cfg.Server.Scheduler.Tasks["backup_daily"].Enabled || cfg.Web.Announcements.Messages[0].Dismissible {
-		t.Fatalf("configuration booleans = ssl:%t i2p:%t backup_daily:%t dismissible:%t", cfg.Server.SSL.Enabled, cfg.Server.I2P.Enabled, cfg.Server.Scheduler.Tasks["backup_daily"].Enabled, cfg.Web.Announcements.Messages[0].Dismissible)
+	if !cfg.Server.SSL.Enabled || cfg.I2P.Enabled || !cfg.Server.Scheduler.Tasks["backup_daily"].Enabled || cfg.Web.Announcements.Messages[0].Dismissible {
+		t.Fatalf("configuration booleans = ssl:%t i2p:%t backup_daily:%t dismissible:%t", cfg.Server.SSL.Enabled, cfg.I2P.Enabled, cfg.Server.Scheduler.Tasks["backup_daily"].Enabled, cfg.Web.Announcements.Messages[0].Dismissible)
 	}
 	readOnly, err := LoadReadOnly(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !readOnly.Server.SSL.Enabled || readOnly.Server.I2P.Enabled || !readOnly.Server.Scheduler.Tasks["backup_daily"].Enabled || readOnly.Web.Announcements.Messages[0].Dismissible {
-		t.Fatalf("read-only configuration booleans = ssl:%t i2p:%t backup_daily:%t dismissible:%t", readOnly.Server.SSL.Enabled, readOnly.Server.I2P.Enabled, readOnly.Server.Scheduler.Tasks["backup_daily"].Enabled, readOnly.Web.Announcements.Messages[0].Dismissible)
+	if !readOnly.Server.SSL.Enabled || readOnly.I2P.Enabled || !readOnly.Server.Scheduler.Tasks["backup_daily"].Enabled || readOnly.Web.Announcements.Messages[0].Dismissible {
+		t.Fatalf("read-only configuration booleans = ssl:%t i2p:%t backup_daily:%t dismissible:%t", readOnly.Server.SSL.Enabled, readOnly.I2P.Enabled, readOnly.Server.Scheduler.Tasks["backup_daily"].Enabled, readOnly.Web.Announcements.Messages[0].Dismissible)
 	}
 }

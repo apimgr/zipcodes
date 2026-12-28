@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestBackupDirectoryStateRoundTripsPrivately(t *testing.T) {
@@ -122,6 +123,46 @@ func TestSyncFallbackBackupsLeavesSourceOnFailedCopy(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(fallback, name)); err != nil {
 		t.Fatalf("source backup was removed after failed sync: %v", err)
+	}
+}
+
+func TestSyncFallbackBackupsAtomicallyReplacesOlderDestination(t *testing.T) {
+	root := t.TempDir()
+	fallback := filepath.Join(root, "fallback")
+	primary := filepath.Join(root, "primary")
+	if err := os.MkdirAll(fallback, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(primary, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	name := "zipcodes_backup_2026-12-01.tar.gz"
+	source := filepath.Join(fallback, name)
+	destination := filepath.Join(primary, name)
+	if err := os.WriteFile(source, []byte("new verified backup"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(destination, []byte("older backup"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	older := time.Now().Add(-time.Hour)
+	newer := time.Now()
+	if err := os.Chtimes(destination, older, older); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(source, newer, newer); err != nil {
+		t.Fatal(err)
+	}
+	copied, err := SyncFallbackBackups(context.Background(), fallback, primary, "zipcodes")
+	if err != nil || copied != 1 {
+		t.Fatalf("synced %d files, err=%v; want one replacement", copied, err)
+	}
+	contents, err := os.ReadFile(destination)
+	if err != nil || string(contents) != "new verified backup" {
+		t.Fatalf("primary contents = %q, %v; want newer backup", contents, err)
+	}
+	if _, err := os.Stat(source); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("synced source remains: %v", err)
 	}
 }
 
