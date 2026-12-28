@@ -240,6 +240,34 @@ func TestLoadSecretsPreservesInvalidOperatorToken(t *testing.T) {
 	}
 }
 
+func TestGeneratedSecretsPreserveUnknownKeysAndComments(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secrets.yml")
+	contents := []byte("# operator-owned secret notes\nserver:\n  operator_note: keep-this-setting # keep this comment\n")
+	if err := os.WriteFile(path, contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secrets, err := loadSecrets(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if secrets.Unavailable || !ValidOperatorToken(secrets.Server.Token) {
+		t.Fatalf("generated secrets state = unavailable:%t token-valid:%t", secrets.Unavailable, ValidOperatorToken(secrets.Server.Token))
+	}
+	actual, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range [][]byte{
+		[]byte("# operator-owned secret notes"),
+		[]byte("operator_note: keep-this-setting"),
+		[]byte("# keep this comment"),
+	} {
+		if !bytes.Contains(actual, expected) {
+			t.Fatalf("generated secrets removed %q from secrets.yml: %s", expected, actual)
+		}
+	}
+}
+
 func TestLoadFileKeepsMalformedSecretsUnavailableWithoutScrubbingConfig(t *testing.T) {
 	directory := t.TempDir()
 	serverPath := filepath.Join(directory, "server.yml")

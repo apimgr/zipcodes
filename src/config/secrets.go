@@ -550,16 +550,22 @@ func writeSecretsAtomic(path string, secrets SecretsConfig) error {
 		return fmt.Errorf("resolve secrets.yml target: %w", err)
 	}
 	current, err := os.ReadFile(target)
+	var data []byte
 	if err == nil {
 		if _, parseErr := decodeSecretsConfig(current, path); parseErr != nil {
 			return fmt.Errorf("refuse to replace unparseable secrets.yml at line %d", secretsParseErrorLine(current))
 		}
+		data, err = mergeSecretsYAML(current, secrets)
+		if err != nil {
+			return fmt.Errorf("update secrets.yml values: %w", err)
+		}
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("read existing secrets.yml before update: %w", err)
-	}
-	data, err := marshalYAMLIndent(secrets)
-	if err != nil {
-		return err
+	} else {
+		data, err = marshalYAMLIndent(secrets)
+		if err != nil {
+			return err
+		}
 	}
 	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -595,6 +601,59 @@ func writeSecretsAtomic(path string, secrets SecretsConfig) error {
 	}
 	defer func() { _ = directory.Close() }()
 	return directory.Sync()
+}
+
+func mergeSecretsYAML(current []byte, secrets SecretsConfig) ([]byte, error) {
+	var document yaml.Node
+	if err := yaml.Unmarshal(current, &document); err != nil {
+		return nil, err
+	}
+	updatedData, err := yaml.Marshal(secrets)
+	if err != nil {
+		return nil, err
+	}
+	var updated yaml.Node
+	if err := yaml.Unmarshal(updatedData, &updated); err != nil {
+		return nil, err
+	}
+	if len(document.Content) != 1 || document.Content[0].Kind != yaml.MappingNode || len(updated.Content) != 1 || updated.Content[0].Kind != yaml.MappingNode {
+		return nil, errors.New("secrets document must be a YAML mapping")
+	}
+	if err := mergeSecretsYAMLMapping(document.Content[0], updated.Content[0]); err != nil {
+		return nil, err
+	}
+	return marshalYAMLIndent(&document)
+}
+
+func mergeSecretsYAMLMapping(current, updated *yaml.Node) error {
+	if current.Kind != yaml.MappingNode || updated.Kind != yaml.MappingNode {
+		return errors.New("secrets mapping has an invalid YAML node")
+	}
+	indices := make(map[string]int, len(current.Content)/2)
+	for index := 0; index+1 < len(current.Content); index += 2 {
+		indices[current.Content[index].Value] = index
+	}
+	for index := 0; index+1 < len(updated.Content); index += 2 {
+		key, value := updated.Content[index], updated.Content[index+1]
+		currentIndex, exists := indices[key.Value]
+		if !exists {
+			current.Content = append(current.Content, key, value)
+			continue
+		}
+		currentValue := current.Content[currentIndex+1]
+		if currentValue.Kind == yaml.MappingNode && value.Kind == yaml.MappingNode {
+			if err := mergeSecretsYAMLMapping(currentValue, value); err != nil {
+				return err
+			}
+			continue
+		}
+		replacement := *value
+		replacement.HeadComment = currentValue.HeadComment
+		replacement.LineComment = currentValue.LineComment
+		replacement.FootComment = currentValue.FootComment
+		current.Content[currentIndex+1] = &replacement
+	}
+	return nil
 }
 
 // RotateAtRestEncryptionKey atomically replaces the at-rest key and re-encrypts

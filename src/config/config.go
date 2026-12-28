@@ -2025,16 +2025,27 @@ func initializeRandomizedSchedules(cfg *ServerConfig, path string, persist bool)
 }
 
 func randomizedDailySchedule(weekly bool) (string, error) {
-	minuteOffset, err := rand.Int(rand.Reader, big.NewInt(180))
+	minuteOffset, err := rand.Int(rand.Reader, big.NewInt(177))
 	if err != nil {
 		return "", err
 	}
-	minuteOfDay := int(minuteOffset.Int64()) + 180
+	minuteOfDay := randomizedScheduleMinuteOfDay(int(minuteOffset.Int64()))
 	weekday := "*"
 	if weekly {
 		weekday = "0"
 	}
 	return fmt.Sprintf("%d %d * * %s", minuteOfDay%60, minuteOfDay/60, weekday), nil
+}
+
+func randomizedScheduleMinuteOfDay(index int) int {
+	switch {
+	case index < 59:
+		return 181 + index
+	case index < 118:
+		return 241 + index - 59
+	default:
+		return 301 + index - 118
+	}
 }
 
 func persistSettingInFile(path string, setting []string, value any, allowBaseSymlink bool) error {

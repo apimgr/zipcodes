@@ -405,6 +405,18 @@ func TestLoadFileRandomizesAndPersistsExternalUpdateSchedules(t *testing.T) {
 	}
 }
 
+func TestRandomizedScheduleMinuteOfDaySkipsLegacyFixedTimes(t *testing.T) {
+	for index := 0; index < 177; index++ {
+		minuteOfDay := randomizedScheduleMinuteOfDay(index)
+		if minuteOfDay < 181 || minuteOfDay > 359 {
+			t.Fatalf("randomized minute index %d produced out-of-window minute %d", index, minuteOfDay)
+		}
+		if minuteOfDay == 180 || minuteOfDay == 240 || minuteOfDay == 300 {
+			t.Fatalf("randomized minute index %d produced a fixed legacy time %d", index, minuteOfDay)
+		}
+	}
+}
+
 func TestLoadFileRandomizesLegacyScheduleInOwningDropIn(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "server.yml")
