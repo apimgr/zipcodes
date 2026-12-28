@@ -25,6 +25,65 @@ func TestCacheTableSelectQueryNamesColumnsExplicitly(t *testing.T) {
 	}
 }
 
+func TestCacheWriteThroughFailureInvalidatesAffectedTable(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		blockDelete   bool
+		wantDirty     bool
+		wantRows      int
+		wantMetadata  int
+	}{
+		{name: "invalidation succeeds", wantRows: 0, wantMetadata: 0},
+		{name: "invalidation fails", blockDelete: true, wantDirty: true, wantRows: 1, wantMetadata: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cache, err := sql.Open("sqlite", sqliteDSN(filepath.Join(t.TempDir(), "cache.db"), false))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := cache.Close(); err != nil {
+					t.Errorf("close cache database: %v", err)
+				}
+			}()
+			cache.SetMaxOpenConns(1)
+			for _, statement := range []string{
+				`CREATE TABLE zipcodes (zip_code INTEGER PRIMARY KEY, city TEXT NOT NULL)`,
+				`CREATE TABLE cache_meta (table_name TEXT PRIMARY KEY, synced_at INTEGER NOT NULL, watermark TEXT NOT NULL DEFAULT '')`,
+				`CREATE TRIGGER fail_cache_update BEFORE UPDATE ON zipcodes BEGIN SELECT RAISE(ABORT, 'injected cache update failure'); END`,
+				`INSERT INTO zipcodes(zip_code,city) VALUES(90210,'Cached City')`,
+				`INSERT INTO cache_meta(table_name,synced_at,watermark) VALUES('zipcodes',1,'')`,
+			} {
+				if _, err := cache.Exec(statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.blockDelete {
+				if _, err := cache.Exec(`CREATE TRIGGER fail_cache_invalidation BEFORE DELETE ON zipcodes BEGIN SELECT RAISE(ABORT, 'injected cache invalidation failure'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			mirror := &instrumentedSQLDB{cacheDB: cache, cacheWriteDB: cache}
+			mirror.applyCacheWrites(context.Background(), []cacheStatement{{query: `UPDATE zipcodes SET city=? WHERE zip_code=?`, args: []any{"Remote City", 90210}}})
+
+			var rows, metadata int
+			if err := cache.QueryRow(`SELECT COUNT(*) FROM zipcodes`).Scan(&rows); err != nil {
+				t.Fatal(err)
+			}
+			if err := cache.QueryRow(`SELECT COUNT(*) FROM cache_meta WHERE table_name='zipcodes'`).Scan(&metadata); err != nil {
+				t.Fatal(err)
+			}
+			if rows != test.wantRows || metadata != test.wantMetadata {
+				t.Fatalf("cache state rows=%d metadata=%d, want rows=%d metadata=%d", rows, metadata, test.wantRows, test.wantMetadata)
+			}
+			if mirror.cacheDirty != test.wantDirty {
+				t.Fatalf("cache dirty=%v, want %v", mirror.cacheDirty, test.wantDirty)
+			}
+		})
+	}
+}
+
 func TestMirrorStartupClearsInterruptedReconciliationState(t *testing.T) {
 	cachePath := filepath.Join(t.TempDir(), "cache.db")
 	openMirror := func() (*sql.DB, *instrumentedSQLDB) {
@@ -192,6 +251,19 @@ func TestRemoteSQLiteCacheReconcilesAndSupportsOfflineReads(t *testing.T) {
 	if decrypted, err := decryptMirrorSecret(encryptionKey, mirroredSecret); err != nil || decrypted != secretValue {
 		t.Fatalf("mirrored app secret decrypt result=%q error=%v", decrypted, err)
 	}
+	updatedSecret := strings.Repeat("B", 43) + "="
+	if err := remoteDB.SetAppSecret(generatedSecretNames[0], updatedSecret); err != nil {
+		t.Fatalf("update remote application secret: %v", err)
+	}
+	if err := remoteDB.conn.cacheWriteDB.QueryRow(`SELECT value FROM app_secrets WHERE name=?`, generatedSecretNames[0]).Scan(&mirroredSecret); err != nil {
+		t.Fatalf("read updated mirrored application secret: %v", err)
+	}
+	if !strings.HasPrefix(mirroredSecret, "enc:v1:") {
+		t.Fatalf("updated mirrored application secret is plaintext: %q", mirroredSecret)
+	}
+	if decrypted, err := decryptMirrorSecret(encryptionKey, mirroredSecret); err != nil || decrypted != updatedSecret {
+		t.Fatalf("updated mirrored application secret decrypt result=%q error=%v", decrypted, err)
+	}
 	got, err := remoteDB.SearchByZipCode(90210)
 	if err != nil || got == nil || got.City != "Old City" {
 		t.Fatalf("cached initial ZIP lookup = %#v, %v", got, err)
@@ -299,7 +371,7 @@ func TestRemoteSQLiteCacheReconcilesAndSupportsOfflineReads(t *testing.T) {
 	if err != nil || got == nil || got.City != "Offline City" {
 		t.Fatalf("offline cached ZIP lookup = %#v, %v", got, err)
 	}
-	if value, found, err := remoteDB.GetAppSecret("installation_secret"); err != nil || !found || value != secretValue {
+	if value, found, err := remoteDB.GetAppSecret("installation_secret"); err != nil || !found || value != updatedSecret {
 		t.Fatalf("offline app secret = %q found=%v error=%v", value, found, err)
 	}
 	projectSecrets, err := remoteDB.InitializeProjectSecrets()

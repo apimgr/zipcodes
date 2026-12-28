@@ -27,6 +27,8 @@ type cacheStatement struct {
 
 var cacheQueryTablePattern = regexp.MustCompile(`(?i)\b(?:FROM|JOIN)\s+[\x22\x60\[]?(?:srv_)?([a-z_][a-z0-9_]*)`)
 
+var cacheWriteTablePattern = regexp.MustCompile(`(?i)^\s*(?:INSERT\s+(?:OR\s+[A-Z]+\s+)?INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM)\s+[\x22\x60\[]?(?:srv_)?([a-z_][a-z0-9_]*)`)
+
 var uncachedRemoteTables = map[string]struct{}{
 	"rate_limit_counters": {},
 	"rate_limits":         {},
@@ -919,6 +921,21 @@ func (db *instrumentedSQLDB) applyCacheWrites(ctx context.Context, statements []
 	if len(statements) == 0 {
 		return
 	}
+	for _, statement := range statements {
+		match := cacheWriteTablePattern.FindStringSubmatch(statement.query)
+		if len(match) == 2 && strings.EqualFold(strings.TrimPrefix(match[1], "srv_"), "app_secrets") {
+			if err := db.syncCache(ctx); err == nil {
+				return
+			} else {
+				_ = db.invalidateCacheWriteTables(ctx, statements)
+				db.markCacheDirty()
+				db.noteRemoteFailure(err)
+				db.reportRuntimeFailure(err)
+				log.Print("WARN database cache write-through failed; cached reads are bypassed until synchronization succeeds")
+				return
+			}
+		}
+	}
 	db.cacheMu.RLock()
 	cacheDB, cacheWriteDB, dirty := db.cacheDB, db.cacheWriteDB, db.cacheDirty
 	db.cacheMu.RUnlock()
@@ -953,9 +970,53 @@ func (db *instrumentedSQLDB) applyCacheWrites(ctx context.Context, statements []
 		if transaction != nil {
 			_ = transaction.Rollback()
 		}
-		db.markCacheDirty()
+		if invalidateErr := db.invalidateCacheWriteTables(ctx, statements); invalidateErr != nil {
+			db.markCacheDirty()
+		}
 		log.Print("WARN database cache write-through failed; cached reads are bypassed until synchronization succeeds")
 	}
+}
+
+func (db *instrumentedSQLDB) invalidateCacheWriteTables(ctx context.Context, statements []cacheStatement) error {
+	tables := make(map[string]struct{}, len(statements))
+	for _, statement := range statements {
+		match := cacheWriteTablePattern.FindStringSubmatch(statement.query)
+		if len(match) != 2 {
+			return errors.New("could not identify a table for cache write invalidation")
+		}
+		table := strings.TrimPrefix(strings.ToLower(match[1]), "srv_")
+		if !remoteCacheTableIncluded(table) {
+			continue
+		}
+		tables[table] = struct{}{}
+	}
+	if len(tables) == 0 {
+		return errors.New("cache write invalidation found no mirrored tables")
+	}
+
+	db.cacheSyncMu.Lock()
+	defer db.cacheSyncMu.Unlock()
+	if db.isDegraded() {
+		return errors.New("cannot invalidate the mirror while it is serving degraded writes")
+	}
+	transaction, err := db.cacheWriteDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin cache invalidation: %w", err)
+	}
+	for table := range tables {
+		if _, err := transaction.ExecContext(ctx, `DELETE FROM `+quoteSQLiteIdentifier(table)); err != nil {
+			_ = transaction.Rollback()
+			return fmt.Errorf("invalidate cached table %s: %w", table, err)
+		}
+		if _, err := transaction.ExecContext(ctx, `DELETE FROM cache_meta WHERE table_name=?`, table); err != nil {
+			_ = transaction.Rollback()
+			return fmt.Errorf("invalidate cache metadata for %s: %w", table, err)
+		}
+	}
+	if err := transaction.Commit(); err != nil {
+		return fmt.Errorf("commit cache invalidation: %w", err)
+	}
+	return nil
 }
 
 type cacheTableSchema struct {
