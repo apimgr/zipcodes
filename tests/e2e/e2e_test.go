@@ -827,6 +827,31 @@ func TestTier3SubmitLockBlocksRepeatedFormSubmission(t *testing.T) {
 func TestTier2NoJavaScriptContactReviewAndEdit(t *testing.T) {
 	ctx, cancel := newBrowser(t, true)
 	defer cancel()
+	if err := chromedp.Run(ctx, chromedp.EmulateViewport(780, 812)); err != nil {
+		t.Fatal(err)
+	}
+	type observedRequest struct {
+		method string
+		url    string
+	}
+	requests := make(chan observedRequest, 64)
+	chromedp.ListenTarget(ctx, func(event any) {
+		request, ok := event.(*network.EventRequestWillBeSent)
+		if !ok {
+			return
+		}
+		parsed, err := url.Parse(request.Request.URL)
+		if err != nil || parsed.Path != "/server/contact" {
+			return
+		}
+		select {
+		case requests <- observedRequest{method: request.Request.Method, url: request.Request.URL}:
+		default:
+		}
+	})
+	if err := chromedp.Run(ctx, network.Enable()); err != nil {
+		t.Fatal(err)
+	}
 	base := baseURL(t)
 	var initial string
 	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/server/contact?type=abuse"), chromedp.WaitReady("body", chromedp.ByQuery), chromedp.OuterHTML("html", &initial)); err != nil {
@@ -867,8 +892,22 @@ func TestTier2NoJavaScriptContactReviewAndEdit(t *testing.T) {
 		t.Fatal("contact review repeated the CAPTCHA instead of carrying the signed review token")
 	}
 	var edited string
-	if err := chromedp.Run(ctx, chromedp.Click(`#contact-edit button[type="submit"]`), chromedp.Sleep(250*time.Millisecond), chromedp.OuterHTML("html", &edited)); err != nil {
+	for len(requests) > 0 {
+		<-requests
+	}
+	if err := chromedp.Run(ctx,
+		chromedp.Click(`#contact-edit button[type="submit"]`),
+		chromedp.Sleep(250*time.Millisecond),
+		chromedp.OuterHTML("html", &edited),
+	); err != nil {
 		t.Fatal(err)
+	}
+	var editRequests []observedRequest
+	for len(requests) > 0 {
+		editRequests = append(editRequests, <-requests)
+	}
+	if len(editRequests) == 0 || editRequests[len(editRequests)-1].method != http.MethodPost {
+		t.Fatalf("no-JS contact Edit request = %#v, want POST /server/contact", editRequests)
 	}
 	for _, expected := range []string{`id="edit-name"`, `E2E Reporter</textarea>`, `id="edit-message"`, `E2E report details</textarea>`, `name="captcha_answer"`} {
 		if !strings.Contains(edited, expected) {
