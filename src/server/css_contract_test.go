@@ -474,6 +474,7 @@ func TestCSSRejectsElementMovementInHoverOrFocusRules(t *testing.T) {
 		want     bool
 	}{
 		{property: "transform", selector: ".btn:hover", want: true},
+		{property: "-webkit-transform", selector: ".btn:hover", want: true},
 		{property: "translate", selector: ".btn:focus-visible", want: true},
 		{property: "top", selector: ".btn:hover", want: true},
 		{property: "inset-block-start", selector: ".btn:focus-visible", want: true},
@@ -919,6 +920,9 @@ func cssMovesElementOnHoverOrFocus(propertyName, selector string) bool {
 	selector = strings.ToLower(selector)
 	if !strings.Contains(selector, ":hover") && !strings.Contains(selector, ":focus") {
 		return false
+	}
+	for _, prefix := range []string{"-webkit-", "-moz-", "-ms-", "-o-"} {
+		propertyName = strings.TrimPrefix(propertyName, prefix)
 	}
 	switch propertyName {
 	case "transform", "translate", "top", "right", "bottom", "left", "inset", "inset-block", "inset-block-start", "inset-block-end", "inset-inline", "inset-inline-start", "inset-inline-end", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left", "margin-block", "margin-block-start", "margin-block-end", "margin-inline", "margin-inline-start", "margin-inline-end":
