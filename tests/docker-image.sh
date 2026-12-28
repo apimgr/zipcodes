@@ -34,7 +34,15 @@ fi
 
 project_dir=$(git rev-parse --show-toplevel)
 project_name=$(basename "$project_dir")
-project_org=$(basename "$(dirname "$project_dir")")
+project_org=$(sed -n 's/^project_org:[[:space:]]*//p' "$project_dir/IDEA.md" | head -n1 | tr -d '[:space:]')
+if [ -z "$project_org" ]; then
+  remote_path=$(git -C "$project_dir" remote get-url origin 2>/dev/null | sed -E 's|^[^:]+://[^/]+/||; s|^[^@]+@[^:]+:||; s|\.git$||')
+  if [ -n "$remote_path" ]; then
+    project_org=$(basename "$(dirname "$remote_path")")
+  else
+    project_org=$(basename "$(dirname "$project_dir")")
+  fi
+fi
 image=$1
 echo "Validating Docker image with harness version ${VERSION}..."
 docker_timeout=${DOCKER_TIMEOUT:-3600}
@@ -59,7 +67,7 @@ label_checker="$project_name-$(random_suffix)"
 labels=$(docker image inspect --format '{{json .Config.Labels}}' "$image")
 # The quoted jq program is passed literally to the container's jq process.
 # shellcheck disable=SC2016
-printf '%s\n' "$labels" | timeout -k 30 120 docker run --rm --no-healthcheck --interactive --name "$label_checker" \
+if ! printf '%s\n' "$labels" | timeout -k 30 120 docker run --rm --no-healthcheck --interactive --name "$label_checker" \
   --memory=512m --cpus=1 --cpu-shares=256 \
   --entrypoint jq casjaysdev/go:latest -e \
   --arg project "$project_name" \
@@ -83,7 +91,10 @@ printf '%s\n' "$labels" | timeout -k 30 120 docker run --rm --no-healthcheck --i
    ."org.opencontainers.image.source" == $repo and
    ."org.opencontainers.image.documentation" == $repo and
    ."org.opencontainers.image.vcs-type" == "Git" and
-   ."com.github.containers.toolbox" == "false"' >/dev/null
+   ."com.github.containers.toolbox" == "false"' >/dev/null; then
+  echo "ERROR: Docker image labels do not match IDEA.md identity for ${project_org}/${project_name}" >&2
+  exit 1
+fi
 
 tools_checker="$project_name-$(random_suffix)"
 # This script is intentionally passed literally to the container shell.

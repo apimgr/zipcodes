@@ -165,11 +165,13 @@ func TestLiteralTranslationReferencesExistInEnglish(t *testing.T) {
 			}
 			key, err := strconv.Unquote(literal.Value)
 			if err != nil {
-				t.Errorf("%s: invalid translation key literal: %v", path, err)
+				position := fileSet.Position(literal.Pos())
+				t.Errorf("%s: translation-reference: invalid key literal: %v", position, err)
 				return true
 			}
 			if plural && lookupPlural("en", key, "other") == "" || !plural && lookup("en", key) == "" {
-				t.Errorf("%s: translation key %q is missing from en.json", path, key)
+				position := fileSet.Position(literal.Pos())
+				t.Error(translationReferenceDiagnostic(position.Filename, position.Line, key))
 			}
 			return true
 		})
@@ -197,10 +199,11 @@ func TestLiteralTranslationReferencesExistInEnglish(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			for _, match := range scan.pattern.FindAllSubmatch(content, -1) {
-				key := string(match[1])
+			for _, match := range scan.pattern.FindAllSubmatchIndex(content, -1) {
+				key := string(content[match[2]:match[3]])
 				if lookup("en", key) == "" {
-					t.Errorf("%s: translation key %q is missing from en.json", path, key)
+					line := strings.Count(string(content[:match[0]]), "\n") + 1
+					t.Error(translationReferenceDiagnostic(path, line, key))
 				}
 			}
 			return nil
@@ -209,6 +212,10 @@ func TestLiteralTranslationReferencesExistInEnglish(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+func translationReferenceDiagnostic(path string, line int, key string) string {
+	return fmt.Sprintf("%s:%d: translation-reference: key %q is missing from en.json", path, line, key)
 }
 
 func TestTranslationReferencePatterns(t *testing.T) {
@@ -230,6 +237,10 @@ func TestTranslationReferencePatterns(t *testing.T) {
 	}
 	if matches := javascriptTranslationKeyPattern.FindAllStringSubmatch(`document.querySelector("main")`, -1); len(matches) != 0 {
 		t.Fatalf("DOM selector was classified as a translation reference: %v", matches)
+	}
+	diagnostic := translationReferenceDiagnostic("template/page.tmpl", 7, "missing.key")
+	if diagnostic != `template/page.tmpl:7: translation-reference: key "missing.key" is missing from en.json` {
+		t.Fatalf("translation diagnostic = %q", diagnostic)
 	}
 }
 

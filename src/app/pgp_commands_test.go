@@ -314,6 +314,36 @@ func TestProjectPGPRotationRecoveryRollsBackWithoutReports(t *testing.T) {
 	}
 }
 
+func TestProjectPGPRotationRecoveryRejectsMalformedStagedPublicKey(t *testing.T) {
+	db, securityDir, cfg, secret := newPGPCommandTestState(t)
+	if err := runPGPAction([]string{"generate"}, securityDir, db, secret, cfg); err != nil {
+		t.Fatal(err)
+	}
+	publicPath := filepath.Join(securityDir, "pgp.pub.asc")
+	privatePath := filepath.Join(securityDir, "pgp.priv.asc.enc")
+	oldPublic, err := os.ReadFile(publicPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldPrivate, err := os.ReadFile(privatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stagedPublicPath := publicPath + ".new"
+	if err := writePrivateModeFile(stagedPublicPath, []byte("not an OpenPGP public key\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverProjectPGPRotation(context.Background(), cfg, securityDir, db, secret); err == nil {
+		t.Fatal("malformed staged public key was accepted")
+	}
+	for path, want := range map[string][]byte{publicPath: oldPublic, privatePath: oldPrivate, stagedPublicPath: []byte("not an OpenPGP public key\n")} {
+		got, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("recovery changed %s: err=%v", filepath.Base(path), err)
+		}
+	}
+}
+
 func TestProjectPGPRotationRecoveryUsesDatabaseMarkerWithoutReports(t *testing.T) {
 	db, securityDir, cfg, secret := newPGPCommandTestState(t)
 	if err := runPGPAction([]string{"generate"}, securityDir, db, secret, cfg); err != nil {

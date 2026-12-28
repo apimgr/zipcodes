@@ -1395,8 +1395,123 @@ func validCSSPropertyDirection(property, value string) bool {
 		strings.Contains(property, "bottom-left-radius") || strings.Contains(property, "bottom-right-radius") {
 		return false
 	}
+	if property == "margin" || property == "padding" || property == "border-width" || property == "border-style" || property == "border-color" {
+		values := splitCSSShorthandValues(value)
+		return len(values) <= 3 || len(values) != 4 || strings.EqualFold(values[1], values[3])
+	}
+	if property == "border-radius" && !symmetricCSSRadius(value) {
+		return false
+	}
 	if (property == "text-align" || property == "float" || property == "clear") && (strings.TrimSpace(strings.ToLower(value)) == "left" || strings.TrimSpace(strings.ToLower(value)) == "right") {
 		return false
+	}
+	return true
+}
+
+func splitCSSShorthandValues(value string) []string {
+	values := make([]string, 0, 4)
+	start, depth := -1, 0
+	var quote byte
+	escaped := false
+	for index := 0; index <= len(value); index++ {
+		var current byte
+		if index < len(value) {
+			current = value[index]
+		}
+		if quote != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if current == '\\' {
+				escaped = true
+				continue
+			}
+			if current == quote {
+				quote = 0
+			}
+			continue
+		}
+		if current == '\'' || current == '"' {
+			quote = current
+			if start < 0 {
+				start = index
+			}
+			continue
+		}
+		switch current {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		}
+		if (index == len(value) || current == ' ' || current == '\t' || current == '\n' || current == '\r') && depth == 0 {
+			if start >= 0 {
+				values = append(values, strings.TrimSpace(value[start:index]))
+				start = -1
+			}
+			continue
+		}
+		if start < 0 {
+			start = index
+		}
+	}
+	return values
+}
+
+func symmetricCSSRadius(value string) bool {
+	groups := make([]string, 0, 2)
+	start, depth := 0, 0
+	var quote byte
+	escaped := false
+	for index := 0; index <= len(value); index++ {
+		var current byte
+		if index < len(value) {
+			current = value[index]
+		}
+		if quote != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if current == '\\' {
+				escaped = true
+				continue
+			}
+			if current == quote {
+				quote = 0
+			}
+			continue
+		}
+		if current == '\'' || current == '"' {
+			quote = current
+			continue
+		}
+		if current == '(' {
+			depth++
+		} else if current == ')' && depth > 0 {
+			depth--
+		}
+		if (current == '/' || index == len(value)) && depth == 0 {
+			groups = append(groups, strings.TrimSpace(value[start:index]))
+			start = index + 1
+		}
+	}
+	if len(groups) == 0 || len(groups) > 2 {
+		return false
+	}
+	for _, group := range groups {
+		values := splitCSSShorthandValues(group)
+		if len(values) == 0 || len(values) > 4 {
+			return false
+		}
+		for _, value := range values[1:] {
+			if !strings.EqualFold(values[0], value) {
+				return false
+			}
+		}
 	}
 	return true
 }
@@ -1443,6 +1558,30 @@ var cssVarOrEnv = regexp.MustCompile(`(?i)(?:var|env)\([^)]*\)`)
 func hasUnboundTokenValue(value string) bool {
 	withoutFunctions := cssVarOrEnv.ReplaceAllString(strings.TrimSpace(value), "")
 	return cssDimension.MatchString(withoutFunctions)
+}
+
+func TestCSSAsymmetricPhysicalShorthandsAreRejected(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		property string
+		value    string
+		want     bool
+	}{
+		{name: "margin asymmetric left and right", property: "margin", value: "1rem 2rem 3rem 4rem"},
+		{name: "padding asymmetric left and right", property: "padding", value: "1rem 2rem 3rem 4rem"},
+		{name: "border width asymmetric left and right", property: "border-width", value: "1px 2px 3px 4px"},
+		{name: "border color asymmetric left and right", property: "border-color", value: "red blue red green"},
+		{name: "border radius asymmetric corners", property: "border-radius", value: "var(--radius-sm) var(--radius-lg)"},
+		{name: "margin symmetric shorthand", property: "margin", value: "1rem 2rem 3rem 2rem", want: true},
+		{name: "padding symmetric two-value shorthand", property: "padding", value: "var(--space-2) var(--space-4)", want: true},
+		{name: "border radius uniform ellipse", property: "border-radius", value: "4px / 8px", want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := validCSSPropertyDirection(test.property, test.value); got != test.want {
+				t.Errorf("validCSSPropertyDirection(%q, %q) = %t, want %t", test.property, test.value, got, test.want)
+			}
+		})
+	}
 }
 
 func hasUnboundCSSDimension(value string) bool {
