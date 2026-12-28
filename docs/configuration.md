@@ -259,6 +259,20 @@ The key, type, default, restart behavior, and purpose below follow the canonical
 | `log.security.type` | string | `fail2ban` | No | Security log format |
 | `log.debug.enabled` | boolean | `false` | No | Debug log has an enabled flag since it's for troubleshooting only |
 | `log.debug.type` | string | `text` | No | Debug log format |
+| `log.protocol.tor.daemon.file` | basename | `tor.log` | No | Tor daemon protocol log inside `log.dir`; the stream uses shared rotation and retention |
+| `log.protocol.tor.daemon.type` | `text` | `text` | No | Tor daemon log format |
+| `log.protocol.tor.access.file` | basename | `tor-access.log` | No | Tor hidden-service request outcomes, distinct from ordinary HTTP access logs |
+| `log.protocol.tor.access.type` | `text` | `text` | No | Tor hidden-service access record format |
+| `log.protocol.tor.error.file` | basename | `tor-error.log` | No | Failed Tor hidden-service requests |
+| `log.protocol.tor.error.type` | `text` | `text` | No | Tor hidden-service error record format |
+| `log.protocol.i2p.daemon.file` | basename | `i2pd.log` | No | i2pd daemon protocol log inside `log.dir`; the stream uses shared rotation and retention |
+| `log.protocol.i2p.daemon.type` | `text` | `text` | No | i2pd daemon log format |
+| `log.protocol.i2p.access.file` | basename | `i2pd-access.log` | No | I2P destination request outcomes, distinct from ordinary HTTP access logs |
+| `log.protocol.i2p.access.type` | `text` | `text` | No | I2P destination access record format |
+| `log.protocol.i2p.error.file` | basename | `i2pd-error.log` | No | Failed I2P destination requests |
+| `log.protocol.i2p.error.type` | `text` | `text` | No | I2P destination error record format |
+| `log.protocol.email.delivery.file` | basename | `mail.log` | No | SMTP connection checks and mail delivery outcomes; recipient and message contents are not written |
+| `log.protocol.email.delivery.type` | `text` | `text` | No | SMTP delivery record format |
 | `log.syslog.enabled` | boolean | `false` | No | requires a valid address when enabled |
 | `log.syslog.forward_debug` | boolean | `false` | No | true also forwards the debug stream to this sink only |
 | `log.syslog.address` | string | `""` | No | Syslog target: `host`, `host:port` (an IPv6 literal in brackets, `[::1]:514`) or an absolute Unix socket path; a missing port takes the default of `log.syslog.transport` (UDP and TCP 514, TLS 6514); empty = no syslog |
