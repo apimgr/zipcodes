@@ -928,6 +928,8 @@ func cssRulesetViolations(layer, selector string) []string {
 	var violations []string
 	if layer == "" {
 		violations = append(violations, fmt.Sprintf("has rule outside a cascade layer (selector %q)", selector))
+	} else if !validCSSLayer(layer) {
+		violations = append(violations, fmt.Sprintf("uses undocumented cascade layer %q (selector %q)", layer, selector))
 	}
 	if containsCSSIDSelector(selector) {
 		violations = append(violations, fmt.Sprintf("uses an ID selector %q", selector))
@@ -947,6 +949,15 @@ func cssRulesetViolations(layer, selector string) []string {
 		}
 	}
 	return violations
+}
+
+func validCSSLayer(layer string) bool {
+	switch layer {
+	case "reset", "tokens", "base", "components", "pages", "utilities":
+		return true
+	default:
+		return false
+	}
 }
 
 func containsCSSIDSelector(selector string) bool {
@@ -996,6 +1007,7 @@ func TestCSSRulesetGateChecksEmptyRules(t *testing.T) {
 		want     int
 	}{
 		{name: "empty unlayered rule", selector: ".empty", want: 1},
+		{name: "empty undocumented layer", layer: "overrides", selector: ".empty", want: 1},
 		{name: "empty ID rule", layer: "base", selector: "#empty", want: 1},
 		{name: "functional ID rule", layer: "base", selector: ".item:not(#empty)", want: 1},
 		{name: "hash in attribute string", layer: "base", selector: `[href="#section"]`},
