@@ -56240,6 +56240,7 @@ make docker
 - [ ] Frontend is fully functional (not just display)
 - [ ] Every CRUD operation the product defines in IDEA.md works from both frontend and API
 - [ ] No orphan routes (a frontend-only or API-only route that is not a documented exception)
+- [ ] Project-defined API and page/action routes come only from their matching IDEA.md inventories; examples in AI.md do not create product routes. Route audits verify inventory parity, frontend/API pairing, and declared client responses: browser HTML/JSON, text-browser no-JS HTML, HTTP-tool text, CLI JSON, and explicit Accept/.txt formats.
 - [ ] Routes follow scope rules (`/server/`, `/api/{api_version}/*`)
 
 ### REST API (`/api/{api_version}/`)
