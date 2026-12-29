@@ -449,7 +449,12 @@ func TestLoadFileRandomizesLegacyScheduleInOwningDropIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(dropIn), "0 3 * * 0") || !strings.Contains(string(dropIn), cfg.Server.Scheduler.Tasks["geoip_update"].Schedule) {
+	dropInValues, err := decodeYAMLMap(dropIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	persistedSchedule, exists := getPath(dropInValues, []string{"scheduler", "geoip_update", "schedule"})
+	if !exists || persistedSchedule != cfg.Server.Scheduler.Tasks["geoip_update"].Schedule {
 		t.Fatalf("drop-in did not persist its randomized schedule: %s", dropIn)
 	}
 	if got := cfg.Server.Scheduler.Tasks["blocklist_update"].Schedule; got != "15 4 * * *" {
