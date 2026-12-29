@@ -27,6 +27,13 @@ Purpose:
 - Browser pages are server-rendered, mobile-first, accessible, and work without JavaScript for core flows.
 - Run required tests and lint through the session wrapper, use `.git/COMMIT_MESS`, and commit through `gitcommit --dir {project_dir} all`.
 
+## Before ANY Code Change
+
+1. Read the relevant complete PART in AI.md and check cross-references.
+2. Inventory the whole topic across code, tests, docs, config, i18n, templates, CI, Makefiles, rule files, IDEA.md, TODO.AI.md, and AI.md; read every hit and classify it.
+3. Update every place that states the rule, then search again and verify the named keys, files, routes, tables, and ordering against their definitions.
+4. Follow AI.md exactly; never guess, skip a required step, or claim validation that was not run.
+
 ## References
 
 - Product scope and routes: `IDEA.md`.

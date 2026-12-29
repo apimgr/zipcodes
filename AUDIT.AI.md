@@ -14,7 +14,7 @@ Started: 2026-12-02
 ## Pass 6: Startup and Notifications
 
 - [x] PART8 root-mode startup ignored failures closing and removing the backup-directory write probe; both cleanup failures now produce warnings, with a regression. Wrapped `go test ./src/app -count=1` and `golangci-lint run ./src/app ./src/config` pass.
-- [x] PART17 MIME attachment filenames could produce a header line over 998 octets; attachment output now validates the RFC line limit, with a regression. Default SMTP candidates now use the resolved configured FQDN. Wrapped `go test ./src/notifications -count=1` and `golangci-lint run ./src/notifications` pass.
+- [x] PART17 MIME attachment filenames could produce a header line over 998 octets; attachment output now validates the RFC line limit, with a regression. Default SMTP candidates now use the resolved configured FQDN. Wrapped notification package tests and lint pass; the source package now uses the singular `src/notification` path required by PART 3.
 
 ## Pass 7: Read-Only Configuration
 
@@ -33,3 +33,28 @@ Started: 2026-12-02
 ## Pass 10: Rate-Limit Audit Authority
 
 - [x] PART11 `RecordRateLimitHit` inserted rows directly into `audit_log`, bypassing authoritative `audit.log`. It now uses the file-first audit API; regression verifies the authoritative event, linked mirror ID, and raw identity redaction. Server callers report append failures without exposing details. Database/server tests and lint pass.
+
+## Pass 11: Handle-Based Private Directory Repair
+
+- [ ] PART8 required permission repair on the opened path handle when another process could swap a path. Private-directory repair used path-based chmod/ACL operations. It now opens and verifies the directory handle and applies Unix modes or Windows ACLs to that handle; path-replacement and wrong-type regressions were added. Primary validation remains pending.
+- [ ] PART8 every-start ownership repair stopped startup whenever `chown` failed on a managed non-backup path, despite the Symlinked App Paths rule requiring one warning and continued use when a target cannot be changed (unless a private path remains exposed). It now warns once per entry and continues mode repair; a root-only regression covers the fallback. Primary validation and commit remain pending. The separate path-swap issue remains: general startup repair still uses path-based `chown`/`chmod` after inspection.
+- [ ] PART8 updater path helpers swallowed symlink resolution failures and fell back to unresolved paths. `directory()` and `pendingHintPath()` now return errors, and callers propagate them; staging marker and pending-hint file paths also resolve final symlinks. Loop and selected-target regressions were added. Primary validation and commit remain pending; audit remaining update consumers for direct path construction.
+
+## Pass 12: Loader Compliance
+
+- [ ] PART0's required loader template includes a `Before ANY Code Change` checklist with the topic-inventory requirement. Root `CLAUDE.md` and its identical `AGENTS.md` omitted this section. Added matching concise checklists to both; primary validation and final loader audit remain pending.
+
+## Pass 13: Source Directory Naming
+
+- [ ] PART3 permits singular source directory names, with only `src/paths/` and `src/server/metrics/` exceptions. The route registry was under unexcepted `src/routes/`; moved it to `src/route/` and updated package/import references. Primary validation remains pending.
+- [ ] The same PART3 rule also covered unexcepted `src/notifications/` and `src/utils/`; moved them to `src/notification/` and `src/util/`, updated package declarations, and synchronized internal notification imports. Primary validation remains pending.
+
+## Pass 5: Required Startup Paths
+
+- [ ] PART8 Path Checks and Directory Validation require app-owned directory targets to resolve and have the expected type; only `{backup_dir}` is allowed to fall back. Startup previously retained unresolved log/cache paths and degraded when their directory creation failed. It now resolves and type-checks both targets and reports startup errors with the path; helper regressions cover wrong-type, missing and dangling targets. Primary validation remains pending.
+
+## Pass 5: Updater Staging Path
+
+- [ ] PART8 Symlinked App Paths allows every app-owned directory, including `{data_dir}/update/`, to be an operator-selected symlink. The updater previously rejected that directory link. Update installer/pending paths now resolve data and staging targets and preserve the link; the regression verifies target writes and link preservation. Primary validation remains pending.
+- [ ] PART2/22 updater staging ignored a staged-binary read error while computing `zipcodes.sha256`, permitting a checksum of empty bytes to be persisted. Stage now uses the existing error-returning `hashFile` helper and aborts before writing checksum metadata; the missing-file regression asserts the read error. Primary validation and commit remain pending.
+- [ ] PART2/22 updater staging ignored a staged-binary read error while computing `zipcodes.sha256`, permitting a checksum of empty bytes to be persisted. `hashFile` now returns the error and Stage aborts before writing checksum metadata; the regression checks missing-file failure. Primary validation and commit remain pending.
