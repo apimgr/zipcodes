@@ -805,7 +805,6 @@ func cssRelativeLuminance(color cssRGB) float64 {
 
 func checkCSSLayerAndForbiddenPatterns(t *testing.T) {
 	t.Helper()
-	order := "@layer reset, tokens, base, components, pages, utilities;"
 	reducedMotionBlocks := 0
 	printBlocks := 0
 	reducedMotionLocations := make([]string, 0, 1)
@@ -817,13 +816,12 @@ func checkCSSLayerAndForbiddenPatterns(t *testing.T) {
 		if entry.IsDir() || path.Ext(name) != ".css" {
 			return nil
 		}
-		if !allowedHandwrittenStylesheet(name) {
-			t.Errorf("%s is not an allowed hand-written stylesheet", name)
-			return nil
-		}
 		data, err := staticFiles.ReadFile(name)
 		if err != nil {
 			return err
+		}
+		for _, violation := range cssStylesheetHeaderViolations(name, data) {
+			t.Errorf("%s:%d %s", name, violation.line, violation.message)
 		}
 		content := string(data)
 		parser := css.NewParser(parse.NewInput(bytes.NewReader(data)), false)
@@ -848,13 +846,6 @@ func checkCSSLayerAndForbiddenPatterns(t *testing.T) {
 				reducedMotionLocations = append(reducedMotionLocations, location)
 			}
 		}
-		if path.Base(name) == "common.css" {
-			if !strings.HasPrefix(strings.TrimSpace(content), order) || strings.Count(content, order) != 1 {
-				t.Errorf("%s:1 must declare the canonical layer order once at the top", name)
-			}
-		} else if !strings.HasPrefix(strings.TrimSpace(content), "@layer ") {
-			t.Errorf("%s:1 must start with a cascade layer", name)
-		}
 		if match := forbiddenCSSVisualPattern.FindStringIndex(content); match != nil {
 			t.Errorf("%s:%d contains forbidden CSS %q", name, sourceLine(data, match[0]), strings.TrimSpace(content[match[0]:match[1]]))
 		}
@@ -869,6 +860,71 @@ func checkCSSLayerAndForbiddenPatterns(t *testing.T) {
 	}
 	if printBlocks != 1 {
 		t.Errorf("print CSS rule at %s: found %d blocks, want exactly one", strings.Join(printLocations, ", "), printBlocks)
+	}
+}
+
+func cssStylesheetHeaderViolations(name string, source []byte) []cssMediaViolation {
+	violations := make([]cssMediaViolation, 0, 2)
+	if !allowedHandwrittenStylesheet(name) {
+		violations = append(violations, cssMediaViolation{
+			line:    1,
+			message: "stylesheet filename is outside the documented hand-written file list",
+		})
+	}
+	content := strings.TrimSpace(string(source))
+	if path.Base(name) != "common.css" {
+		if !strings.HasPrefix(content, "@layer ") {
+			violations = append(violations, cssMediaViolation{
+				line:    1,
+				message: "stylesheet must start with a cascade layer",
+			})
+		}
+		return violations
+	}
+
+	order := "@layer reset, tokens, base, components, pages, utilities;"
+	if !strings.HasPrefix(content, order) || strings.Count(content, order) != 1 {
+		line := 1
+		first := strings.Index(string(source), order)
+		if first >= 0 {
+			second := strings.Index(string(source[first+len(order):]), order)
+			if second >= 0 {
+				line = sourceLine(source, first+len(order)+second)
+			}
+		}
+		violations = append(violations, cssMediaViolation{
+			line:    line,
+			message: "common.css must declare the canonical layer order exactly once at the top",
+		})
+	}
+	return violations
+}
+
+func TestCSSStylesheetHeaderViolationsIncludeSourceLocation(t *testing.T) {
+	order := "@layer reset, tokens, base, components, pages, utilities;"
+	for _, test := range []struct {
+		name     string
+		source   string
+		wantLine int
+		wantRule string
+	}{
+		{name: "static/css/nested/public.css", source: "@layer pages {}\n", wantLine: 1, wantRule: "filename"},
+		{name: "static/css/public.css", source: ".page {}\n", wantLine: 1, wantRule: "start with a cascade layer"},
+		{name: "static/css/common.css", source: order + "\n" + order + "\n", wantLine: 2, wantRule: "exactly once at the top"},
+		{name: "static/css/common.css", source: order + "\n@layer base {}\n"},
+	} {
+		t.Run(test.name+"/"+test.wantRule, func(t *testing.T) {
+			violations := cssStylesheetHeaderViolations(test.name, []byte(test.source))
+			if test.wantRule == "" {
+				if len(violations) != 0 {
+					t.Fatalf("cssStylesheetHeaderViolations() = %+v, want no violations", violations)
+				}
+				return
+			}
+			if len(violations) != 1 || violations[0].line != test.wantLine || !strings.Contains(violations[0].message, test.wantRule) {
+				t.Fatalf("cssStylesheetHeaderViolations() = %+v, want line %d rule %q", violations, test.wantLine, test.wantRule)
+			}
+		})
 	}
 }
 

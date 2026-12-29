@@ -108,6 +108,9 @@ func SecureStartupPaths(configDir, dataDir string, systemMode bool, serviceName 
 }
 
 func secureStartupPaths(configDir, dataDir string, systemMode bool, serviceName string, ownedRoots []string) error {
+	if err := secureContainerStartupParents(configDir, dataDir, systemMode, IsContainer()); err != nil {
+		return err
+	}
 	resolvedRoots := make([]string, 0, 2)
 	for _, root := range []string{configDir, dataDir} {
 		resolved, err := ensureStartupDirectory(root, ownedRoots)
@@ -195,6 +198,60 @@ func secureStartupPaths(configDir, dataDir string, systemMode bool, serviceName 
 	}
 	if err := secureOptionalPrivateAssetTree(filepath.Join(dataDir, "assets"), systemMode, serviceName, ownedRoots); err != nil {
 		return fmt.Errorf("secure private branding assets: %w", err)
+	}
+	return nil
+}
+
+func secureContainerStartupParents(configDir, dataDir string, systemMode, container bool) error {
+	if !systemMode || !container {
+		return nil
+	}
+	seen := make(map[string]struct{}, 2)
+	for _, appPath := range []string{configDir, dataDir} {
+		root := containerBaseDirectory(appPath)
+		if root == "" {
+			continue
+		}
+		if _, ok := seen[root]; ok {
+			continue
+		}
+		seen[root] = struct{}{}
+		if err := ensureContainerBaseDirectory(root); err != nil {
+			return fmt.Errorf("secure container path root %s: %w", root, err)
+		}
+	}
+	return nil
+}
+
+func containerBaseDirectory(appPath string) string {
+	clean := filepath.Clean(appPath)
+	for _, root := range []string{"/config", "/data"} {
+		relative, err := filepath.Rel(root, clean)
+		if err == nil && relative != "." && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) && !filepath.IsAbs(relative) {
+			return root
+		}
+	}
+	return ""
+}
+
+func ensureContainerBaseDirectory(path string) error {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			return err
+		}
+		info, err = os.Lstat(path)
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("container path root is not a directory")
+	}
+	if info.Mode().Perm() != 0o755 {
+		if err := os.Chmod(path, 0o755); err != nil {
+			return err
+		}
 	}
 	return nil
 }

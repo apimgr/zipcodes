@@ -110,6 +110,7 @@ cleanup() {
   status=$?
   if [ "$app_started" -eq 1 ]; then
     docker stop "$app_container" >/dev/null 2>&1 || true
+    docker rm "$app_container" >/dev/null 2>&1 || true
   fi
   exit "$status"
 }
@@ -117,9 +118,9 @@ trap cleanup 0
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-docker run --rm --detach --stop-timeout=30 --name "$app_container" \
-  --memory=1g --cpus=1 --cpu-shares=256 "$image" >/dev/null
 app_started=1
+docker run --detach --stop-timeout=30 --name "$app_container" \
+  --memory=1g --cpus=1 --cpu-shares=256 "$image" >/dev/null
 # This health-check script is intentionally passed literally to the container shell.
 # shellcheck disable=SC2016
 if ! timeout -k 30 "$image_check_timeout" docker run --rm --no-healthcheck --name "$health_checker" \
@@ -165,7 +166,7 @@ if ! timeout -k 30 "$image_check_timeout" docker run --rm --no-healthcheck --nam
       echo "SKIP: no outbound network; Tor remains $tor_status" >&2
     fi
   '; then
-  docker logs "$app_container" >&2
+  docker logs "$app_container" 2>&1 | sed -E 's/(([Tt][Oo][Kk][Ee][Nn]|[Pp]assword|[Ss]ecret|[Cc]redential)[^:=]*[=:][[:space:]]*)[^[:space:]]+/\1xxxxx/g' >&2
   exit 1
 fi
 

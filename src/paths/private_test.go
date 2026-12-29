@@ -499,3 +499,44 @@ func TestSecureStartupPathsFollowsSymlinkedRoots(t *testing.T) {
 		})
 	}
 }
+
+func TestContainerBaseDirectoryIsAccessibleAfterServiceDrop(t *testing.T) {
+	for _, test := range []struct {
+		path string
+		want string
+	}{
+		{path: "/config/zipcodes", want: "/config"},
+		{path: "/config/custom/zipcodes", want: "/config"},
+		{path: "/data/zipcodes", want: "/data"},
+		{path: "/configuration/zipcodes", want: ""},
+		{path: "/config", want: ""},
+	} {
+		if got := containerBaseDirectory(test.path); got != test.want {
+			t.Errorf("containerBaseDirectory(%q) = %q, want %q", test.path, got, test.want)
+		}
+	}
+
+	base := filepath.Join(t.TempDir(), "config")
+	if err := os.Mkdir(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureContainerBaseDirectory(base); err != nil {
+		t.Fatalf("ensureContainerBaseDirectory() error = %v", err)
+	}
+	info, err := os.Stat(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o755 {
+		t.Fatalf("container base directory mode = %04o, want 0755", got)
+	}
+}
+
+func TestSecureContainerStartupParentsOnlyRepairsSystemContainers(t *testing.T) {
+	if err := secureContainerStartupParents("/config/zipcodes", "/data/zipcodes", false, true); err != nil {
+		t.Fatalf("non-system container parent check failed: %v", err)
+	}
+	if err := secureContainerStartupParents("/config/zipcodes", "/data/zipcodes", true, false); err != nil {
+		t.Fatalf("non-container parent check failed: %v", err)
+	}
+}
