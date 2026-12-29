@@ -14,7 +14,7 @@ Startup resolves and validates configuration and data directories before reading
 
 The configured log and cache directories are required app paths. Startup resolves each symlink target and checks that the target is a directory before using it; an unresolved link, wrong type, or creation failure stops startup with a path-specific error. The backup directory is the only app directory with a startup fallback.
 
-The updater accepts `{data_dir}/update/` as an operator-managed symlink. It resolves the target for staging and recovery, preserves the link, and requires the target to be a private directory owned by the data-directory owner.
+The updater accepts `{data_dir}/update/` as an operator-managed symlink. It resolves the target for staging and recovery, preserves the link, and requires the target to be a private directory owned by the data-directory owner. Symlinks inside that staging directory are untrusted entries: the updater may read through them only where the update contract requires a read, and it refuses to replace or remove them.
 
 ## Precedence
 
