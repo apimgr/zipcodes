@@ -147,6 +147,82 @@ func TestRemoteDatabaseCacheIsNotIncludedInBackups(t *testing.T) {
 	}
 }
 
+func TestManifestSourceDriverUsesNormalizedDatabaseNames(t *testing.T) {
+	for input, want := range map[string]string{
+		"sqlite": "sqlite", "sqlite3": "sqlite", "turso": "libsql", "postgresql": "postgres",
+		"mariadb": "mysql", "sqlserver": "mssql", "mssql": "mssql",
+	} {
+		if got := NormalizeSourceDriver(input); got != want {
+			t.Errorf("NormalizeSourceDriver(%q) = %q, want %q", input, got, want)
+		}
+	}
+	if got := buildManifest(map[string][]byte{"server.yml": []byte("server: {}\n")}, Options{}).SourceDriver; got != "sqlite" {
+		t.Fatalf("local manifest source_driver = %q, want sqlite", got)
+	}
+	if err := validateOptions(Options{ProjectName: "zipcodes", BackupDir: "/tmp/backups", ConfigDir: "/tmp/config", RemoteDatabase: true}); err == nil {
+		t.Fatal("remote backup without a source driver was accepted")
+	}
+}
+
+func TestRemoteRestoreSeedsOnlySQLiteSourceAndChecksEveryDatabase(t *testing.T) {
+	cases := []struct {
+		name       string
+		driver     string
+		wantSeeded bool
+	}{
+		{name: "sqlite source", driver: "sqlite", wantSeeded: true},
+		{name: "remote source", driver: "postgres"},
+		{name: "legacy manifest infers sqlite", driver: "", wantSeeded: true},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			root := backupTestDir(t)
+			configDir, dataDir := filepath.Join(root, "config"), filepath.Join(root, "data")
+			for _, directory := range []string{configDir, dataDir} {
+				if err := os.MkdirAll(directory, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			files := map[string][]byte{"server.db": []byte("sqlite snapshot"), "server.yml": []byte("server: {}\n")}
+			manifest := buildManifest(files, Options{})
+			manifest.SourceDriver = test.driver
+			archive, err := encodeArchive(files, manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			filename := filepath.Join(root, "restore.tar.gz")
+			if err := os.WriteFile(filename, archive, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			integrityChecks, seedCalls := 0, 0
+			options := RestoreOptions{
+				ConfigDir: configDir, DataDir: dataDir, RemoteDatabase: true,
+				Authorization:          RestoreAuthorization{RunningAsRoot: true, Confirmed: true},
+				DatabaseIntegrityCheck: func(context.Context, []byte) error { integrityChecks++; return nil },
+			}
+			if test.wantSeeded {
+				options.SeedRemoteDatabaseIfEmpty = func(context.Context, []byte) error { seedCalls++; return nil }
+			}
+			if _, err := Restore(context.Background(), filename, options); err != nil {
+				t.Fatal(err)
+			}
+			if integrityChecks != 1 {
+				t.Errorf("database integrity checks = %d, want 1", integrityChecks)
+			}
+			wantSeedCalls := 0
+			if test.wantSeeded {
+				wantSeedCalls = 1
+			}
+			if seedCalls != wantSeedCalls {
+				t.Errorf("remote seed calls = %d, want %d", seedCalls, wantSeedCalls)
+			}
+			if _, err := os.Stat(filepath.Join(dataDir, "db", "server.db")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("remote restore created a local server.db: %v", err)
+			}
+		})
+	}
+}
+
 func TestRestoreLimitsRejectOversizedArchiveAndExpansion(t *testing.T) {
 	root := backupTestDir(t)
 	configDir, backupDir := filepath.Join(root, "config"), filepath.Join(root, "backups")

@@ -88,7 +88,7 @@ func TestSecurePrivateFileReadOnlyFallback(t *testing.T) {
 				t.Fatal(err)
 			}
 			warnings := 0
-			err := securePrivateFileWith(path, func(string) error {
+			err := securePrivateFileWith(path, false, func(*os.File) error {
 				return errors.New("read-only mount")
 			}, func(got string) {
 				if got != path {
@@ -106,6 +106,87 @@ func TestSecurePrivateFileReadOnlyFallback(t *testing.T) {
 	}
 }
 
+func TestSecurePrivateFileRejectsWrongPathTypeBeforeRepair(t *testing.T) {
+	path := t.TempDir()
+	called := false
+	err := securePrivateFileWith(path, false, func(*os.File) error {
+		called = true
+		return nil
+	}, func(string) {})
+	if err == nil {
+		t.Fatal("private file validation accepted a directory")
+	}
+	if called {
+		t.Fatal("private-file permission repair ran for a directory")
+	}
+}
+
+func TestSecurePrivateFileFollowsRegularFileSymlink(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "config.yml")
+	if err := os.WriteFile(target, []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "server.yml")
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	called := false
+	if err := securePrivateFileWith(path, false, func(got *os.File) error {
+		called = true
+		if got.Name() != path {
+			t.Errorf("secure file name = %s, want %s", got.Name(), path)
+		}
+		return nil
+	}, func(string) {}); err != nil {
+		t.Fatalf("securePrivateFileWith() error = %v", err)
+	}
+	if !called {
+		t.Fatal("private-file permission repair did not run for a regular-file symlink")
+	}
+}
+
+func TestSecurePrivateFileRepairUsesOpenedHandle(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix file mode repair is verified through the opened handle")
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, "server.yml")
+	moved := filepath.Join(root, "opened-server.yml")
+	if err := os.WriteFile(path, []byte("server: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := securePrivateFileWith(path, false, func(file *os.File) error {
+		if err := os.Rename(path, moved); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, []byte("replacement\n"), 0o644); err != nil {
+			return err
+		}
+		return file.Chmod(0o600)
+	}, func(string) {})
+	if err != nil {
+		t.Fatalf("securePrivateFileWith() error = %v", err)
+	}
+	openedInfo, err := os.Stat(moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacementInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if openedInfo.Mode().Perm() != 0o600 {
+		t.Errorf("opened target mode = %04o, want 0600", openedInfo.Mode().Perm())
+	}
+	if replacementInfo.Mode().Perm() != 0o644 {
+		t.Errorf("replacement mode = %04o, want 0644", replacementInfo.Mode().Perm())
+	}
+}
+
 func TestUnsecurableDropInIsRejectedAndLogged(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "unsafe.yml")
 	if err := os.WriteFile(path, []byte("server: {}\n"), 0o644); err != nil {
@@ -113,7 +194,7 @@ func TestUnsecurableDropInIsRejectedAndLogged(t *testing.T) {
 	}
 	warnings := 0
 	err := secureDropInFileWith(path, func(file string) error {
-		return securePrivateFileWith(file, func(string) error {
+		return securePrivateFileWith(file, false, func(*os.File) error {
 			return errors.New("permission denied")
 		}, func(string) {})
 	}, func(got string) {

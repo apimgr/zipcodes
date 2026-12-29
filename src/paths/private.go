@@ -69,21 +69,36 @@ func WarnReadOnlyConfigPathOnce(path string) {
 }
 
 func securePrivateFile(path string, systemMode bool, serviceName string) error {
-	return securePrivateFileWith(path, func(file string) error {
-		return SecurePrivatePath(file, false, systemMode, serviceName)
+	return securePrivateFileWith(path, systemMode, func(file *os.File) error {
+		return securePrivateFileHandle(file, systemMode, serviceName)
 	}, WarnReadOnlyConfigPathOnce)
 }
 
-func securePrivateFileWith(path string, secure func(string) error, warn func(string)) error {
-	secureErr := secure(path)
+func securePrivateFileWith(path string, systemMode bool, secure func(*os.File) error, warn func(string)) (result error) {
+	file, err := openPrivateFile(path, systemMode)
+	if err != nil {
+		return fmt.Errorf("inspect private file %s: %w", path, err)
+	}
+	defer func() {
+		if err := file.Close(); result == nil && err != nil {
+			result = fmt.Errorf("close private file %s: %w", path, err)
+		}
+	}()
+	info, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf("inspect opened private file %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("private file path %s must be a regular file, found mode %s", path, info.Mode())
+	}
+	secureErr := secure(file)
 	if secureErr == nil {
 		return nil
 	}
 	if runtime.GOOS == "windows" {
 		return secureErr
 	}
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+	if info.Mode().Perm()&0o077 != 0 {
 		return fmt.Errorf("secure private file %s: %w", path, secureErr)
 	}
 	warn(path)

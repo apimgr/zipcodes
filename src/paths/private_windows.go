@@ -3,6 +3,9 @@
 package paths
 
 import (
+	"fmt"
+	"os"
+
 	"golang.org/x/sys/windows"
 )
 
@@ -11,6 +14,69 @@ func SecurePrivatePath(path string, directory, systemMode bool, serviceName stri
 	if !systemMode {
 		return nil
 	}
+	acl, err := privatePathACL(directory, serviceName)
+	if err != nil {
+		return err
+	}
+	return windows.SetNamedSecurityInfo(
+		path,
+		windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		nil,
+		nil,
+		acl,
+		nil,
+	)
+}
+
+func openPrivateFile(path string, systemMode bool) (*os.File, error) {
+	if !systemMode {
+		return os.Open(path)
+	}
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := windows.CreateFile(
+		name,
+		windows.READ_CONTROL|windows.WRITE_DAC,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_ATTRIBUTE_NORMAL,
+		0,
+	)
+	if err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(handle), path)
+	if file == nil {
+		_ = windows.CloseHandle(handle)
+		return nil, fmt.Errorf("open private file handle")
+	}
+	return file, nil
+}
+
+func securePrivateFileHandle(file *os.File, systemMode bool, serviceName string) error {
+	if !systemMode {
+		return nil
+	}
+	acl, err := privatePathACL(false, serviceName)
+	if err != nil {
+		return err
+	}
+	return windows.SetSecurityInfo(
+		windows.Handle(file.Fd()),
+		windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		nil,
+		nil,
+		acl,
+		nil,
+	)
+}
+
+func privatePathACL(directory bool, serviceName string) (*windows.ACL, error) {
 	inheritance := uint32(windows.NO_INHERITANCE)
 	if directory {
 		inheritance = windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT
@@ -27,7 +93,7 @@ func SecurePrivatePath(path string, directory, systemMode bool, serviceName stri
 	for _, account := range accounts {
 		sid, _, _, err := windows.LookupSID("", account.name)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		entries = append(entries, windows.EXPLICIT_ACCESS{
 			AccessPermissions: windows.GENERIC_ALL,
@@ -42,15 +108,7 @@ func SecurePrivatePath(path string, directory, systemMode bool, serviceName stri
 	}
 	acl, err := windows.ACLFromEntries(entries, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return windows.SetNamedSecurityInfo(
-		path,
-		windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-		nil,
-		nil,
-		acl,
-		nil,
-	)
+	return acl, nil
 }

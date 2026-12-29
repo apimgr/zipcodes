@@ -648,7 +648,7 @@ func backupOptionsContext(ctx context.Context, cfg *config.ServerConfig, db *dat
 	}
 	if db.IsRemote() {
 		options.RemoteDatabase = true
-		options.DatabaseDriver = "libsql"
+		options.DatabaseDriver = backup.NormalizeSourceDriver(cfg.Server.Database.Driver)
 		if db.CachePath() == "" {
 			options.DatabasePath = ""
 		} else {

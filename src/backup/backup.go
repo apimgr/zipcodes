@@ -19,6 +19,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -114,6 +115,7 @@ type Manifest struct {
 	CreatedBy        string      `json:"created_by"`
 	AppVersion       string      `json:"app_version"`
 	Contents         []string    `json:"contents"`
+	SourceDriver     string      `json:"source_driver,omitempty"`
 	Encrypted        bool        `json:"encrypted"`
 	EncryptionMethod string      `json:"encryption_method,omitempty"`
 	Checksum         string      `json:"sha256"`
@@ -501,12 +503,15 @@ func Restore(ctx context.Context, filename string, options RestoreOptions) (Mani
 			return Manifest{}, fmt.Errorf("restored database integrity check failed: %w", err)
 		}
 		if options.RemoteDatabase {
-			if options.SeedRemoteDatabaseIfEmpty == nil {
-				return Manifest{}, errors.New("restore requires a remote database seed handler")
+			if manifestCanSeedRemoteDatabase(payload.manifest) {
+				if options.SeedRemoteDatabaseIfEmpty == nil {
+					return Manifest{}, errors.New("restore requires a remote database seed handler")
+				}
+				if err := options.SeedRemoteDatabaseIfEmpty(ctx, database); err != nil {
+					return Manifest{}, fmt.Errorf("seed empty remote database: %w", err)
+				}
 			}
-			if err := options.SeedRemoteDatabaseIfEmpty(ctx, database); err != nil {
-				return Manifest{}, fmt.Errorf("seed empty remote database: %w", err)
-			}
+			delete(archiveFiles, "server.db")
 		}
 	}
 	files, err := mapRestoreTargets(archiveFiles, options)
@@ -618,6 +623,9 @@ func validateOptions(options Options) error {
 	}
 	if !filepath.IsAbs(options.BackupDir) || !filepath.IsAbs(options.ConfigDir) {
 		return errors.New("backup and config directories must be absolute paths")
+	}
+	if options.RemoteDatabase && NormalizeSourceDriver(options.DatabaseDriver) == "" {
+		return errors.New("remote backup requires a supported database driver")
 	}
 	if _, err := ValidateEncryptionPolicy(options.Password, options.ComplianceEnabled); err != nil {
 		if options.Audit != nil {
@@ -1161,12 +1169,44 @@ func buildManifest(files map[string][]byte, options Options) Manifest {
 	if createdBy == "" {
 		createdBy = "operator"
 	}
-	manifest := Manifest{Version: manifestVersion, CreatedAt: now, CreatedBy: createdBy, AppVersion: options.AppVersion, Contents: names, Encrypted: options.Password != "", Type: "full", SnapshotAt: now, Files: entries}
+	manifest := Manifest{Version: manifestVersion, CreatedAt: now, CreatedBy: createdBy, AppVersion: options.AppVersion, Contents: names, SourceDriver: sourceDriver(options), Encrypted: options.Password != "", Type: "full", SnapshotAt: now, Files: entries}
 	if manifest.Encrypted {
 		manifest.EncryptionMethod = "AES-256-GCM/Argon2id"
 	}
 	manifest.Checksum = manifestChecksum(manifest)
 	return manifest
+}
+
+func sourceDriver(options Options) string {
+	if !options.RemoteDatabase {
+		return "sqlite"
+	}
+	return NormalizeSourceDriver(options.DatabaseDriver)
+}
+
+// NormalizeSourceDriver returns the stable manifest name for a database driver.
+func NormalizeSourceDriver(driver string) string {
+	switch strings.ToLower(strings.TrimSpace(driver)) {
+	case "sqlite", "sqlite2", "sqlite3":
+		return "sqlite"
+	case "libsql", "turso":
+		return "libsql"
+	case "postgres", "postgresql", "pgsql":
+		return "postgres"
+	case "mysql", "mariadb":
+		return "mysql"
+	case "mssql", "sqlserver":
+		return "mssql"
+	default:
+		return ""
+	}
+}
+
+func manifestCanSeedRemoteDatabase(manifest Manifest) bool {
+	if manifest.SourceDriver == "" {
+		return slices.Contains(manifest.Contents, "server.db")
+	}
+	return manifest.SourceDriver == "sqlite"
 }
 
 func encodeArchive(files map[string][]byte, manifest Manifest) ([]byte, error) {
@@ -1505,6 +1545,9 @@ func decodeArchive(ctx context.Context, archive []byte, password string, limits 
 }
 
 func verifyManifest(files map[string][]byte, manifest Manifest) error {
+	if manifest.SourceDriver != "" && NormalizeSourceDriver(manifest.SourceDriver) != manifest.SourceDriver {
+		return errors.New("backup manifest contains an unsupported source driver")
+	}
 	if len(files) != len(manifest.Files) || len(files) != len(manifest.Contents) {
 		return errors.New("backup manifest content list does not match archive")
 	}

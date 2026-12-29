@@ -15,7 +15,7 @@ import (
 
 var snapshotIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// IsRemote reports whether the database connection is a remote libSQL handle.
+// IsRemote reports whether the database connection uses a remote database driver.
 func (db *DB) IsRemote() bool {
 	return db != nil && db.conn != nil && db.conn.remote
 }

@@ -12,3 +12,11 @@ func SecurePrivatePath(path string, directory, _ bool, _ string) error {
 	}
 	return os.Chmod(path, mode)
 }
+
+func openPrivateFile(path string, _ bool) (*os.File, error) {
+	return os.Open(path)
+}
+
+func securePrivateFileHandle(file *os.File, _ bool, _ string) error {
+	return file.Chmod(0o600)
+}
