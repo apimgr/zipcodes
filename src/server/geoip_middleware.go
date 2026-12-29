@@ -100,7 +100,10 @@ func geoIPContentSelector(clientIP string, tor bool, country string) string {
 	if clientIP == "" {
 		return ""
 	}
-	if isNonPublicIP(clientIP) || strings.TrimSpace(country) == "" {
+	if isNonPublicIP(clientIP) {
+		return ""
+	}
+	if strings.TrimSpace(country) == "" {
 		return "UNKNOWN"
 	}
 	return strings.ToUpper(strings.TrimSpace(country))

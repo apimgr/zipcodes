@@ -68,7 +68,7 @@ func TestGeoIPRequestPolicy(t *testing.T) {
 	}
 }
 
-func TestGeoIPContentSelectorUsesUnknownForPrivateAndUnlocatedClearnet(t *testing.T) {
+func TestGeoIPContentSelectorExcludesPrivateAndUsesUnknownForUnlocatedClearnet(t *testing.T) {
 	for _, test := range []struct {
 		name     string
 		clientIP string
@@ -76,8 +76,10 @@ func TestGeoIPContentSelectorUsesUnknownForPrivateAndUnlocatedClearnet(t *testin
 		country  string
 		want     string
 	}{
-		{name: "private source is not looked up", clientIP: "10.0.0.5", want: "UNKNOWN"},
-		{name: "loopback source is not looked up", clientIP: "127.0.0.1", want: "UNKNOWN"},
+		{name: "private source is not looked up or restricted", clientIP: "10.0.0.5"},
+		{name: "loopback source is not looked up or restricted", clientIP: "127.0.0.1"},
+		{name: "IPv6 unique-local source is not looked up or restricted", clientIP: "fd00::1"},
+		{name: "link-local source is not looked up or restricted", clientIP: "169.254.1.2"},
 		{name: "public source with missing country", clientIP: "8.8.8.8", want: "UNKNOWN"},
 		{name: "public source country is normalized", clientIP: "8.8.8.8", country: "us", want: "US"},
 		{name: "Tor selector takes precedence", clientIP: "127.0.0.1", tor: true, want: "TOR"},

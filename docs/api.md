@@ -69,7 +69,7 @@ The server-rendered `/geoip` page displays the request caller's approximate loca
 
 GeoIP location results include `region` when available. It is the trimmed city-database `state1` value, falling back to trimmed `state2` only when `state1` is empty; the raw `state2` field is never exposed. REST JSON, plain text, GraphQL, and the server-rendered page use this same mapping.
 
-GeoIP lookups return IP-only results when data is unavailable. Private/internal addresses are never looked up or country-blocked; when the Country database is available, they match the `UNKNOWN` content-restriction selector. Country restrictions are disabled by default and act only as a deny-only risk signal. Configured per-country content restrictions may filter public ZIP records from responses without changing stored data; unavailable GeoIP data fails open.
+GeoIP lookups return IP-only results when data is unavailable. Private/internal addresses are never looked up or country-blocked, and no GeoIP content restriction applies to them. `UNKNOWN` content restrictions apply only to public clearnet addresses whose Country lookup succeeds without a country result. Country restrictions are disabled by default and act only as a deny-only risk signal. Configured per-country content restrictions may filter public ZIP records from responses without changing stored data; unavailable GeoIP data fails open.
 
 ## Server information routes
 

@@ -393,7 +393,7 @@ func (s *Scheduler) Stop() {
 		}
 		sort.Strings(names)
 		if len(names) > 0 && handler != nil {
-			if err := handler(names); err != nil {
+			if err := invokeShutdownTimeoutHandler(handler, names); err != nil {
 				log.Printf("ERROR Scheduler: Could not finalize timed-out runs: %v", err)
 			}
 		}
@@ -456,12 +456,12 @@ func (s *Scheduler) executeTaskMode(task *Task, manual bool) (resultErr error) {
 	log.Printf("DEBUG Scheduler: Running task '%s'", task.Name)
 	started := time.Now()
 	if startHandler != nil || startContextHandler != nil {
-		var startErr error
-		if startContextHandler != nil {
-			startErr = startContextHandler(ctx, task.Name, started)
-		} else {
-			startErr = startHandler(task.Name, started)
-		}
+		startErr := invokeTaskStartHandler(task.Name, func() error {
+			if startContextHandler != nil {
+				return startContextHandler(ctx, task.Name, started)
+			}
+			return startHandler(task.Name, started)
+		})
 		if startErr != nil {
 			cancel()
 			s.mu.Lock()
@@ -506,18 +506,28 @@ func (s *Scheduler) executeTaskMode(task *Task, manual bool) (resultErr error) {
 		finishHandler := s.onFinish
 		s.mu.Unlock()
 		if finishHandler != nil && !shutdownTimedOut {
-			finishHandler(task.Name, started, finished, taskErr)
+			invokeTaskCallback(task.Name, "finish", func() {
+				finishHandler(task.Name, started, finished, taskErr)
+			})
 		}
 		if nextRunContextHandler != nil && !shutdownTimedOut {
-			nextRunContextHandler(ctx, nextRun)
+			invokeTaskCallback(task.Name, "next-run", func() {
+				nextRunContextHandler(ctx, nextRun)
+			})
 		} else if nextRunHandler != nil && !shutdownTimedOut {
-			nextRunHandler(nextRun)
+			invokeTaskCallback(task.Name, "next-run", func() {
+				nextRunHandler(nextRun)
+			})
 		}
 		if notifyFailure {
 			if contextHandler != nil {
-				contextHandler(ctx, task.Name, taskErr)
+				invokeTaskCallback(task.Name, "failure", func() {
+					contextHandler(ctx, task.Name, taskErr)
+				})
 			} else if handler != nil {
-				handler(task.Name, taskErr)
+				invokeTaskCallback(task.Name, "failure", func() {
+					handler(task.Name, taskErr)
+				})
 			}
 		}
 		cancel()
@@ -535,6 +545,33 @@ func (s *Scheduler) executeTaskMode(task *Task, manual bool) (resultErr error) {
 	}
 	log.Printf("DEBUG Scheduler: Task '%s' completed", task.Name)
 	return nil
+}
+
+func invokeTaskStartHandler(name string, handler func() error) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = fmt.Errorf("task '%s' run-start callback panicked", name)
+		}
+	}()
+	return handler()
+}
+
+func invokeTaskCallback(name, phase string, callback func()) {
+	defer func() {
+		if recover() != nil {
+			log.Printf("ERROR Scheduler: Task '%s' %s callback panicked", name, phase)
+		}
+	}()
+	callback()
+}
+
+func invokeShutdownTimeoutHandler(handler func([]string) error, names []string) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = fmt.Errorf("scheduler shutdown-timeout callback panicked")
+		}
+	}()
+	return handler(names)
 }
 
 func runTaskFunc(task *Task, ctx context.Context) error {

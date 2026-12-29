@@ -23,7 +23,7 @@ The client stores `cli.yml` under the operating system's per-user configuration 
 | `--token-file FILE` | Read a Bearer token from a file for this run |
 | `--format table\|json\|plain` | Choose the lookup output format |
 | `--limit N` | Limit search results to 1–250; use before bare search text or with `search QUERY`; defaults to `defaults.limit` (20) |
-| `--color auto\|yes\|no` | Control colored terminal output; automatic mode respects `NO_COLOR` |
+| `--color auto\|on\|off` | Control colored terminal output; automatic mode respects `NO_COLOR` |
 | `--lang CODE` | Select the output language for this run |
 | `--debug[=BOOL]` | Enable or disable diagnostic output; values use the shared truthy/falsy parser |
 | `--update check\|yes` | Check for a CLI release or install the verified update |
