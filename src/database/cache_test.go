@@ -93,6 +93,53 @@ func TestCacheWriteThroughFailureInvalidatesAffectedTable(t *testing.T) {
 	}
 }
 
+func TestSQLiteCacheTemplateResetRecreatesMirrorJournal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cache", "cache.db")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldCache, err := sql.Open("sqlite", sqliteDSN(path, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`CREATE TABLE server_state (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+		`INSERT INTO server_state(key,value,updated_at) VALUES('server.spec_version','202612310703','2026-12-31T07:03:00Z')`,
+		`CREATE TABLE mirror_control (id INTEGER PRIMARY KEY CHECK (id = 1), degraded INTEGER NOT NULL DEFAULT 0, reconciling INTEGER NOT NULL DEFAULT 0, conflict_count INTEGER NOT NULL DEFAULT 0, replayed_count INTEGER NOT NULL DEFAULT 0, degraded_since TEXT NOT NULL DEFAULT '')`,
+		`INSERT INTO mirror_control(id,degraded) VALUES(1,1)`,
+		`CREATE TABLE mirror_journal (seq INTEGER PRIMARY KEY AUTOINCREMENT, table_name TEXT NOT NULL, row_key TEXT NOT NULL, op TEXT NOT NULL, row_data TEXT, base_updated_at TEXT, base_row TEXT, written_at TEXT NOT NULL)`,
+		`INSERT INTO mirror_journal(table_name,row_key,op,written_at) VALUES('zipcodes','10001','update','2026-12-31T00:00:00Z')`,
+	} {
+		if _, err := oldCache.Exec(statement); err != nil {
+			_ = oldCache.Close()
+			t.Fatalf("prepare old cache state: %v", err)
+		}
+	}
+	if err := oldCache.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	remoteDB, err := Initialize(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = remoteDB.Close() }()
+	remoteDB.conn.remote = true
+	if err := remoteDB.ConfigureSQLiteCache(path, time.Hour, time.Hour, make([]byte, 32), 4, 2, time.Minute, time.Second, true); err != nil {
+		t.Fatalf("configure cache after specification reset: %v", err)
+	}
+	var degraded, dirty, pending int
+	if err := remoteDB.conn.cacheDB.QueryRow(`SELECT degraded,dirty FROM mirror_control WHERE id=1`).Scan(&degraded, &dirty); err != nil {
+		t.Fatal(err)
+	}
+	if err := remoteDB.conn.cacheDB.QueryRow(`SELECT COUNT(*) FROM mirror_journal`).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if degraded != 0 || dirty != 0 || pending != 0 {
+		t.Fatalf("reset mirror state = degraded:%d dirty:%d pending:%d, want all zero", degraded, dirty, pending)
+	}
+}
+
 func TestCacheWriteThroughFailureKeepsDirtyStateAcrossRestart(t *testing.T) {
 	cachePath := filepath.Join(t.TempDir(), "cache.db")
 	dirtyMarkerPath := cachePath + ".dirty"

@@ -320,39 +320,6 @@ func (db *instrumentedSQLDB) initializeMirrorJournal(ctx context.Context) error 
 			return fmt.Errorf("initialize local mirror journal: %w", err)
 		}
 	}
-	for _, column := range []struct{ name, ddl string }{
-		{"dirty", `ALTER TABLE mirror_control ADD COLUMN dirty INTEGER NOT NULL DEFAULT 0 CHECK (dirty IN (0, 1))`},
-		{"reconciling", `ALTER TABLE mirror_control ADD COLUMN reconciling INTEGER NOT NULL DEFAULT 0 CHECK (reconciling IN (0, 1))`},
-		{"conflict_count", `ALTER TABLE mirror_control ADD COLUMN conflict_count INTEGER NOT NULL DEFAULT 0`},
-		{"replayed_count", `ALTER TABLE mirror_control ADD COLUMN replayed_count INTEGER NOT NULL DEFAULT 0`},
-		{"degraded_since", `ALTER TABLE mirror_control ADD COLUMN degraded_since TEXT NOT NULL DEFAULT ''`},
-	} {
-		rows, err := db.cacheWriteDB.QueryContext(ctx, `PRAGMA table_info(mirror_control)`)
-		if err != nil {
-			return fmt.Errorf("inspect local mirror control schema: %w", err)
-		}
-		exists := false
-		for rows.Next() {
-			var cid, notNull, primaryKey int
-			var name, dataType string
-			var defaultValue any
-			if err := rows.Scan(&cid, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
-				_ = rows.Close()
-				return err
-			}
-			if name == column.name {
-				exists = true
-			}
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return fmt.Errorf("read local mirror control schema: %w", err)
-		}
-		if !exists {
-			if _, err := db.cacheWriteDB.ExecContext(ctx, column.ddl); err != nil {
-				return fmt.Errorf("upgrade local mirror control schema: %w", err)
-			}
-		}
-	}
 	if _, err := db.cacheWriteDB.ExecContext(ctx, `UPDATE mirror_control SET reconciling=0 WHERE id=1`); err != nil {
 		return fmt.Errorf("recover interrupted mirror reconciliation: %w", err)
 	}

@@ -121,7 +121,7 @@ timeout -k 30 "${E2E_TIMEOUT:-2400}" docker run --rm --no-healthcheck --name "$c
     chmod 700 /test/home
     cat >/test/config/server.yml <<CONFIG
 server:
-  template_version: "202612301451"
+  spec_version: "202612301451"
   privacy:
     cookies:
       preferences:

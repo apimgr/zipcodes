@@ -8,19 +8,21 @@ import (
 	"github.com/apimgr/zipcodes/src/database"
 )
 
-func prepareStartupDatabase(configPath string, configTemplateReset bool, configTemplateResetRecorded string, db *database.DB) error {
-	recorded, reset, err := db.EnsureTemplateVersion(config.TemplateVersion, configTemplateReset)
+func prepareStartupDatabase(db *database.DB) error {
+	recorded, reset, err := db.EnsureSpecVersion(config.SpecVersion)
 	if err != nil {
 		return err
 	}
 	if reset {
-		if configTemplateReset {
-			recorded = configTemplateResetRecorded
-		}
 		if recorded == "" {
 			recorded = "missing"
 		}
-		log.Printf("WARN database template reset: recorded version %s is older than required version %s", recorded, config.TemplateVersion)
+		log.Printf("WARN database specification reset: recorded version %s is older than required version %s", recorded, config.SpecVersion)
+	} else if recorded == "" || !validSpecVersionAtLeast(recorded, config.SpecVersion) {
+		if recorded == "" {
+			recorded = "missing"
+		}
+		log.Printf("WARN database template %s is older than required version %s; app_reset is not enabled", recorded, config.SpecVersion)
 	}
 	if _, err := db.InitializeProjectSecrets(); err != nil {
 		return err
@@ -28,9 +30,26 @@ func prepareStartupDatabase(configPath string, configTemplateReset bool, configT
 	return nil
 }
 
-func finishStartupDatabase(configPath string, configTemplateReset bool, configTemplateResetRecorded string, db *database.DB, zipcodeData []byte, auditGenerated func(*database.DB) error) error {
-	if err := prepareStartupDatabase(configPath, configTemplateReset, configTemplateResetRecorded, db); err != nil {
+func validSpecVersionAtLeast(recorded, required string) bool {
+	if len(recorded) != 12 || len(required) != 12 {
+		return false
+	}
+	for index := range recorded {
+		if recorded[index] < '0' || recorded[index] > '9' || required[index] < '0' || required[index] > '9' {
+			return false
+		}
+	}
+	return recorded >= required
+}
+
+func finishStartupDatabase(db *database.DB, zipcodeData []byte, auditGenerated func(*database.DB) error, configPath string, firstRun bool) error {
+	if err := prepareStartupDatabase(db); err != nil {
 		return err
+	}
+	if firstRun && configPath != "" {
+		if err := config.RecordSpecVersion(configPath, config.SpecVersion); err != nil {
+			return fmt.Errorf("record first-run configuration specification version: %w", err)
+		}
 	}
 	if err := auditGenerated(db); err != nil {
 		return err

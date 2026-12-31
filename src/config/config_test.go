@@ -121,7 +121,7 @@ func TestServerOutputEmojiSettingIsOptionalAndPreserved(t *testing.T) {
 	} {
 		directory := t.TempDir()
 		path := filepath.Join(directory, "server.yml")
-		if err := os.WriteFile(path, []byte("server:\n  template_version: \""+TemplateVersion+"\"\nterminal:\n  emoji: "+test.value+"\n"), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte("server:\n  spec_version: \""+SpecVersion+"\"\nterminal:\n  emoji: "+test.value+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		cfg, err := LoadFile(path)
@@ -153,7 +153,7 @@ func TestServerOutputColorSettingIsOptionalAndValidated(t *testing.T) {
 	} {
 		directory := t.TempDir()
 		path := filepath.Join(directory, "server.yml")
-		if err := os.WriteFile(path, []byte("server:\n  template_version: \""+TemplateVersion+"\"\nterminal:\n  color: "+test.value+"\n"), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte("server:\n  spec_version: \""+SpecVersion+"\"\nterminal:\n  color: "+test.value+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		cfg, err := LoadFile(path)
@@ -455,7 +455,7 @@ func TestLoadFilePersistsRandomizedSchedulesWhenSecretsAreUnavailable(t *testing
 	directory := t.TempDir()
 	path := filepath.Join(directory, "server.yml")
 	secretsPath := filepath.Join(directory, "secrets.yml")
-	if err := os.WriteFile(path, []byte("server:\n  template_version: \""+TemplateVersion+"\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("server:\n  spec_version: \""+SpecVersion+"\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	const malformedSecrets = "server: [\n"
@@ -510,7 +510,7 @@ func TestLoadFilePreservesExplicitScheduleMatchingPreviousDefault(t *testing.T) 
 	if err := os.Mkdir(dropInDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	writeConfigTestFile(t, path, "server:\n  template_version: \""+TemplateVersion+"\"\nscheduler:\n  geoip_update:\n    schedule: '11 2 * * 0'\n  blocklist_update:\n    schedule: '15 4 * * *'\n")
+	writeConfigTestFile(t, path, "server:\n  spec_version: \""+SpecVersion+"\"\nscheduler:\n  geoip_update:\n    schedule: '11 2 * * 0'\n  blocklist_update:\n    schedule: '15 4 * * *'\n")
 	dropInPath := filepath.Join(dropInDir, "10-schedule.yml")
 	if err := os.WriteFile(dropInPath, []byte("scheduler:\n  geoip_update:\n    schedule: '0 3 * * 0'\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -1048,23 +1048,15 @@ func TestLoadCLIDistributionSettingsFromMaintenanceDropIn(t *testing.T) {
 	}
 }
 
-func TestConfigurationLoadSaveUsesCanonicalFilesWithoutMigration(t *testing.T) {
+func TestConfigurationLoadSaveUsesCanonicalDefaults(t *testing.T) {
 	dir := t.TempDir()
-	legacy := filepath.Join(dir, "server.yaml")
 	currentPath := filepath.Join(dir, "server.yml")
-	legacyData := []byte("server:\n  title: Legacy title\nweb-ui:\n  theme: light\n")
-	if err := os.WriteFile(legacy, legacyData, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	cfg, err := LoadFile(currentPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.WebUI.Theme != "dark" || cfg.Server.Branding.Title != "Zipcodes API" {
-		t.Fatalf("legacy file affected canonical defaults: %#v", cfg)
-	}
-	if data, err := os.ReadFile(legacy); err != nil || !reflect.DeepEqual(data, legacyData) {
-		t.Fatalf("legacy config was changed: %q, error=%v", data, err)
+		t.Fatalf("canonical defaults = %#v", cfg)
 	}
 	if err := Save(); err != nil {
 		t.Fatal(err)
@@ -1401,8 +1393,8 @@ func TestGeneratedServerConfigOmitsAreaSettings(t *testing.T) {
 			t.Errorf("generated server.yml contains area setting %q", forbidden)
 		}
 	}
-	if !strings.Contains(data, `template_version: "202612301451"`) || strings.Contains(data, "pidfile:") {
-		t.Fatal("generated server.yml did not record the canonical template version")
+	if !strings.Contains(data, `spec_version: "`+SpecVersion+`"`) || strings.Contains(data, "pidfile:") {
+		t.Fatal("generated server.yml did not record the canonical specification version")
 	}
 }
 
@@ -1479,10 +1471,10 @@ func TestContactConfigurationRolesAndFQDNDefault(t *testing.T) {
 	}
 	const webhookURL = "https://hooks.example.test/zipcodes"
 	if got := loaded.Server.Contact.Abuse.Webhooks["generic"]; got != webhookURL {
-		t.Fatalf("migrated webhook URL in runtime config = %q, want %q", got, webhookURL)
+		t.Fatalf("relocated webhook URL in runtime config = %q, want %q", got, webhookURL)
 	}
 	if got := loaded.Secrets.Server.Contact.Abuse.Webhooks["generic"]; got != webhookURL {
-		t.Fatalf("migrated webhook URL in secrets = %q, want %q", got, webhookURL)
+		t.Fatalf("relocated webhook URL in secrets = %q, want %q", got, webhookURL)
 	}
 	webhookSecret := loaded.Secrets.Server.Contact.Abuse.Webhooks["generic_secret"]
 	if decoded, err := hex.DecodeString(webhookSecret); err != nil || len(decoded) != 32 {
@@ -1566,7 +1558,7 @@ func TestCacheCredentialsMoveToSecretsAndInferBackend(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.Server.Cache.Type != "redis" || cfg.Server.Cache.Password != "cache-field-secret" || cfg.Server.Cache.URL != "redis://:cache-url-secret@cache.example.test:6379/4" {
-		t.Fatalf("cache config after secret migration = %+v", cfg.Server.Cache)
+		t.Fatalf("cache config after credential relocation = %+v", cfg.Server.Cache)
 	}
 	serverFile, err := os.ReadFile(configPath)
 	if err != nil {

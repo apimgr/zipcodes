@@ -27,6 +27,7 @@ import (
 	"github.com/apimgr/zipcodes/src/common/display"
 	"github.com/apimgr/zipcodes/src/common/i18n"
 	outpututil "github.com/apimgr/zipcodes/src/common/output"
+	"github.com/apimgr/zipcodes/src/common/specversion"
 	themepkg "github.com/apimgr/zipcodes/src/common/theme"
 	"github.com/apimgr/zipcodes/src/config"
 	shellcmd "github.com/apimgr/zipcodes/src/shell"
@@ -46,6 +47,9 @@ const (
 )
 
 type cliConfig struct {
+	App struct {
+		SpecVersion string `yaml:"spec_version"`
+	} `yaml:"app"`
 	Server struct {
 		Primary    string `yaml:"primary"`
 		APIVersion string `yaml:"api_version"`
@@ -331,6 +335,9 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 	if apiCommand && (flags.NArg() < 3 || flags.NArg() > 4) {
 		flags.Usage()
 		return withCLIExitCode(2, errors.New(i18n.T(earlyLanguage, "client.messages.api_usage", nil)))
+	}
+	if err := prepareClientSpecVersion(); err != nil {
+		return withCLIExitCode(78, localizedClientFailure(earlyLanguage, "directories_init_failed", err))
 	}
 	if err := ensureClientDirectories(); err != nil {
 		return withCLIExitCode(78, localizedClientFailure(earlyLanguage, "directories_init_failed", err))
@@ -2107,6 +2114,7 @@ func loadConfig() (*cliConfig, string, error) {
 
 func defaultCLIConfig() *cliConfig {
 	cfg := &cliConfig{Defaults: map[string]any{"lang": "auto", "limit": defaultSearchLimit}}
+	cfg.App.SpecVersion = specversion.RecordedVersion(time.Now())
 	cfg.Server.APIVersion = "v1"
 	cfg.Server.Timeout = "30s"
 	cfg.Server.Retry = 3

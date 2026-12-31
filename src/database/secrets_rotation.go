@@ -29,7 +29,7 @@ type encryptedValue struct {
 	token  bool
 }
 
-// ReencryptAtRest eagerly migrates token and AES-encrypted report values in bounded batches.
+// ReencryptAtRest eagerly re-encrypts token and report values in bounded batches.
 func (db *DB) ReencryptAtRest(ctx context.Context, currentKey, previousKey []byte) (int, error) {
 	if err := db.ensureSecretsWritable(); err != nil {
 		return 0, err
@@ -346,7 +346,7 @@ func (db *DB) TokenIDsByCiphertext(ctx context.Context, ciphertext string) ([]st
 	return ids, rows.Err()
 }
 
-// ReencryptSecurityContact migrates one contact payload after a previous-key read.
+// ReencryptSecurityContact re-encrypts one contact payload after a previous-key read.
 func (db *DB) ReencryptSecurityContact(ctx context.Context, trackingID string, value []byte) error {
 	if err := db.ensureSecretsWritable(); err != nil {
 		return err
@@ -370,7 +370,7 @@ func (db *DB) ReencryptSecurityContact(ctx context.Context, trackingID string, v
 	})
 }
 
-// RemoveExpiredPreviousSecret removes recovery rows after callers finish migration.
+// RemoveExpiredPreviousSecret removes recovery rows after previous-key recovery is complete.
 func (db *DB) RemoveExpiredPreviousSecret(ctx context.Context, name string, now time.Time) (bool, error) {
 	if err := db.ensureSecretsWritable(); err != nil {
 		return false, err

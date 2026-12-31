@@ -27,6 +27,7 @@ import (
 
 	"github.com/apimgr/zipcodes/src/blocklist"
 	"github.com/apimgr/zipcodes/src/common/i18n"
+	"github.com/apimgr/zipcodes/src/common/specversion"
 	"github.com/apimgr/zipcodes/src/logging"
 	projectpaths "github.com/apimgr/zipcodes/src/paths"
 	sslmanager "github.com/apimgr/zipcodes/src/ssl"
@@ -36,6 +37,8 @@ import (
 
 // OrgName is the organization name for directory paths
 const OrgName = "apimgr"
+
+const SpecVersion = specversion.Current
 
 // ServerConfig represents the complete server configuration
 type ServerConfig struct {
@@ -209,8 +212,6 @@ type RuntimeOptions struct {
 	BaseURLProvided, DebugProvided, Debug, UpdateProvided, FirstRun                 bool
 	RawArguments, Arguments                                                         []string
 	ConfigurationDegraded                                                           bool
-	TemplateReset                                                                   bool
-	TemplateResetRecorded                                                           string
 	ConfigDirProvided, DataDirProvided, LogsDirProvided, CacheDirProvided           bool
 	BackupDirProvided, PIDFileProvided                                              bool
 	ConfigOverrides                                                                 []string
@@ -463,44 +464,44 @@ type OperatorContent struct {
 
 // ServerSettingsConfig contains server-related settings
 type ServerSettingsConfig struct {
-	I18N            InternationalizationConfig `yaml:"-"`
-	Database        DatabaseConfig             `yaml:"-"`
-	Cache           CacheConfig                `yaml:"-"`
-	Branding        BrandingConfig             `yaml:"-"`
-	SEO             SEOConfig                  `yaml:"-"`
-	CORS            CORSConfig                 `yaml:"-"`
-	Restore         RestoreConfig              `yaml:"-"`
-	Compliance      ComplianceConfig           `yaml:"-"`
-	Scheduler       SchedulerConfig            `yaml:"-"`
-	SSL             SSLConfig                  `yaml:"-"`
-	Maintenance     MaintenanceConfig          `yaml:"-"`
-	Update          UpdateConfig               `yaml:"-"`
-	Port            string                     `yaml:"port"`
-	TemplateVersion string                     `yaml:"template_version"`
-	OperatorToken   string                     `yaml:"operator_token,omitempty"`
-	APIVersion      string                     `yaml:"api_version"`
-	FQDN            string                     `yaml:"-"`
-	Address         string                     `yaml:"address"`
-	PIDFile         bool                       `yaml:"pid_file"`
-	Daemonize       bool                       `yaml:"daemonize"`
-	TrustedProxies  TrustedProxiesConfig       `yaml:"-"`
-	Mode            string                     `yaml:"mode"`
-	MaxRadiusMiles  float64                    `yaml:"-"`
-	BaseURL         string                     `yaml:"base_path"`
-	Limits          RequestLimitsConfig        `yaml:"-"`
-	Compression     CompressionConfig          `yaml:"-"`
-	GeoIP           GeoIPConfig                `yaml:"-"`
-	RateLimit       RateLimitConfig            `yaml:"-"`
-	Metrics         MetricsConfig              `yaml:"-"`
-	Healthz         HealthzConfig              `yaml:"-"`
-	Tokens          TokensConfig               `yaml:"-"`
-	Pages           PagesConfig                `yaml:"-"`
-	Notifications   ServerNotificationsConfig  `yaml:"-"`
-	Contact         ServerContactConfig        `yaml:"-"`
-	Privacy         PrivacyConfig              `yaml:"-"`
-	Tracking        AnalyticsTrackingConfig    `yaml:"-"`
-	Logs            LoggingConfig              `yaml:"-"`
-	Security        SecurityConfig             `yaml:"-"`
+	I18N           InternationalizationConfig `yaml:"-"`
+	Database       DatabaseConfig             `yaml:"-"`
+	Cache          CacheConfig                `yaml:"-"`
+	Branding       BrandingConfig             `yaml:"-"`
+	SEO            SEOConfig                  `yaml:"-"`
+	CORS           CORSConfig                 `yaml:"-"`
+	Restore        RestoreConfig              `yaml:"-"`
+	Compliance     ComplianceConfig           `yaml:"-"`
+	Scheduler      SchedulerConfig            `yaml:"-"`
+	SSL            SSLConfig                  `yaml:"-"`
+	Maintenance    MaintenanceConfig          `yaml:"-"`
+	Update         UpdateConfig               `yaml:"-"`
+	Port           string                     `yaml:"port"`
+	SpecVersion    string                     `yaml:"spec_version"`
+	OperatorToken  string                     `yaml:"operator_token,omitempty"`
+	APIVersion     string                     `yaml:"api_version"`
+	FQDN           string                     `yaml:"-"`
+	Address        string                     `yaml:"address"`
+	PIDFile        bool                       `yaml:"pid_file"`
+	Daemonize      bool                       `yaml:"daemonize"`
+	TrustedProxies TrustedProxiesConfig       `yaml:"-"`
+	Mode           string                     `yaml:"mode"`
+	MaxRadiusMiles float64                    `yaml:"-"`
+	BaseURL        string                     `yaml:"base_path"`
+	Limits         RequestLimitsConfig        `yaml:"-"`
+	Compression    CompressionConfig          `yaml:"-"`
+	GeoIP          GeoIPConfig                `yaml:"-"`
+	RateLimit      RateLimitConfig            `yaml:"-"`
+	Metrics        MetricsConfig              `yaml:"-"`
+	Healthz        HealthzConfig              `yaml:"-"`
+	Tokens         TokensConfig               `yaml:"-"`
+	Pages          PagesConfig                `yaml:"-"`
+	Notifications  ServerNotificationsConfig  `yaml:"-"`
+	Contact        ServerContactConfig        `yaml:"-"`
+	Privacy        PrivacyConfig              `yaml:"-"`
+	Tracking       AnalyticsTrackingConfig    `yaml:"-"`
+	Logs           LoggingConfig              `yaml:"-"`
+	Security       SecurityConfig             `yaml:"-"`
 }
 
 type AnalyticsTrackingConfig struct {
@@ -682,21 +683,18 @@ func supportedDatabaseDriver(driver string) bool {
 }
 
 type databaseEnvironment struct {
-	typeValue  string
-	legacyType string
-	host       string
-	token      string
-	ignored    []string
-	separate   []string
-	driverName string
+	typeValue string
+	host      string
+	token     string
+	ignored   []string
+	separate  []string
 }
 
 func readDatabaseEnvironment() databaseEnvironment {
 	env := databaseEnvironment{
-		typeValue:  strings.TrimSpace(os.Getenv("DB_TYPE")),
-		legacyType: strings.TrimSpace(os.Getenv("DATABASE_DRIVER")),
-		host:       strings.TrimSpace(os.Getenv("DB_HOST")),
-		token:      os.Getenv("DB_TOKEN"),
+		typeValue: strings.TrimSpace(os.Getenv("DB_TYPE")),
+		host:      strings.TrimSpace(os.Getenv("DB_HOST")),
+		token:     os.Getenv("DB_TOKEN"),
 	}
 	for _, variable := range []struct{ name, value string }{
 		{"DB_TYPE", env.typeValue}, {"DB_HOST", env.host}, {"DB_TOKEN", env.token},
@@ -714,20 +712,6 @@ func readDatabaseEnvironment() databaseEnvironment {
 		}
 	}
 	env.separate = append(env.separate, env.ignored...)
-	if env.legacyType != "" {
-		env.separate = append(env.separate, "DATABASE_DRIVER")
-	}
-	if env.typeValue != "" && env.legacyType != "" {
-		if strings.TrimSpace(os.Getenv("DATABASE_URL")) == "" && NormalizeDatabaseDriver(env.typeValue) != NormalizeDatabaseDriver(env.legacyType) {
-			log.Print("Warning: DB_TYPE takes precedence over DATABASE_DRIVER")
-		}
-		env.driverName = "DB_TYPE"
-	} else if env.typeValue != "" {
-		env.driverName = "DB_TYPE"
-	} else if env.legacyType != "" {
-		env.driverName = "DATABASE_DRIVER"
-		env.typeValue = env.legacyType
-	}
 	return env
 }
 
@@ -745,11 +729,8 @@ func databaseURLFromHost(driver, host string) string {
 
 func differingDatabaseEnvironmentNames(database DatabaseConfig, token string, env databaseEnvironment) []string {
 	var differing []string
-	if env.typeValue != "" && env.driverName != "DATABASE_DRIVER" && NormalizeDatabaseDriver(env.typeValue) != NormalizeDatabaseDriver(database.Driver) {
-		differing = append(differing, env.driverName)
-	}
-	if env.legacyType != "" && NormalizeDatabaseDriver(env.legacyType) != NormalizeDatabaseDriver(database.Driver) {
-		differing = append(differing, "DATABASE_DRIVER")
+	if env.typeValue != "" && NormalizeDatabaseDriver(env.typeValue) != NormalizeDatabaseDriver(database.Driver) {
+		differing = append(differing, "DB_TYPE")
 	}
 	if env.host != "" && databaseURLFromHost(database.Driver, env.host) != database.URL {
 		differing = append(differing, "DB_HOST")
@@ -1567,16 +1548,16 @@ func DefaultConfig() *ServerConfig {
 				Cleanup:     MaintenanceCleanupConfig{DiskThreshold: 90, LogRetentionDays: 7},
 				Notify:      MaintenanceNotifyConfig{OnEnter: true, OnExit: true},
 			},
-			Port:            "",
-			TemplateVersion: TemplateVersion,
-			APIVersion:      "v1",
-			FQDN:            "",
-			Address:         "[::]",
-			PIDFile:         true,
-			Mode:            "production",
-			Update:          UpdateConfig{Branch: "stable", DeferDays: 0},
-			MaxRadiusMiles:  100,
-			Tokens:          TokensConfig{MaxLinked: 25, CookieMaxAge: "1y"},
+			Port:           "",
+			SpecVersion:    SpecVersion,
+			APIVersion:     "v1",
+			FQDN:           "",
+			Address:        "[::]",
+			PIDFile:        true,
+			Mode:           "production",
+			Update:         UpdateConfig{Branch: "stable", DeferDays: 0},
+			MaxRadiusMiles: 100,
+			Tokens:         TokensConfig{MaxLinked: 25, CookieMaxAge: "1y"},
 			Pages: PagesConfig{
 				Contact: ContactPageConfig{
 					Enabled:        true,
@@ -1690,22 +1671,14 @@ func LoadFile(path string) (*ServerConfig, error) {
 	finishWarnings := beginInvalidTypeWarningScope()
 	defer finishWarnings()
 
-	_, statErr := os.Stat(path)
-	firstRun := os.IsNotExist(statErr)
-	templateResetRecorded := ""
-	templateReset := false
-	if !firstRun {
-		recordedVersion, reset, resetErr := resetConfigForTemplateVersion(path)
-		if resetErr != nil {
-			return nil, resetErr
-		}
-		if reset {
-			templateReset = true
-			templateResetRecorded = recordedVersion
-			log.Printf("WARN configuration template reset: recorded version %s is older than required version %s", recordedVersion, TemplateVersion)
-			firstRun = true
-		}
+	info, statErr := os.Stat(path)
+	if statErr == nil && !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("configuration path %s is not a regular file", filepath.Base(path))
 	}
+	if statErr != nil && !os.IsNotExist(statErr) {
+		return nil, fmt.Errorf("inspect configuration path: %w", statErr)
+	}
+	firstRun := os.IsNotExist(statErr)
 	defaults := DefaultConfig()
 	if firstRun {
 		if value, ok := os.LookupEnv("I2P_ENABLED"); ok {
@@ -1871,8 +1844,6 @@ func LoadFile(path string) (*ServerConfig, error) {
 		cfg = defaults
 	}
 	cfg.Runtime.FirstRun = firstRun
-	cfg.Runtime.TemplateReset = templateReset
-	cfg.Runtime.TemplateResetRecorded = templateResetRecorded
 	cfg.Runtime.ConfigurationDegraded = configUnavailable || secrets.Unavailable || secrets.InvalidToken
 	cfg.Runtime.ConfigOverrides = collectConfigOverrides(path)
 	syncConfigAliases(cfg)
@@ -2003,19 +1974,12 @@ func LoadFile(path string) (*ServerConfig, error) {
 				}
 			}
 			if inferred := databaseDriverFromURL(connectionURL); inferred != "" {
-				driverNamedAsIgnored := false
-				for _, name := range databaseEnv.separate {
-					if name == databaseEnv.driverName {
-						driverNamedAsIgnored = true
-						break
-					}
-				}
-				if driver != "" && NormalizeDatabaseDriver(driver) != inferred && !driverNamedAsIgnored {
-					log.Printf("Warning: DATABASE_URL scheme selects database driver %s; ignoring %s", inferred, databaseEnv.driverName)
+				if driver != "" && NormalizeDatabaseDriver(driver) != inferred && len(databaseEnv.separate) == 0 {
+					log.Printf("Warning: DATABASE_URL scheme selects database driver %s; ignoring DB_TYPE", inferred)
 				}
 				cfg.Server.Database.Driver = inferred
 			} else if driver != "" {
-				cfg.Server.Database.Driver = databaseDriverFromEnvironmentOrDefaultNamed(driver, defaults.Server.Database.Driver, databaseEnv.driverName)
+				cfg.Server.Database.Driver = databaseDriverFromEnvironmentOrDefaultNamed(driver, defaults.Server.Database.Driver, "DB_TYPE")
 			}
 			if databaseURLHasCredential(connectionURL) {
 				secrets.Server.Database.URL = connectionURL
@@ -2037,7 +2001,7 @@ func LoadFile(path string) (*ServerConfig, error) {
 		} else if len(databaseEnv.separate) > 0 && savedURL == "" {
 			selectedDriver := driver
 			if selectedDriver != "" {
-				selectedDriver = databaseDriverFromEnvironmentOrDefaultNamed(selectedDriver, defaults.Server.Database.Driver, databaseEnv.driverName)
+				selectedDriver = databaseDriverFromEnvironmentOrDefaultNamed(selectedDriver, defaults.Server.Database.Driver, "DB_TYPE")
 			}
 			if selectedDriver == "" && databaseHostImpliesSQLite(databaseEnv.host) {
 				selectedDriver = "sqlite"
@@ -3645,7 +3609,7 @@ func generateConfigYAML(cfg *ServerConfig) string {
 		server = make(map[string]any)
 		values["server"] = server
 	}
-	server["template_version"] = TemplateVersion
+	server["spec_version"] = SpecVersion
 	formatted, err := yaml.Marshal(values)
 	if err != nil {
 		return ""

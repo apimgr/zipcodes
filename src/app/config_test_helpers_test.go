@@ -11,8 +11,8 @@ import (
 
 func writeCurrentConfigFixture(t *testing.T, path, contents string) {
 	t.Helper()
-	if filepath.Base(path) == "server.yml" && !strings.Contains(contents, "template_version:") {
-		marker := "  template_version: \"" + config.TemplateVersion + "\"\n"
+	if filepath.Base(path) == "server.yml" && !strings.Contains(contents, "spec_version:") {
+		marker := "  spec_version: \"" + config.SpecVersion + "\"\n"
 		switch {
 		case strings.HasPrefix(contents, "server:\n"):
 			contents = strings.Replace(contents, "server:\n", "server:\n"+marker, 1)

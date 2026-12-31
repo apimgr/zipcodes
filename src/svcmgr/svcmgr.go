@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -38,9 +37,6 @@ var (
 	serviceAccountShell       = lookupServiceAccountShell
 	serviceRunitScanDirectory = runitScanDirectory
 	serviceS6ScanDirectory    = s6ScanDirectory
-	serviceLegacyAccount      = func() (*user.User, error) { return user.Lookup("_" + appName) }
-	serviceLegacyOwnerUID     = fileOwnerUID
-	serviceLegacyChown        = os.Chown
 )
 
 var reservedServiceIDs = map[int]struct{}{
@@ -514,10 +510,7 @@ func prepareUnixServiceAccount(platform string) error {
 		if err := prepareServiceDirectories(platform, uid, gid); err != nil {
 			return err
 		}
-		if platform != "darwin" {
-			return nil
-		}
-		return migrateLegacyMacOSServiceAccount(uid, gid)
+		return nil
 	}
 
 	var id int
@@ -563,82 +556,7 @@ func prepareUnixServiceAccount(platform string) error {
 	if err := prepareServiceDirectories(platform, id, id); err != nil {
 		return err
 	}
-	if platform != "darwin" {
-		return nil
-	}
-	return migrateLegacyMacOSServiceAccount(id, id)
-}
-
-func migrateLegacyMacOSServiceAccount(uid, gid int) error {
-	legacyAccount, err := serviceLegacyAccount()
-	if err != nil {
-		var unknownUser user.UnknownUserError
-		if errors.As(err, &unknownUser) {
-			return nil
-		}
-		return fmt.Errorf("inspect legacy macOS service account: %w", err)
-	}
-	legacyUID, err := strconv.Atoi(legacyAccount.Uid)
-	if err != nil {
-		return fmt.Errorf("parse legacy macOS service UID: %w", err)
-	}
-	paths := []string{
-		"/Library/Application Support/" + orgName + "/" + appName,
-		"/Library/Caches/" + orgName + "/" + appName,
-		"/Library/Logs/" + orgName + "/" + appName,
-	}
-	for _, path := range paths {
-		root := rootedPath(path)
-		if _, err := os.Lstat(root); err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			return fmt.Errorf("inspect legacy-owned directory %s: %w", path, err)
-		}
-		err := filepath.WalkDir(root, func(current string, entry os.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			info, err := entry.Info()
-			if err != nil {
-				return err
-			}
-			if info.Mode()&os.ModeSymlink != 0 {
-				return nil
-			}
-			ownerUID, ok := serviceLegacyOwnerUID(info)
-			if !ok || ownerUID != legacyUID {
-				return nil
-			}
-			if err := serviceLegacyChown(current, uid, gid); err != nil {
-				return fmt.Errorf("reassign legacy-owned path %s: %w", current, err)
-			}
-			return nil
-		})
-		if err != nil {
-			return fmt.Errorf("reassign legacy macOS service data: %w", err)
-		}
-	}
-	log.Printf("WARNING legacy macOS service account %q remains; its application directories were reassigned to %q; remove the legacy account manually when it is no longer needed", legacyAccount.Username, appName)
 	return nil
-}
-
-func fileOwnerUID(info os.FileInfo) (int, bool) {
-	value := reflect.ValueOf(info.Sys())
-	if !value.IsValid() {
-		return 0, false
-	}
-	if value.Kind() == reflect.Pointer {
-		value = value.Elem()
-	}
-	if !value.IsValid() {
-		return 0, false
-	}
-	field := value.FieldByName("Uid")
-	if !field.IsValid() || !field.CanUint() {
-		return 0, false
-	}
-	return int(field.Uint()), true
 }
 
 func serviceAccountHomeDirectory(platform string) string {

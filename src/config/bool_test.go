@@ -68,7 +68,7 @@ func TestIsTruthyAndIsFalsy(t *testing.T) {
 func TestYAMLConfigurationBooleanAliases(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "server.yml")
-	if err := os.WriteFile(path, []byte("server:\n  template_version: \""+TemplateVersion+"\"\nssl:\n  enabled: totally\ni2p:\n  enabled: nein\nscheduler:\n  backup_daily:\n    enabled: yep\nannouncements:\n  messages:\n    - id: notice\n      dismissible: nay\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("server:\n  spec_version: \""+SpecVersion+"\"\nssl:\n  enabled: totally\ni2p:\n  enabled: nein\nscheduler:\n  backup_daily:\n    enabled: yep\nannouncements:\n  messages:\n    - id: notice\n      dismissible: nay\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := LoadFile(path)

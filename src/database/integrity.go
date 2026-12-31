@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const initializedDatabaseIntegrityTimeout = migrationDatabaseOperationTimeout
+const initializedDatabaseIntegrityTimeout = longDatabaseOperationTimeout
 
 func verifyInitializedDatabase(db *DB) error {
 	ctx, cancel := context.WithTimeout(context.Background(), initializedDatabaseIntegrityTimeout)

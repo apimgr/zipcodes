@@ -124,6 +124,25 @@ func CheckPIDFile(pidPath string) (bool, int, error) {
 	return checkPIDFile(pidPath)
 }
 
+// ExistingServerPIDReadOnly reports an exact matching process without modifying the PID file.
+func ExistingServerPIDReadOnly(pidPath string) (bool, int, error) {
+	if IsContainer() || runtime.GOOS == "windows" {
+		return false, 0, nil
+	}
+	data, err := os.ReadFile(pidPath)
+	if os.IsNotExist(err) {
+		return false, 0, nil
+	}
+	if err != nil {
+		return false, 0, fmt.Errorf("read PID file: %w", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 || !isProcessRunning(pid) || !isOurProcess(pid) {
+		return false, 0, nil
+	}
+	return true, pid, nil
+}
+
 func checkPIDFile(pidPath string) (bool, int, error) {
 	data, err := os.ReadFile(pidPath)
 	if os.IsNotExist(err) {

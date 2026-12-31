@@ -17,10 +17,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/apimgr/zipcodes/src/common/i18n"
-	"github.com/apimgr/zipcodes/src/common/templateversion"
+	"github.com/apimgr/zipcodes/src/common/specversion"
 	"github.com/apimgr/zipcodes/src/logging"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "github.com/microsoft/go-mssqldb"
@@ -125,6 +126,8 @@ type DB struct {
 	databaseExisted       bool
 	templateReset         bool
 	templateResetRecorded string
+	templateResetDone     bool
+	templateStoreExisted  bool
 	auditOutboxMu         sync.Mutex
 	rateTable             string
 	hotMu                 sync.Mutex
@@ -136,13 +139,15 @@ type DB struct {
 	closeErr              error
 }
 
+var inMemoryDatabaseSequence atomic.Uint64
+
 // Initialize creates and initializes the database
 func Initialize(dbPath string) (*DB, error) {
 	return InitializeWithPool(dbPath, 25, 5, 5*time.Minute, time.Minute)
 }
 
 // InitializeWithPool opens independent read-only and single-writer SQLite pools.
-func InitializeWithPool(dbPath string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration) (*DB, error) {
+func InitializeWithPool(dbPath string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration, templateReset ...bool) (*DB, error) {
 	if parsed, err := url.Parse(dbPath); err == nil && parsed.Scheme == "file" {
 		if parsed.Host != "" && parsed.Host != "localhost" {
 			return nil, fmt.Errorf("SQLite file URL must not name a remote host")
@@ -152,8 +157,12 @@ func InitializeWithPool(dbPath string, maxOpen, maxIdle int, maxLifetime, maxIdl
 			return nil, fmt.Errorf("SQLite file URL requires a path")
 		}
 	}
+	inMemory := dbPath == ":memory:"
+	if inMemory {
+		dbPath = fmt.Sprintf(":memory:zipcodes-%d", inMemoryDatabaseSequence.Add(1))
+	}
 	databaseExisted := false
-	if dbPath != ":memory:" {
+	if !inMemory {
 		if err := validateDatabaseFilesystem(dbPath); err != nil {
 			return nil, err
 		}
@@ -190,7 +199,7 @@ func InitializeWithPool(dbPath string, maxOpen, maxIdle int, maxLifetime, maxIdl
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("failed to connect to database: %w", err)
 	}
-	if dbPath != ":memory:" {
+	if !inMemory {
 		var journal string
 		if err := writeDB.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&journal); err != nil || !strings.EqualFold(journal, "wal") {
 			_ = readDB.Close()
@@ -209,7 +218,7 @@ func InitializeWithPool(dbPath string, maxOpen, maxIdle int, maxLifetime, maxIdl
 	db := &DB{conn: &instrumentedSQLDB{DB: readDB, writeDB: writeDB}, databaseExisted: databaseExisted, rateTable: "rate_limits", hotTokens: make(map[string]int64), hotRates: make(map[string]RateLimitCounter), hotStop: make(chan struct{}), hotDone: make(chan struct{})}
 
 	// Create schema
-	if err := db.createSchema(); err != nil {
+	if err := db.createSchemaWithReset(resetRequested(templateReset)); err != nil {
 		_ = db.conn.Close()
 		return nil, fmt.Errorf("failed to create schema: %w", err)
 	}
@@ -231,7 +240,7 @@ func InitializeWithPool(dbPath string, maxOpen, maxIdle int, maxLifetime, maxIdl
 }
 
 // InitializeRemote opens the configured libSQL database through the pure-Go database/sql driver.
-func InitializeRemote(databaseURL, token string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration) (*DB, error) {
+func InitializeRemote(databaseURL, token string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration, templateReset ...bool) (*DB, error) {
 	parsed, err := url.Parse(databaseURL)
 	if err != nil || (parsed.Scheme != "libsql" && parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Hostname() == "" {
 		return nil, fmt.Errorf("remote database URL must use libsql://, https://, or an allowed private http:// host")
@@ -267,7 +276,7 @@ func InitializeRemote(databaseURL, token string, maxOpen, maxIdle int, maxLifeti
 		return nil, fmt.Errorf("connect to remote libSQL database failed: %w", remoteConnectionFailure{cause: err, message: redactRemoteCredential(err.Error(), parsed, token), connection: isDatabaseConnectionError(err) || errors.Is(err, context.DeadlineExceeded)})
 	}
 	db := &DB{conn: &instrumentedSQLDB{DB: conn, writeDB: conn, remote: true}, rateTable: "rate_limits", hotTokens: make(map[string]int64), hotRates: make(map[string]RateLimitCounter), hotStop: make(chan struct{}), hotDone: make(chan struct{})}
-	if err := db.createSchema(); err != nil {
+	if err := db.createSchemaWithReset(resetRequested(templateReset)); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("initialize remote libSQL schema: %s", redactRemoteCredential(err.Error(), parsed, token))
 	}
@@ -293,7 +302,7 @@ func InitializePostgres(databaseURL string, maxOpen, maxIdle int, maxLifetime, m
 }
 
 // InitializePostgresWithTLS opens a pooled PostgreSQL primary with configured TLS files.
-func InitializePostgresWithTLS(databaseURL string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration, tlsOptions RemoteTLSOptions) (*DB, error) {
+func InitializePostgresWithTLS(databaseURL string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration, tlsOptions RemoteTLSOptions, templateReset ...bool) (*DB, error) {
 	parsed, err := url.Parse(databaseURL)
 	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") || parsed.Hostname() == "" || parsed.User == nil {
 		return nil, fmt.Errorf("PostgreSQL database URL must use postgres:// or postgresql:// and include a user")
@@ -311,7 +320,7 @@ func InitializePostgresWithTLS(databaseURL string, maxOpen, maxIdle int, maxLife
 	}
 	db := newRemoteDB(conn, true)
 	db.conn.postgres = true
-	if err := db.createSchema(); err != nil {
+	if err := db.createSchemaWithReset(resetRequested(templateReset)); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("initialize PostgreSQL schema: %s", redactPostgresCredential(err.Error(), parsed))
 	}
@@ -357,7 +366,7 @@ func InitializeMySQL(databaseURL string, maxOpen, maxIdle int, maxLifetime, maxI
 }
 
 // InitializeMySQLWithTLS opens a pooled MySQL or MariaDB primary with configured TLS files.
-func InitializeMySQLWithTLS(databaseURL string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration, tlsOptions RemoteTLSOptions) (*DB, error) {
+func InitializeMySQLWithTLS(databaseURL string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration, tlsOptions RemoteTLSOptions, templateReset ...bool) (*DB, error) {
 	dsn, parsed, err := mysqlDSNFromURL(databaseURL, tlsOptions)
 	if err != nil {
 		return nil, err
@@ -375,7 +384,7 @@ func InitializeMySQLWithTLS(databaseURL string, maxOpen, maxIdle int, maxLifetim
 	}
 	db := newRemoteDB(conn, false)
 	db.conn.mysql = true
-	if err := db.createSchema(); err != nil {
+	if err := db.createSchemaWithReset(resetRequested(templateReset)); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("initialize MySQL schema: %s", redactPostgresCredential(err.Error(), parsed))
 	}
@@ -421,7 +430,7 @@ func InitializeMSSQL(databaseURL string, maxOpen, maxIdle int, maxLifetime, maxI
 }
 
 // InitializeMSSQLWithTLS opens a pooled SQL Server primary with configured TLS files.
-func InitializeMSSQLWithTLS(databaseURL string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration, tlsOptions RemoteTLSOptions) (*DB, error) {
+func InitializeMSSQLWithTLS(databaseURL string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration, tlsOptions RemoteTLSOptions, templateReset ...bool) (*DB, error) {
 	connectionString, parsed, err := normalizeMSSQLConnectionString(databaseURL)
 	if err != nil {
 		return nil, err
@@ -439,7 +448,7 @@ func InitializeMSSQLWithTLS(databaseURL string, maxOpen, maxIdle int, maxLifetim
 	}
 	db := newRemoteDB(conn, false)
 	db.conn.mssql = true
-	if err := db.createSchema(); err != nil {
+	if err := db.createSchemaWithReset(resetRequested(templateReset)); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("initialize SQL Server schema: %s", redactMSSQLDriverError(err.Error(), connectionString, parsed))
 	}
@@ -709,6 +718,8 @@ func sqliteDSN(path string, readOnly bool) string {
 	var dsn string
 	if path == ":memory:" {
 		dsn = "file:zipcodes-shared-memory?mode=memory&cache=shared"
+	} else if strings.HasPrefix(path, ":memory:zipcodes-") {
+		dsn = "file:zipcodes-" + strings.TrimPrefix(path, ":memory:zipcodes-") + "?mode=memory&cache=shared"
 	} else {
 		dsn = (&url.URL{Scheme: "file", Path: path}).String()
 	}
@@ -726,11 +737,27 @@ func sqliteDSN(path string, readOnly bool) string {
 }
 
 // createSchema creates the database tables
+func resetRequested(value []bool) bool {
+	return len(value) > 0 && value[0]
+}
+
 func (db *DB) createSchema() error {
-	if err := db.resetDatabaseForTemplateVersion(templateversion.Current); err != nil {
-		return err
+	return db.createSchemaWithReset(false)
+}
+
+func (db *DB) createSchemaWithReset(resetForSpecVersion bool) error {
+	if specversion.ResetEnabled() && resetForSpecVersion {
+		if err := db.resetDatabaseForSpecVersion(specversion.ResetThreshold(time.Now())); err != nil {
+			return err
+		}
 	}
 	schema := `
+	CREATE TABLE IF NOT EXISTS server_state (
+		key TEXT PRIMARY KEY,
+		value TEXT NOT NULL,
+		updated_at TEXT NOT NULL
+	);
+
 	CREATE TABLE IF NOT EXISTS dataset_metadata (
 		key TEXT PRIMARY KEY,
 		value TEXT NOT NULL
@@ -945,9 +972,9 @@ func (db *DB) createSchema() error {
 	CREATE INDEX IF NOT EXISTS idx_zipcodes_longitude_numeric ON zipcodes(CAST(longitude AS REAL));
 	`
 
-	ctx, cancel := context.WithTimeout(context.Background(), migrationDatabaseOperationTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), longDatabaseOperationTimeout)
 	defer cancel()
-	ctx = withDatabaseQueryTimeout(ctx, migrationDatabaseOperationTimeout)
+	ctx = withDatabaseQueryTimeout(ctx, longDatabaseOperationTimeout)
 	if db.rateTable == "" {
 		db.rateTable = "rate_limits"
 	}
@@ -957,45 +984,13 @@ func (db *DB) createSchema() error {
 		if statement == "" {
 			continue
 		}
+		statement = finalSchemaStatement(statement, db.conn.mysql, db.conn.mssql)
 		if _, err := db.conn.ExecContext(ctx, statement); err != nil {
 			if db.conn.mysql && mysqlDuplicateIndex(err) {
 				continue
 			}
-			return schemaMigrationError(statement, err)
+			return schemaInitializationError(statement, err)
 		}
-	}
-	if db.conn.mysql {
-		if err := db.ensureMySQLAPITokenIndexColumns(ctx); err != nil {
-			return fmt.Errorf("add MySQL API token index columns: %w", err)
-		}
-		if err := db.ensureMySQLZipcodeIndexColumns(ctx); err != nil {
-			return fmt.Errorf("add MySQL ZIP index columns: %w", err)
-		}
-	}
-	if db.conn.mssql {
-		if err := db.ensureMSSQLZipcodeIndexColumns(ctx); err != nil {
-			return fmt.Errorf("add SQL Server ZIP index columns: %w", err)
-		}
-	}
-	if err := db.ensureRateLimitBucketColumns(ctx); err != nil {
-		return fmt.Errorf("migrate rate-limit token-bucket columns: %w", err)
-	}
-	if err := db.ensureRateLimitIdentityColumns(ctx); err != nil {
-		return fmt.Errorf("migrate rate-limit identity columns: %w", err)
-	}
-	for _, statement := range []string{
-		`ALTER TABLE zipcodes ADD COLUMN state_full TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE zipcodes ADD COLUMN timezone TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE zipcodes ADD COLUMN area_codes TEXT NOT NULL DEFAULT '[]'`,
-		`ALTER TABLE audit_log ADD COLUMN source TEXT`,
-		`ALTER TABLE security_reports ADD COLUMN researcher_language TEXT NOT NULL DEFAULT 'en'`,
-	} {
-		if _, err := db.conn.ExecContext(ctx, statement); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") && !isPostgresDuplicateColumn(err) && !mysqlDuplicateColumn(err) && !mssqlDuplicateColumn(err) {
-			return schemaMigrationError(statement, err)
-		}
-	}
-	if err := db.ensureSecurityReportIDWindow(ctx); err != nil {
-		return err
 	}
 	rateIndex := "idx_rate_limits_window"
 	indexes = append(indexes,
@@ -1015,10 +1010,13 @@ func (db *DB) createSchema() error {
 			if db.conn.mysql && mysqlDuplicateIndex(err) {
 				continue
 			}
-			return schemaMigrationError(statement, err)
+			return schemaInitializationError(statement, err)
 		}
 	}
-	return db.recordTemplateVersionIfMissing(templateversion.Current)
+	if err := runSpecMigrations(ctx, db, specMigrations); err != nil {
+		return err
+	}
+	return db.recordSpecVersionIfMissing(specversion.RecordedVersion(time.Now()))
 }
 
 func splitSchemaIndexes(schema string) (statements, indexes []string) {
@@ -1037,60 +1035,49 @@ func splitSchemaIndexes(schema string) (statements, indexes []string) {
 	return statements, indexes
 }
 
-func (db *DB) ensureMySQLAPITokenIndexColumns(ctx context.Context) error {
-	statements := []string{
-		`ALTER TABLE srv_api_tokens ADD COLUMN primary_owner_id VARCHAR(255) GENERATED ALWAYS AS (CASE WHEN kind = 'primary' AND revoked_at IS NULL THEN owner_id ELSE NULL END) STORED`,
-		`ALTER TABLE srv_api_tokens ADD COLUMN linked_owner_id VARCHAR(255) GENERATED ALWAYS AS (CASE WHEN kind = 'linked' THEN owner_id ELSE NULL END) STORED`,
-		`ALTER TABLE srv_api_tokens ADD COLUMN linked_name VARCHAR(255) GENERATED ALWAYS AS (CASE WHEN kind = 'linked' THEN name ELSE NULL END) STORED`,
+func finalSchemaStatement(statement string, mysql, mssql bool) string {
+	if !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(statement)), "CREATE TABLE") {
+		return statement
 	}
-	for _, statement := range statements {
-		if _, err := db.conn.ExecContext(ctx, statement); err != nil && !mysqlDuplicateColumn(err) {
-			return err
+	var columns []string
+	if mysql {
+		switch {
+		case strings.Contains(statement, "CREATE TABLE IF NOT EXISTS api_tokens"):
+			columns = []string{
+				`primary_owner_id VARCHAR(255) GENERATED ALWAYS AS (CASE WHEN kind = 'primary' AND revoked_at IS NULL THEN owner_id ELSE NULL END) STORED`,
+				`linked_owner_id VARCHAR(255) GENERATED ALWAYS AS (CASE WHEN kind = 'linked' THEN owner_id ELSE NULL END) STORED`,
+				`linked_name VARCHAR(255) GENERATED ALWAYS AS (CASE WHEN kind = 'linked' THEN name ELSE NULL END) STORED`,
+			}
+		case strings.Contains(statement, "CREATE TABLE IF NOT EXISTS zipcodes"):
+			columns = []string{
+				`latitude_numeric DECIMAL(20,8) GENERATED ALWAYS AS (CAST(latitude AS DECIMAL(20,8))) STORED`,
+				`longitude_numeric DECIMAL(20,8) GENERATED ALWAYS AS (CAST(longitude AS DECIMAL(20,8))) STORED`,
+			}
 		}
 	}
-	return db.recordTemplateVersionIfMissing(templateversion.Current)
-}
-
-func (db *DB) ensureMySQLZipcodeIndexColumns(ctx context.Context) error {
-	statements := []string{
-		`ALTER TABLE srv_zipcodes ADD COLUMN latitude_numeric DECIMAL(20,8) GENERATED ALWAYS AS (CAST(latitude AS DECIMAL(20,8))) STORED`,
-		`ALTER TABLE srv_zipcodes ADD COLUMN longitude_numeric DECIMAL(20,8) GENERATED ALWAYS AS (CAST(longitude AS DECIMAL(20,8))) STORED`,
-	}
-	for _, statement := range statements {
-		if _, err := db.conn.ExecContext(ctx, statement); err != nil && !mysqlDuplicateColumn(err) {
-			return err
+	if mssql && strings.Contains(statement, "CREATE TABLE IF NOT EXISTS zipcodes") {
+		columns = []string{
+			`latitude_numeric AS (TRY_CONVERT(DECIMAL(20,8), latitude)) PERSISTED`,
+			`longitude_numeric AS (TRY_CONVERT(DECIMAL(20,8), longitude)) PERSISTED`,
 		}
 	}
-	return nil
-}
-
-func (db *DB) ensureMSSQLZipcodeIndexColumns(ctx context.Context) error {
-	statements := []string{
-		`IF COL_LENGTH(N'dbo.srv_zipcodes', N'latitude_numeric') IS NULL ALTER TABLE dbo.srv_zipcodes ADD latitude_numeric AS (TRY_CONVERT(DECIMAL(20,8), latitude)) PERSISTED`,
-		`IF COL_LENGTH(N'dbo.srv_zipcodes', N'longitude_numeric') IS NULL ALTER TABLE dbo.srv_zipcodes ADD longitude_numeric AS (TRY_CONVERT(DECIMAL(20,8), longitude)) PERSISTED`,
+	if len(columns) == 0 {
+		return statement
 	}
-	for _, statement := range statements {
-		if _, err := db.conn.ExecContext(ctx, statement); err != nil && !mssqlDuplicateColumn(err) {
-			return err
-		}
+	end := strings.LastIndexByte(statement, ')')
+	if end < 0 {
+		return statement
 	}
-	return nil
+	return statement[:end] + ",\n\t\t" + strings.Join(columns, ",\n\t\t") + statement[end:]
 }
 
-func mssqlDuplicateColumn(err error) bool {
-	var driverErr mssqldriver.Error
-	return errors.As(err, &driverErr) && driverErr.Number == 2705
-}
-
-func schemaMigrationError(statement string, err error) error {
+func schemaInitializationError(statement string, err error) error {
 	fields := strings.Fields(statement)
 	table := "unknown"
 	if len(fields) >= 3 {
 		command := strings.ToUpper(fields[0])
 		object := strings.ToUpper(fields[1])
 		switch {
-		case command == "ALTER" && object == "TABLE":
-			table = fields[2]
 		case command == "INSERT" && object == "INTO":
 			table = fields[2]
 		case command == "UPDATE":
@@ -1116,7 +1103,7 @@ func schemaMigrationError(statement string, err error) error {
 		table = table[:parenthesis]
 	}
 	table = strings.Trim(table, "`\"'[](),")
-	return fmt.Errorf("database schema migration failed for table %s, statement %q: %w", table, strings.TrimSpace(statement), err)
+	return fmt.Errorf("database schema initialization failed for table %s, statement %q: %w", table, strings.TrimSpace(statement), err)
 }
 
 // LoadFromJSON loads zipcode data from embedded JSON bytes

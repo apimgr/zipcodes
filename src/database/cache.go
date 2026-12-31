@@ -131,7 +131,7 @@ func clearMirrorDirtyMarker(path string) error {
 }
 
 // ConfigureSQLiteCache enables a separate local SQLite read replica for a remote database.
-func (db *DB) ConfigureSQLiteCache(path string, syncInterval, maxAge time.Duration, encryptionKey []byte, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration) error {
+func (db *DB) ConfigureSQLiteCache(path string, syncInterval, maxAge time.Duration, encryptionKey []byte, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration, templateReset ...bool) error {
 	if db == nil || db.conn == nil || !db.conn.remote {
 		return errors.New("SQLite read cache requires a remote database")
 	}
@@ -208,9 +208,17 @@ func (db *DB) ConfigureSQLiteCache(path string, syncInterval, maxAge time.Durati
 		return fmt.Errorf("set SQLite database cache synchronous mode: %w", err)
 	}
 	cacheSchema := &DB{conn: &instrumentedSQLDB{DB: cacheDB, writeDB: cacheWriteDB}}
-	if err := cacheSchema.createSchema(); err != nil {
+	if err := cacheSchema.createSchemaWithReset(resetRequested(templateReset)); err != nil {
 		closeCache()
 		return fmt.Errorf("initialize SQLite database cache schema: %w", err)
+	}
+	if cacheSchema.templateReset {
+		for _, table := range []string{"mirror_journal", "mirror_control"} {
+			if _, err := cacheWriteDB.ExecContext(ctx, `DROP TABLE IF EXISTS `+table); err != nil {
+				closeCache()
+				return fmt.Errorf("reset local mirror table %s: %w", table, err)
+			}
+		}
 	}
 	if _, err := cacheSchema.conn.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS cache_meta (table_name TEXT PRIMARY KEY, synced_at INTEGER NOT NULL, watermark TEXT NOT NULL DEFAULT '')`); err != nil {
 		closeCache()

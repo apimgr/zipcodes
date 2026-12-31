@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -19,17 +18,16 @@ import (
 )
 
 func TestPrepareStartupDatabaseInitializesSecretsIdempotently(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "server.yml")
 	db, err := database.InitializeWithPool(":memory:", 1, 1, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	if _, _, err := db.EnsureTemplateVersion(config.TemplateVersion); err != nil {
+	if _, _, err := db.EnsureSpecVersion(config.SpecVersion); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := prepareStartupDatabase(configPath, false, "", db); err != nil {
+	if err := prepareStartupDatabase(db); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"installation_secret", "cookie_signing_key", "csrf_token_secret"} {
@@ -39,7 +37,7 @@ func TestPrepareStartupDatabaseInitializesSecretsIdempotently(t *testing.T) {
 			t.Fatalf("first %s length = %d, found=%t, error = %v", name, len(decoded), found, err)
 		}
 	}
-	if err := prepareStartupDatabase(configPath, false, "", db); err != nil {
+	if err := prepareStartupDatabase(db); err != nil {
 		t.Fatal(err)
 	}
 	if err := refreshRuntimeCSRFSecretKeys(db, time.Now().UTC()); err != nil {
@@ -71,7 +69,7 @@ func TestPrepareStartupDatabaseInitializesSecretsIdempotently(t *testing.T) {
 	}
 }
 
-func TestPrepareStartupDatabaseResetsDatabaseWhenConfigurationIsOutdated(t *testing.T) {
+func TestPrepareStartupDatabaseDoesNotResetCurrentDatabaseForNodeConfiguration(t *testing.T) {
 	db, err := database.InitializeWithPool(":memory:", 1, 1, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -83,20 +81,19 @@ func TestPrepareStartupDatabaseResetsDatabaseWhenConfigurationIsOutdated(t *test
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareStartupDatabase("", true, "202601010000", db); err != nil {
+	if err := prepareStartupDatabase(db); err != nil {
 		t.Fatal(err)
 	}
-	if count, legacyCount, err := db.CountOwnerTokens("owner-before-config-reset"); err != nil || count != 0 || legacyCount != 0 {
-		t.Fatalf("owner tokens after outdated configuration reset = %d/%d, error = %v", count, legacyCount, err)
+	if count, legacyCount, err := db.CountOwnerTokens("owner-before-config-reset"); err != nil || count != 1 || legacyCount != 0 {
+		t.Fatalf("owner tokens after startup version check = %d/%d, error = %v", count, legacyCount, err)
 	}
-	version, reset, err := db.EnsureTemplateVersion(config.TemplateVersion)
-	if err != nil || reset || version != config.TemplateVersion {
-		t.Fatalf("database template version after configuration reset = %q, error = %v", version, err)
+	version, reset, err := db.EnsureSpecVersion(config.SpecVersion)
+	if err != nil || reset || version != config.SpecVersion {
+		t.Fatalf("database specification version after disabled reset = %q, error = %v", version, err)
 	}
 }
 
 func TestFinishStartupDatabaseRetriesEmbeddedDatasetFailure(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "server.yml")
 	db, err := database.InitializeWithPool(":memory:", 1, 1, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -104,14 +101,14 @@ func TestFinishStartupDatabaseRetriesEmbeddedDatasetFailure(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	audit := func(*database.DB) error { return nil }
-	if err := finishStartupDatabase(configPath, false, "", db, []byte("not json"), audit); err == nil {
+	if err := finishStartupDatabase(db, []byte("not json"), audit, "", false); err == nil {
 		t.Fatal("invalid embedded data did not fail database initialization")
 	}
 	zipcodeData, err := data.ReadFile("zipcodes.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := finishStartupDatabase(configPath, false, "", db, zipcodeData, audit); err != nil {
+	if err := finishStartupDatabase(db, zipcodeData, audit, "", false); err != nil {
 		t.Fatalf("retry with valid embedded data: %v", err)
 	}
 	stats, err := db.GetStats()

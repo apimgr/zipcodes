@@ -3578,7 +3578,7 @@ func TestHealthReportsExternalCacheFailureAsDegradedCheck(t *testing.T) {
 	}
 }
 
-func TestHealthReportsConfigurationMigrationDegraded(t *testing.T) {
+func TestHealthReportsConfigurationDegraded(t *testing.T) {
 	server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
 		cfg.Runtime.ConfigurationDegraded = true
 	})
@@ -3597,7 +3597,7 @@ func TestHealthReportsConfigurationMigrationDegraded(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatal("configuration migration health check was not reported")
+		t.Fatal("configuration health check was not reported")
 	}
 }
 
@@ -4934,7 +4934,7 @@ func TestI2PContactResponsesOmitEveryProjectEmail(t *testing.T) {
 func TestRateLimitCannotBeDisabledByConfig(t *testing.T) {
 	srv, db := newTestServer(t)
 	configPath := filepath.Join(srv.configDir, "server.yml")
-	legacyConfig := "server:\n  template_version: \"" + config.TemplateVersion + "\"\nlimit:\n  rate:\n    enabled: false\n    read:\n      requests: 1\n      window: 60\n    global_burst: 0\n"
+	legacyConfig := "server:\n  spec_version: \"" + config.SpecVersion + "\"\nlimit:\n  rate:\n    enabled: false\n    read:\n      requests: 1\n      window: 60\n    global_burst: 0\n"
 	if err := os.WriteFile(configPath, []byte(legacyConfig), 0o600); err != nil {
 		t.Fatal(err)
 	}

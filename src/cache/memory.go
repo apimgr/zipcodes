@@ -79,7 +79,19 @@ func (s *memoryStore) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
+func (s *memoryStore) Reset(ctx context.Context) error {
+	if err := validateContext(ctx); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	clear(s.values)
+	s.mu.Unlock()
+	return nil
+}
+
 func (*memoryStore) Close() error { return nil }
+
+func (noOpStore) Reset(ctx context.Context) error { return validateContext(ctx) }
 
 type noOpStore struct{}
 

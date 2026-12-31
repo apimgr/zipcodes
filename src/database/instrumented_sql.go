@@ -177,12 +177,12 @@ func isCriticalLocalWriteError(err error) bool {
 }
 
 const (
-	simpleQueryTimeout                = 5 * time.Second
-	complexQueryTimeout               = 15 * time.Second
-	writeQueryTimeout                 = 10 * time.Second
-	reportQueryTimeout                = 2 * time.Minute
-	bulkDatabaseOperationTimeout      = 60 * time.Second
-	migrationDatabaseOperationTimeout = 5 * time.Minute
+	simpleQueryTimeout           = 5 * time.Second
+	complexQueryTimeout          = 15 * time.Second
+	writeQueryTimeout            = 10 * time.Second
+	reportQueryTimeout           = 2 * time.Minute
+	bulkDatabaseOperationTimeout = 60 * time.Second
+	longDatabaseOperationTimeout = 5 * time.Minute
 )
 
 type queryTimeoutContextKey struct{}
@@ -836,7 +836,7 @@ func databaseObjectName(name string, remote bool) string {
 }
 
 var databaseTableNames = []string{
-	"dataset_metadata", "rate_limits", "rate_limit_counters", "rate_limit_identity_groups", "rate_limit_identity_evictions", "rate_limit_identity_state", "ip_blocks", "audit_log", "audit_outbox", "scheduler_tasks", "scheduler_history", "update_check_state", "backups", "app_secrets", "owners", "api_tokens", "security_reports", "security_pgp_key_metadata", "security_thanks", "captcha_challenges", "zipcodes", "server_health_stats", "server_health_request_hours", "current_dataset_zipcodes",
+	"server_state", "dataset_metadata", "rate_limits", "rate_limit_counters", "rate_limit_identity_groups", "rate_limit_identity_evictions", "rate_limit_identity_state", "ip_blocks", "audit_log", "audit_outbox", "scheduler_tasks", "scheduler_history", "update_check_state", "backups", "app_secrets", "owners", "api_tokens", "security_reports", "security_pgp_key_metadata", "security_thanks", "captcha_challenges", "zipcodes", "server_health_stats", "server_health_request_hours", "current_dataset_zipcodes",
 }
 
 func isSQLiteBusy(err error) bool {

@@ -58,7 +58,7 @@ func TestTokenRevocationUsesDocumentedLogDirectoryOverride(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	configContents := fmt.Sprintf("server:\n  template_version: %q\ndb:\n  driver: sqlite\n  url: %q\n", "202612301451", databasePath)
+	configContents := fmt.Sprintf("server:\n  spec_version: %q\ndb:\n  driver: sqlite\n  url: %q\n", "202612301451", databasePath)
 	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte(configContents), 0o600); err != nil {
 		t.Fatal(err)
 	}

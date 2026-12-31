@@ -332,13 +332,13 @@ func TestOutdatedIntegerTokenSchemaResetsWithoutConversion(t *testing.T) {
 	if err := legacy.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err := Initialize(path)
+	db, err := InitializeWithPool(path, 25, 5, 5*time.Minute, time.Minute, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
 	if _, err := db.APITokenByHash("legacy-hash"); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("legacy token survived template reset: %v", err)
+		t.Fatalf("legacy token survived specification reset: %v", err)
 	}
 	var owners, tokens int
 	if err := db.conn.QueryRow(`SELECT COUNT(*) FROM owners`).Scan(&owners); err != nil {

@@ -116,14 +116,14 @@ func openMaintenanceDatabase(cfg *config.ServerConfig, dataDir string) (*databas
 	return db, localPath, err
 }
 
-func initializeMSSQLDatabaseWithMirror(databaseURL string, cfg *config.ServerConfig, dataDir string, maxLifetime, maxIdleTime time.Duration) (*database.DB, error) {
+func initializeMSSQLDatabaseWithMirror(databaseURL string, cfg *config.ServerConfig, dataDir string, maxLifetime, maxIdleTime time.Duration, templateReset ...bool) (*database.DB, error) {
 	tlsOptions, err := databaseTLSOptions(cfg)
 	if err != nil {
 		return nil, err
 	}
-	db, err := database.InitializeMSSQLWithTLS(databaseURL, cfg.Server.Database.Pool.MaxOpen, cfg.Server.Database.Pool.MaxIdle, maxLifetime, maxIdleTime, tlsOptions)
+	db, err := database.InitializeMSSQLWithTLS(databaseURL, cfg.Server.Database.Pool.MaxOpen, cfg.Server.Database.Pool.MaxIdle, maxLifetime, maxIdleTime, tlsOptions, resetRequested(templateReset))
 	if err == nil {
-		if err := requireRemoteDatabaseCache(db, cfg, dataDir); err != nil {
+		if err := requireRemoteDatabaseCache(db, cfg, dataDir, templateReset...); err != nil {
 			return nil, fmt.Errorf("configure required local SQLite mirror: %w", err)
 		}
 		return db, nil
@@ -133,7 +133,7 @@ func initializeMSSQLDatabaseWithMirror(databaseURL string, cfg *config.ServerCon
 	}
 	candidate, candidateErr := database.OpenMSSQLMirrorCandidateWithTLS(databaseURL, cfg.Server.Database.Pool.MaxOpen, cfg.Server.Database.Pool.MaxIdle, maxLifetime, maxIdleTime, tlsOptions)
 	if candidateErr == nil {
-		candidateErr = configureRemoteDatabaseCache(candidate, cfg, dataDir)
+		candidateErr = configureRemoteDatabaseCache(candidate, cfg, dataDir, templateReset...)
 	}
 	if candidateErr == nil && candidate.IsDegraded() {
 		return candidate, nil
@@ -147,14 +147,14 @@ func initializeMSSQLDatabaseWithMirror(databaseURL string, cfg *config.ServerCon
 	return nil, err
 }
 
-func initializeMySQLDatabaseWithMirror(databaseURL string, cfg *config.ServerConfig, dataDir string, maxLifetime, maxIdleTime time.Duration) (*database.DB, error) {
+func initializeMySQLDatabaseWithMirror(databaseURL string, cfg *config.ServerConfig, dataDir string, maxLifetime, maxIdleTime time.Duration, templateReset ...bool) (*database.DB, error) {
 	tlsOptions, err := databaseTLSOptions(cfg)
 	if err != nil {
 		return nil, err
 	}
-	db, err := database.InitializeMySQLWithTLS(databaseURL, cfg.Server.Database.Pool.MaxOpen, cfg.Server.Database.Pool.MaxIdle, maxLifetime, maxIdleTime, tlsOptions)
+	db, err := database.InitializeMySQLWithTLS(databaseURL, cfg.Server.Database.Pool.MaxOpen, cfg.Server.Database.Pool.MaxIdle, maxLifetime, maxIdleTime, tlsOptions, resetRequested(templateReset))
 	if err == nil {
-		if err := requireRemoteDatabaseCache(db, cfg, dataDir); err != nil {
+		if err := requireRemoteDatabaseCache(db, cfg, dataDir, templateReset...); err != nil {
 			return nil, fmt.Errorf("configure required local SQLite mirror: %w", err)
 		}
 		return db, nil
@@ -164,7 +164,7 @@ func initializeMySQLDatabaseWithMirror(databaseURL string, cfg *config.ServerCon
 	}
 	candidate, candidateErr := database.OpenMySQLMirrorCandidateWithTLS(databaseURL, cfg.Server.Database.Pool.MaxOpen, cfg.Server.Database.Pool.MaxIdle, maxLifetime, maxIdleTime, tlsOptions)
 	if candidateErr == nil {
-		candidateErr = configureRemoteDatabaseCache(candidate, cfg, dataDir)
+		candidateErr = configureRemoteDatabaseCache(candidate, cfg, dataDir, templateReset...)
 	}
 	if candidateErr == nil && candidate.IsDegraded() {
 		return candidate, nil
@@ -178,14 +178,14 @@ func initializeMySQLDatabaseWithMirror(databaseURL string, cfg *config.ServerCon
 	return nil, err
 }
 
-func initializePostgresDatabaseWithMirror(databaseURL string, cfg *config.ServerConfig, dataDir string, maxLifetime, maxIdleTime time.Duration) (*database.DB, error) {
+func initializePostgresDatabaseWithMirror(databaseURL string, cfg *config.ServerConfig, dataDir string, maxLifetime, maxIdleTime time.Duration, templateReset ...bool) (*database.DB, error) {
 	tlsOptions, err := databaseTLSOptions(cfg)
 	if err != nil {
 		return nil, err
 	}
-	db, err := database.InitializePostgresWithTLS(databaseURL, cfg.Server.Database.Pool.MaxOpen, cfg.Server.Database.Pool.MaxIdle, maxLifetime, maxIdleTime, tlsOptions)
+	db, err := database.InitializePostgresWithTLS(databaseURL, cfg.Server.Database.Pool.MaxOpen, cfg.Server.Database.Pool.MaxIdle, maxLifetime, maxIdleTime, tlsOptions, resetRequested(templateReset))
 	if err == nil {
-		if err := requireRemoteDatabaseCache(db, cfg, dataDir); err != nil {
+		if err := requireRemoteDatabaseCache(db, cfg, dataDir, templateReset...); err != nil {
 			return nil, fmt.Errorf("configure required local SQLite mirror: %w", err)
 		}
 		return db, nil
@@ -196,7 +196,7 @@ func initializePostgresDatabaseWithMirror(databaseURL string, cfg *config.Server
 	}
 	candidate, candidateErr := database.OpenPostgresMirrorCandidateWithTLS(databaseURL, cfg.Server.Database.Pool.MaxOpen, cfg.Server.Database.Pool.MaxIdle, maxLifetime, maxIdleTime, tlsOptions)
 	if candidateErr == nil {
-		candidateErr = configureRemoteDatabaseCache(candidate, cfg, dataDir)
+		candidateErr = configureRemoteDatabaseCache(candidate, cfg, dataDir, templateReset...)
 	}
 	if candidateErr == nil && candidate.IsDegraded() {
 		return candidate, nil
@@ -263,10 +263,10 @@ func databaseTLSOptions(cfg *config.ServerConfig) (database.RemoteTLSOptions, er
 	return options, nil
 }
 
-func initializeRemoteDatabaseWithMirror(databaseURL string, cfg *config.ServerConfig, dataDir string, maxLifetime, maxIdleTime time.Duration) (*database.DB, error) {
-	db, err := database.InitializeRemote(databaseURL, cfg.Secrets.Server.Database.Token, cfg.Server.Database.Pool.MaxOpen, cfg.Server.Database.Pool.MaxIdle, maxLifetime, maxIdleTime)
+func initializeRemoteDatabaseWithMirror(databaseURL string, cfg *config.ServerConfig, dataDir string, maxLifetime, maxIdleTime time.Duration, templateReset ...bool) (*database.DB, error) {
+	db, err := database.InitializeRemote(databaseURL, cfg.Secrets.Server.Database.Token, cfg.Server.Database.Pool.MaxOpen, cfg.Server.Database.Pool.MaxIdle, maxLifetime, maxIdleTime, resetRequested(templateReset))
 	if err == nil {
-		if err := requireRemoteDatabaseCache(db, cfg, dataDir); err != nil {
+		if err := requireRemoteDatabaseCache(db, cfg, dataDir, templateReset...); err != nil {
 			return nil, fmt.Errorf("configure required local SQLite mirror: %w", err)
 		}
 		return db, nil
@@ -279,7 +279,7 @@ func initializeRemoteDatabaseWithMirror(databaseURL string, cfg *config.ServerCo
 	if candidateErr != nil {
 		return nil, fmt.Errorf("%w; no usable synchronized local mirror: %v", remoteErr, candidateErr)
 	}
-	candidateErr = configureRemoteDatabaseCache(candidate, cfg, dataDir)
+	candidateErr = configureRemoteDatabaseCache(candidate, cfg, dataDir, templateReset...)
 	if candidateErr == nil && candidate.IsDegraded() {
 		return candidate, nil
 	}
@@ -289,8 +289,8 @@ func initializeRemoteDatabaseWithMirror(databaseURL string, cfg *config.ServerCo
 	}
 	return nil, remoteErr
 }
-func requireRemoteDatabaseCache(db *database.DB, cfg *config.ServerConfig, dataDir string) error {
-	if err := configureRemoteDatabaseCache(db, cfg, dataDir); err != nil {
+func requireRemoteDatabaseCache(db *database.DB, cfg *config.ServerConfig, dataDir string, templateReset ...bool) error {
+	if err := configureRemoteDatabaseCache(db, cfg, dataDir, templateReset...); err != nil {
 		if db != nil {
 			if closeErr := db.Close(); closeErr != nil {
 				return errors.Join(err, fmt.Errorf("close remote database without required mirror: %w", closeErr))
@@ -301,7 +301,11 @@ func requireRemoteDatabaseCache(db *database.DB, cfg *config.ServerConfig, dataD
 	return nil
 }
 
-func configureRemoteDatabaseCache(db *database.DB, cfg *config.ServerConfig, dataDir string) error {
+func resetRequested(value []bool) bool {
+	return len(value) > 0 && value[0]
+}
+
+func configureRemoteDatabaseCache(db *database.DB, cfg *config.ServerConfig, dataDir string, templateReset ...bool) error {
 	cacheConfig := cfg.Server.Database.Cache
 	cachePath := strings.TrimSpace(cacheConfig.Path)
 	if cachePath == "" {
@@ -336,5 +340,5 @@ func configureRemoteDatabaseCache(db *database.DB, cfg *config.ServerConfig, dat
 	if err != nil || len(encryptionKey) != 32 {
 		return fmt.Errorf("server.security.encryption_key must be a 32-byte hexadecimal key to protect the local database mirror")
 	}
-	return db.ConfigureSQLiteCache(cachePath, syncInterval, maxAge, encryptionKey, pool.MaxOpen, pool.MaxIdle, maxLifetime, maxIdleTime)
+	return db.ConfigureSQLiteCache(cachePath, syncInterval, maxAge, encryptionKey, pool.MaxOpen, pool.MaxIdle, maxLifetime, maxIdleTime, resetRequested(templateReset))
 }

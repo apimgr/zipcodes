@@ -23,6 +23,7 @@ import (
 
 	"github.com/apimgr/zipcodes/src/backup"
 	"github.com/apimgr/zipcodes/src/cache"
+	"github.com/apimgr/zipcodes/src/common/specversion"
 	"github.com/apimgr/zipcodes/src/config"
 	"github.com/apimgr/zipcodes/src/database"
 	"github.com/apimgr/zipcodes/src/geoip"
@@ -235,6 +236,28 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	if err != nil {
 		runtimeFatalExit(70, "data directory %s cannot be resolved; fix its path: %v", runConfig.DataDir, err)
 	}
+	configPath := runConfig.ConfigPath
+	if configPath == "" {
+		configPath = filepath.Join(*configDir, "server.yml")
+	}
+	originalConfigPath := configPath
+	configPath, err = paths.ResolveAppFileTarget(configPath)
+	if err != nil {
+		runtimeFatalExit(78, "configuration file path %s cannot be resolved: %v", originalConfigPath, err)
+	}
+	if filepath.Clean(originalConfigPath) != filepath.Clean(configPath) {
+		log.Printf("INFO: resolved app path %s -> %s", originalConfigPath, configPath)
+	}
+	if !paths.IsContainer() {
+		pidPath := ResolvePIDFilePath(*pidFile, os.Getenv("PID_FILE"), paths.DefaultPIDFile(appName, *dataDir, startedElevated))
+		running, runningPID, pidErr := paths.ExistingServerPIDReadOnly(pidPath)
+		if pidErr != nil {
+			return fmt.Errorf("check existing server process before startup changes: %w", pidErr)
+		}
+		if running {
+			return fmt.Errorf("%w (pid %d)", paths.ErrAlreadyRunning, runningPID)
+		}
+	}
 	pgpSecurityDir, err := resolveProjectPGPSecurityDir(*configDir)
 	if err != nil {
 		runtimeFatalExit(78, "private PGP security path %s cannot be resolved: %v", filepath.Join(*configDir, "security"), err)
@@ -242,6 +265,24 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	createdDirectories := make([]string, 0, 5)
 	if err := secureStartupPaths(*configDir, *dataDir); err != nil {
 		runtimeFatalExit(78, "private path enforcement failed; repair configuration and private-path permissions: %v", err)
+	}
+	var resetErr error
+	firstRunSpecVersion := false
+	if runConfig.SchedulerTask == "" {
+		resetResult, preflightErr := runStartupAppReset(ctx, configPath, *configDir, *dataDir, *logsDir, *cacheDir, *backupDir, *pidFile, startedElevated)
+		firstRunSpecVersion = resetResult.FirstRun
+		if preflightErr != nil {
+			if resetResult.Config == nil {
+				return fmt.Errorf("application reset preflight failed: %w", preflightErr)
+			}
+			cfg = resetResult.Config
+			resetErr = preflightErr
+			log.Printf("WARN application reset is waiting for a successful preflight; serving maintenance until the next server start: %v", preflightErr)
+		} else if resetResult.AlreadyRunning {
+			return paths.ErrAlreadyRunning
+		} else if resetResult.Completed && resetResult.Started {
+			cfg = nil
+		}
 	}
 	configCreated, err := paths.EnsureDirWithCreated(*configDir)
 	if err != nil {
@@ -264,20 +305,6 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	} else if info, statErr := os.Stat(assetsDir); statErr != nil || !info.IsDir() {
 		log.Printf("WARN branding assets are unavailable because path %s is not a directory", filepath.Join(*dataDir, "assets"))
 		assetsDir = ""
-	} else if migrationErr := migrateBrandingAssets(*configDir, assetsDir); migrationErr != nil {
-		log.Printf("WARN could not migrate legacy branding assets at %s: %v", assetsDir, migrationErr)
-	}
-	configPath := runConfig.ConfigPath
-	if configPath == "" {
-		configPath = filepath.Join(*configDir, "server.yml")
-	}
-	originalConfigPath := configPath
-	configPath, err = paths.ResolveAppFileTarget(configPath)
-	if err != nil {
-		runtimeFatalExit(78, "configuration file path %s cannot be resolved: %v", originalConfigPath, err)
-	}
-	if filepath.Clean(originalConfigPath) != filepath.Clean(configPath) {
-		log.Printf("INFO: resolved app path %s -> %s", originalConfigPath, configPath)
 	}
 	earlyStartup := config.LoadStartupSettings(configPath)
 	var startupDNSCredentials map[string]string
@@ -850,11 +877,11 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 					return nil, err
 				}
 			}
-			opened, err := database.InitializeWithPool(databaseURL, cfg.Server.Database.Pool.MaxOpen, cfg.Server.Database.Pool.MaxIdle, maxLifetime, maxIdleTime)
+			opened, err := database.InitializeWithPool(databaseURL, cfg.Server.Database.Pool.MaxOpen, cfg.Server.Database.Pool.MaxIdle, maxLifetime, maxIdleTime, specversion.ResetEnabled())
 			if err != nil {
 				return nil, err
 			}
-			if err := finishStartupDatabase(configPath, cfg.Runtime.TemplateReset, cfg.Runtime.TemplateResetRecorded, opened, runConfig.ZipcodeData, auditGeneratedSecrets); err != nil {
+			if err := finishStartupDatabase(opened, runConfig.ZipcodeData, auditGeneratedSecrets, configPath, firstRunSpecVersion); err != nil {
 				_ = opened.Close()
 				return nil, err
 			}
@@ -863,11 +890,11 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	case "libsql":
 		log.Print("Database driver: remote libSQL")
 		initializeDatabase = func() (*database.DB, error) {
-			opened, err := initializeRemoteDatabaseWithMirror(databaseURL, cfg, *dataDir, maxLifetime, maxIdleTime)
+			opened, err := initializeRemoteDatabaseWithMirror(databaseURL, cfg, *dataDir, maxLifetime, maxIdleTime, specversion.ResetEnabled())
 			if err != nil {
 				return nil, err
 			}
-			if err := finishStartupDatabase(configPath, cfg.Runtime.TemplateReset, cfg.Runtime.TemplateResetRecorded, opened, runConfig.ZipcodeData, auditGeneratedSecrets); err != nil {
+			if err := finishStartupDatabase(opened, runConfig.ZipcodeData, auditGeneratedSecrets, configPath, firstRunSpecVersion); err != nil {
 				_ = opened.Close()
 				return nil, err
 			}
@@ -876,11 +903,11 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	case "postgres":
 		log.Print("Database driver: remote PostgreSQL")
 		initializeDatabase = func() (*database.DB, error) {
-			opened, err := initializePostgresDatabaseWithMirror(databaseURL, cfg, *dataDir, maxLifetime, maxIdleTime)
+			opened, err := initializePostgresDatabaseWithMirror(databaseURL, cfg, *dataDir, maxLifetime, maxIdleTime, specversion.ResetEnabled())
 			if err != nil {
 				return nil, err
 			}
-			if err := finishStartupDatabase(configPath, cfg.Runtime.TemplateReset, cfg.Runtime.TemplateResetRecorded, opened, runConfig.ZipcodeData, auditGeneratedSecrets); err != nil {
+			if err := finishStartupDatabase(opened, runConfig.ZipcodeData, auditGeneratedSecrets, configPath, firstRunSpecVersion); err != nil {
 				_ = opened.Close()
 				return nil, err
 			}
@@ -889,6 +916,12 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	default:
 		initializeDatabase = func() (*database.DB, error) {
 			return nil, fmt.Errorf("unsupported database driver %q", databaseDriver)
+		}
+	}
+	if resetErr != nil {
+		resetFailure := resetErr
+		initializeDatabase = func() (*database.DB, error) {
+			return nil, resetFailure
 		}
 	}
 	log.Println("Loading zipcode data from embedded JSON...")
@@ -940,6 +973,9 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 		} else {
 			priorMaintenanceMarker = nil
 		}
+	}
+	if resetErr != nil && err == nil {
+		err = resetErr
 	}
 	operatorRestartRecovery := priorMaintenanceMarker != nil && priorMaintenanceMarker.Phase == "open"
 	finishMaintenanceRecovery := func(cause string) error {

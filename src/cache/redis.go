@@ -276,4 +276,29 @@ func (s *redisStore) Delete(ctx context.Context, key string) error {
 	return s.client.Del(ctx, s.prefix+key).Err()
 }
 
+func (s *redisStore) Reset(ctx context.Context) error {
+	if err := validateContext(ctx); err != nil {
+		return err
+	}
+	if s.prefix == "" {
+		return fmt.Errorf("cache key prefix is empty; refusing to clear a shared Redis database")
+	}
+	var cursor uint64
+	for {
+		keys, next, err := s.client.Scan(ctx, cursor, s.prefix+"*", 500).Result()
+		if err != nil {
+			return err
+		}
+		if len(keys) > 0 {
+			if err := s.client.Unlink(ctx, keys...).Err(); err != nil {
+				return err
+			}
+		}
+		cursor = next
+		if cursor == 0 {
+			return nil
+		}
+	}
+}
+
 func (s *redisStore) Close() error { return s.client.Close() }

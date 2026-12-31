@@ -497,7 +497,6 @@ func recoverProjectPGPRotation(ctx context.Context, cfg *config.ServerConfig, se
 	newPublicPath := publicPath + ".new"
 	newPrivatePath := privatePath + ".new"
 	newSignaturePath := filepath.Join(securityDir, "pgp.pub.asc.sig.new")
-	rotationCommittedPath := filepath.Join(securityDir, ".pgp.rotation.committed")
 	stagePublic, stagePublicErr := os.ReadFile(newPublicPath)
 	if stagePublicErr != nil && !errors.Is(stagePublicErr, os.ErrNotExist) {
 		return fmt.Errorf("read staged project public key: %w", stagePublicErr)
@@ -538,11 +537,6 @@ func recoverProjectPGPRotation(ctx context.Context, cfg *config.ServerConfig, se
 		}
 	}
 	committed := hasMetadata && metadata.Fingerprint != "" && metadata.Fingerprint == newFingerprint
-	_, markerErr := os.Stat(rotationCommittedPath)
-	legacyCommitMarker := markerErr == nil
-	if markerErr != nil && !errors.Is(markerErr, os.ErrNotExist) {
-		return fmt.Errorf("inspect legacy PGP rotation marker: %w", markerErr)
-	}
 	stagesPresent := !errors.Is(stagePublicErr, os.ErrNotExist) || !errors.Is(stagePrivateErr, os.ErrNotExist) || !errors.Is(stageSignatureErr, os.ErrNotExist)
 	rollbackPublicPath := filepath.Join(securityDir, ".pgp.rollback.pub")
 	rollbackPrivatePath := filepath.Join(securityDir, ".pgp.rollback.private")
@@ -557,9 +551,6 @@ func recoverProjectPGPRotation(ctx context.Context, cfg *config.ServerConfig, se
 	}
 	if !stagesPresent && !rollbackPresent {
 		return reconcileProjectPGPMetadata(securityDir, db)
-	}
-	if !committed && !stagesPresent && legacyCommitMarker {
-		committed = true
 	}
 	if !committed {
 		if err := restorePGPRollback(securityDir); err != nil {

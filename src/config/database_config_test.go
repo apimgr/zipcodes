@@ -46,7 +46,7 @@ func TestInvalidDatabaseDriverUsesSQLiteDefault(t *testing.T) {
 }
 
 func TestInvalidFirstRunDatabaseDriverWarningNamesEnvironmentVariable(t *testing.T) {
-	t.Setenv("DATABASE_DRIVER", "unsupported-driver")
+	t.Setenv("DB_TYPE", "unsupported-driver")
 	t.Setenv("DATABASE_URL", "")
 	output := captureDatabaseConfigLogs(t)
 
@@ -59,7 +59,7 @@ func TestInvalidFirstRunDatabaseDriverWarningNamesEnvironmentVariable(t *testing
 		t.Fatalf("invalid first-run driver = %q, want sqlite", cfg.Server.Database.Driver)
 	}
 	warning := output.String()
-	if !strings.Contains(warning, "DATABASE_DRIVER") {
+	if !strings.Contains(warning, "DB_TYPE") {
 		t.Fatalf("warning does not name the environment setting: %s", warning)
 	}
 	if strings.Contains(warning, "db.driver") {
@@ -68,7 +68,7 @@ func TestInvalidFirstRunDatabaseDriverWarningNamesEnvironmentVariable(t *testing
 }
 
 func TestFirstRunDatabaseDriverWithoutURLIsAppliedAndSaved(t *testing.T) {
-	t.Setenv("DATABASE_DRIVER", "turso")
+	t.Setenv("DB_TYPE", "turso")
 	t.Setenv("DATABASE_URL", "")
 	configPath := filepath.Join(t.TempDir(), "server.yml")
 	cfg, err := LoadFile(configPath)
@@ -98,7 +98,7 @@ func TestFirstRunDatabaseDriverWithoutURLIsAppliedAndSaved(t *testing.T) {
 }
 
 func TestDatabaseURLSchemeOverridesEnvironmentDriverWithOneWarning(t *testing.T) {
-	t.Setenv("DATABASE_DRIVER", "postgres")
+	t.Setenv("DB_TYPE", "postgres")
 	t.Setenv("DATABASE_URL", "libsql://db.example.test")
 	output := captureDatabaseConfigLogs(t)
 	cfg, err := LoadFile(filepath.Join(t.TempDir(), "server.yml"))
@@ -109,7 +109,7 @@ func TestDatabaseURLSchemeOverridesEnvironmentDriverWithOneWarning(t *testing.T)
 		t.Fatalf("scheme-selected driver = %q, want libsql", cfg.Server.Database.Driver)
 	}
 	warnings := strings.Count(output.String(), "Warning:")
-	if warnings != 1 || !strings.Contains(output.String(), "DATABASE_URL") || !strings.Contains(output.String(), "DATABASE_DRIVER") {
+	if warnings != 1 || !strings.Contains(output.String(), "DATABASE_URL") || !strings.Contains(output.String(), "DB_TYPE") {
 		t.Fatalf("scheme override must emit one warning naming both environment variables, got %d: %s", warnings, output.String())
 	}
 }
@@ -150,7 +150,7 @@ func TestDatabaseDriverComesFromURLScheme(t *testing.T) {
 }
 
 func TestFirstRunDatabaseURLSchemeOverridesDriverEnvironment(t *testing.T) {
-	t.Setenv("DATABASE_DRIVER", "sqlite")
+	t.Setenv("DB_TYPE", "sqlite")
 	t.Setenv("DATABASE_URL", "libsql://db.example.test")
 
 	directory := t.TempDir()
@@ -232,7 +232,6 @@ func TestDatabaseURLQueryTokenUsesSeparateTokenPrecedence(t *testing.T) {
 }
 
 func TestFirstRunDatabaseURLMovesQueryTokenToSecrets(t *testing.T) {
-	t.Setenv("DATABASE_DRIVER", "sqlite")
 	t.Setenv("DATABASE_URL", "libsql://db.example.test?jwt=environment-token")
 	configPath := filepath.Join(t.TempDir(), "server.yml")
 	cfg, err := LoadFile(configPath)
@@ -253,7 +252,7 @@ func TestFirstRunDatabaseURLMovesQueryTokenToSecrets(t *testing.T) {
 
 func TestCredentialDatabaseURLEnvironmentRemainsEffectiveInMemory(t *testing.T) {
 	t.Setenv("DATABASE_URL", "libsql://user:private-pass@db.example.test")
-	for _, name := range []string{"DATABASE_DRIVER", "DB_TYPE", "DB_HOST", "DB_TOKEN", "DB_PASSWORD"} {
+	for _, name := range []string{"DB_TYPE", "DB_HOST", "DB_TOKEN", "DB_PASSWORD"} {
 		t.Setenv(name, "")
 	}
 	directory := t.TempDir()
@@ -323,7 +322,6 @@ func readConfigMapForTest(path string) (map[string]any, error) {
 
 func TestLibSQLDatabaseURLEnvironmentDropsUnsupportedQueryOptions(t *testing.T) {
 	t.Setenv("DATABASE_URL", "libsql://db.example.test?region=private-region")
-	t.Setenv("DATABASE_DRIVER", "")
 	logs := captureDatabaseConfigLogs(t)
 	configPath := filepath.Join(t.TempDir(), "server.yml")
 	cfg, err := LoadFile(configPath)
@@ -364,7 +362,7 @@ func TestLibSQLCredentialURLDropsUnsupportedQueryOptions(t *testing.T) {
 }
 
 func TestSeparateDatabaseEnvironmentSeedsLibSQLAndSecret(t *testing.T) {
-	for _, name := range []string{"DATABASE_URL", "DATABASE_DRIVER", "DB_TYPE", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
+	for _, name := range []string{"DATABASE_URL", "DB_TYPE", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
 		t.Setenv(name, "")
 	}
 	t.Setenv("DB_TYPE", "LiBsQl")
@@ -411,7 +409,7 @@ func TestSeparateDatabaseEnvironmentSeedsLibSQLAndSecret(t *testing.T) {
 }
 
 func TestDatabaseHostPathInfersSQLite(t *testing.T) {
-	for _, name := range []string{"DATABASE_URL", "DATABASE_DRIVER", "DB_TYPE", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
+	for _, name := range []string{"DATABASE_URL", "DB_TYPE", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
 		t.Setenv(name, "")
 	}
 	databasePath := filepath.Join(t.TempDir(), "seeded.db")
@@ -426,7 +424,7 @@ func TestDatabaseHostPathInfersSQLite(t *testing.T) {
 }
 
 func TestDatabaseHostRequiresDriverWhenNotAFilePath(t *testing.T) {
-	for _, name := range []string{"DATABASE_URL", "DATABASE_DRIVER", "DB_TYPE", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
+	for _, name := range []string{"DATABASE_URL", "DB_TYPE", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
 		t.Setenv(name, "")
 	}
 	t.Setenv("DB_HOST", "remote.example.test")
@@ -444,7 +442,7 @@ func TestDatabaseHostRequiresDriverWhenNotAFilePath(t *testing.T) {
 }
 
 func TestDatabaseURLWinsOverSeparateDatabaseEnvironment(t *testing.T) {
-	for _, name := range []string{"DATABASE_URL", "DATABASE_DRIVER", "DB_TYPE", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
+	for _, name := range []string{"DATABASE_URL", "DB_TYPE", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
 		t.Setenv(name, "")
 	}
 	t.Setenv("DATABASE_URL", "libsql://saved.example.test")
@@ -465,28 +463,23 @@ func TestDatabaseURLWinsOverSeparateDatabaseEnvironment(t *testing.T) {
 	}
 }
 
-func TestDatabaseTypeTakesPrecedenceOverDeprecatedAlias(t *testing.T) {
-	for _, name := range []string{"DATABASE_URL", "DATABASE_DRIVER", "DB_TYPE", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
+func TestUnsupportedDatabaseDriverEnvironmentIsIgnored(t *testing.T) {
+	for _, name := range []string{"DATABASE_URL", "DB_TYPE", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
 		t.Setenv(name, "")
 	}
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DATABASE_DRIVER", "turso")
+	t.Setenv("DATABASE_DRIVER", "postgres")
 	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "seeded.db"))
-	logs := captureDatabaseConfigLogs(t)
 	cfg, err := LoadFile(filepath.Join(t.TempDir(), "server.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Server.Database.Driver != "sqlite" {
-		t.Fatalf("DB_TYPE did not beat DATABASE_DRIVER: %q", cfg.Server.Database.Driver)
-	}
-	if !strings.Contains(logs.String(), "DB_TYPE takes precedence over DATABASE_DRIVER") {
-		t.Fatalf("deprecated alias conflict warning missing: %s", logs.String())
+		t.Fatalf("unsupported DATABASE_DRIVER changed the selected driver: %q", cfg.Server.Database.Driver)
 	}
 }
 
 func TestDatabaseEnvironmentDoesNotOverrideSavedConnection(t *testing.T) {
-	for _, name := range []string{"DATABASE_URL", "DATABASE_DRIVER", "DB_TYPE", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
+	for _, name := range []string{"DATABASE_URL", "DB_TYPE", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
 		t.Setenv(name, "")
 	}
 	directory := t.TempDir()
@@ -509,7 +502,7 @@ func TestDatabaseEnvironmentDoesNotOverrideSavedConnection(t *testing.T) {
 }
 
 func TestSavedDatabaseURLTakesPrecedenceOverHostField(t *testing.T) {
-	for _, name := range []string{"DATABASE_URL", "DATABASE_DRIVER", "DB_TYPE", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
+	for _, name := range []string{"DATABASE_URL", "DB_TYPE", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
 		t.Setenv(name, "")
 	}
 	directory := t.TempDir()

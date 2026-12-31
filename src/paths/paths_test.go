@@ -106,6 +106,15 @@ func TestPIDFileDefaultsAndStaleDetection(t *testing.T) {
 		t.Fatalf("user PID file = %q", got)
 	}
 	path := filepath.Join(t.TempDir(), "server.pid")
+	if err := os.WriteFile(path, []byte("not-a-pid\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if running, pid, err := ExistingServerPIDReadOnly(path); err != nil || running || pid != 0 {
+		t.Fatalf("read-only corrupt PID check = %t, %d, %v", running, pid, err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "not-a-pid\n" {
+		t.Fatalf("read-only PID check changed the file: data=%q error=%v", data, err)
+	}
 	if running, pid, err := checkPIDFile(path); err != nil || running || pid != 0 {
 		t.Fatalf("missing PID file = %t, %d, %v", running, pid, err)
 	}

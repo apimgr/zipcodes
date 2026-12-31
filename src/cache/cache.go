@@ -19,6 +19,19 @@ type Store interface {
 	Close() error
 }
 
+type resettableStore interface {
+	Reset(context.Context) error
+}
+
+// ResetApplicationKeys removes only entries owned by the configured app cache.
+func ResetApplicationKeys(ctx context.Context, store Store) error {
+	resetter, ok := store.(resettableStore)
+	if !ok {
+		return fmt.Errorf("cache store cannot reset application keys")
+	}
+	return resetter.Reset(ctx)
+}
+
 func New(cfg config.CacheConfig, secretURL, configDir string) (Store, error) {
 	switch strings.ToLower(strings.TrimSpace(cfg.Type)) {
 	case "", "memory":

@@ -19,7 +19,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -115,7 +114,7 @@ type Manifest struct {
 	CreatedBy        string      `json:"created_by"`
 	AppVersion       string      `json:"app_version"`
 	Contents         []string    `json:"contents"`
-	SourceDriver     string      `json:"source_driver,omitempty"`
+	SourceDriver     string      `json:"source_driver"`
 	Encrypted        bool        `json:"encrypted"`
 	EncryptionMethod string      `json:"encryption_method,omitempty"`
 	Checksum         string      `json:"sha256"`
@@ -1203,9 +1202,6 @@ func NormalizeSourceDriver(driver string) string {
 }
 
 func manifestCanSeedRemoteDatabase(manifest Manifest) bool {
-	if manifest.SourceDriver == "" {
-		return slices.Contains(manifest.Contents, "server.db")
-	}
 	return manifest.SourceDriver == "sqlite"
 }
 
@@ -1545,7 +1541,7 @@ func decodeArchive(ctx context.Context, archive []byte, password string, limits 
 }
 
 func verifyManifest(files map[string][]byte, manifest Manifest) error {
-	if manifest.SourceDriver != "" && NormalizeSourceDriver(manifest.SourceDriver) != manifest.SourceDriver {
+	if manifest.SourceDriver == "" || NormalizeSourceDriver(manifest.SourceDriver) != manifest.SourceDriver {
 		return errors.New("backup manifest contains an unsupported source driver")
 	}
 	if len(files) != len(manifest.Files) || len(files) != len(manifest.Contents) {

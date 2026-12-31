@@ -26,9 +26,6 @@ import (
 type rateCache struct {
 	mu                       sync.Mutex
 	metricsMu                sync.Mutex
-	redisScanCursor          uint64
-	redisScanPendingCursor   uint64
-	redisScanPending         []string
 	redisVerifyCursor        uint64
 	redisVerifyPendingCursor uint64
 	redisVerifyPending       []string
@@ -128,7 +125,6 @@ while redis.call('ZCARD', groups) > 100000 do
     local old_bytes = tonumber(redis.call('HGET', sizes, victim_key)) or 0
     if redis.call('EXISTS', victim_key) == 1 then redis.call('DEL', victim_key) end
     redis.call('ZREM', index, victim_key); redis.call('HDEL', sizes, victim_key); redis.call('HDEL', reverse, victim_key)
-    redis.call('ZREM', ARGV[9], victim_key)
     redis.call('HINCRBY', stats, 'size', -1); redis.call('HINCRBY', stats, 'bytes', -old_bytes)
   end
   redis.call('DEL', victim_members); redis.call('ZREM', groups, victim)
@@ -141,7 +137,6 @@ if not hit and redis.call('ZSCORE', index, KEYS[1]) then
   local old_bytes = tonumber(redis.call('HGET', sizes, KEYS[1])) or 0
   redis.call('HDEL', sizes, KEYS[1]); redis.call('ZREM', index, KEYS[1])
   redis.call('HINCRBY', stats, 'size', -1); redis.call('HINCRBY', stats, 'bytes', -old_bytes)
-  redis.call('ZREM', ARGV[9], KEYS[1])
   local old_group = redis.call('HGET', reverse, KEYS[1])
   if old_group and old_group ~= group then
     local old_members = ARGV[8] .. old_group
@@ -171,7 +166,6 @@ if not redis.call('ZSCORE', index, KEYS[1]) then redis.call('HINCRBY', stats, 's
 redis.call('HINCRBY', stats, 'bytes', payload_bytes - old_bytes)
 redis.call('HSET', sizes, KEYS[1], payload_bytes)
 redis.call('ZADD', index, expiry_now + ttl, KEYS[1])
-redis.call('ZREM', ARGV[9], KEYS[1])
 local size = tonumber(redis.call('HGET', stats, 'size')) or 0
 local bytes = tonumber(redis.call('HGET', stats, 'bytes')) or 0
 if evictions > 0 then redis.call('HINCRBY', stats, 'evictions', evictions) end
@@ -195,7 +189,6 @@ local evictions = 0
 for _, expired_key in ipairs(removed) do
   local old_bytes = tonumber(redis.call('HGET', sizes, expired_key)) or 0
   redis.call('HDEL', sizes, expired_key); redis.call('ZREM', index, expired_key)
-  redis.call('ZREM', ARGV[8], expired_key)
   local owner = redis.call('HGET', reverse, expired_key)
   if owner then
     local owner_members = ARGV[7] .. owner
@@ -218,7 +211,6 @@ while redis.call('ZCARD', groups) > 100000 do
     local old_bytes = tonumber(redis.call('HGET', sizes, victim_key)) or 0
     if redis.call('EXISTS', victim_key) == 1 then redis.call('DEL', victim_key) end
     redis.call('ZREM', index, victim_key); redis.call('HDEL', sizes, victim_key); redis.call('HDEL', reverse, victim_key)
-    redis.call('ZREM', ARGV[8], victim_key)
     redis.call('HINCRBY', stats, 'size', -1); redis.call('HINCRBY', stats, 'bytes', -old_bytes)
   end
   redis.call('DEL', victim_members); redis.call('ZREM', groups, victim)
@@ -245,7 +237,6 @@ if not redis.call('ZSCORE', index, KEYS[1]) then redis.call('HINCRBY', stats, 's
 redis.call('HINCRBY', stats, 'bytes', payload_bytes - old_bytes)
 redis.call('HSET', sizes, KEYS[1], payload_bytes)
 redis.call('ZADD', index, expiry_now + ttl, KEYS[1])
-redis.call('ZREM', ARGV[8], KEYS[1])
 local size = tonumber(redis.call('HGET', stats, 'size')) or 0
 local bytes = tonumber(redis.call('HGET', stats, 'bytes')) or 0
 if evictions > 0 then redis.call('HINCRBY', stats, 'evictions', evictions) end
@@ -254,7 +245,7 @@ return {limited, retry, tokens, now, hit, size, bytes, evictions, #more}
 `)
 
 var reconcileRateCacheScript = redis.NewScript(`
-local index = KEYS[1]; local sizes = KEYS[2]; local stats = KEYS[3]; local groups = KEYS[4]; local reverse = KEYS[5]; local legacy = KEYS[6]; local members_prefix = ARGV[1]
+local index = KEYS[1]; local sizes = KEYS[2]; local stats = KEYS[3]; local groups = KEYS[4]; local reverse = KEYS[5]; local members_prefix = ARGV[1]
 local redis_time = redis.call('TIME'); local expiry_now = tonumber(redis_time[1]) * 1000 + math.floor(tonumber(redis_time[2]) / 1000)
 local evictions = 0
 for i = 7, #KEYS do
@@ -264,7 +255,6 @@ for i = 7, #KEYS do
   if exists == 0 then
     local bytes = tonumber(redis.call('HGET', sizes, key)) or 0
     redis.call('HDEL', sizes, key); redis.call('ZREM', index, key)
-    redis.call('ZREM', legacy, key)
     local owner = redis.call('HGET', reverse, key)
     if owner then
       local owner_members = members_prefix .. owner
@@ -278,7 +268,6 @@ for i = 7, #KEYS do
     if ttl <= 0 then
       local bytes = tonumber(redis.call('HGET', sizes, key)) or 0
       redis.call('DEL', key); redis.call('HDEL', sizes, key); redis.call('ZREM', index, key)
-      redis.call('ZREM', legacy, key)
       local owner = redis.call('HGET', reverse, key)
       if owner then
         local owner_members = members_prefix .. owner
@@ -299,30 +288,6 @@ if evictions > 0 then redis.call('HINCRBY', stats, 'evictions', evictions) end
 return {size, bytes, evictions}
 `)
 
-var indexLegacyRateCacheKeyScript = redis.NewScript(`
-local key = KEYS[1]; local index = KEYS[2]; local sizes = KEYS[3]; local stats = KEYS[4]; local legacy = KEYS[5]
-if redis.call('EXISTS', key) == 0 then return 0 end
-local ttl = redis.call('PTTL', key)
-if ttl < 0 then return -1 end
-local redis_time = redis.call('TIME'); local expiry_now = tonumber(redis_time[1]) * 1000 + math.floor(tonumber(redis_time[2]) / 1000)
-local values = redis.call('HGETALL', key); local bytes = string.len(key)
-for i = 1, #values, 2 do bytes = bytes + string.len(values[i]) + string.len(values[i + 1]) end
-local old_bytes = tonumber(redis.call('HGET', sizes, key)) or 0
-if not redis.call('ZSCORE', index, key) then redis.call('HINCRBY', stats, 'size', 1) end
-redis.call('HINCRBY', stats, 'bytes', bytes - old_bytes)
-redis.call('HSET', sizes, key, bytes)
-redis.call('ZADD', index, expiry_now + ttl, key)
-redis.call('ZADD', legacy, expiry_now + ttl, key)
-while redis.call('ZCARD', legacy) > 100000 do
-  local victim = redis.call('ZRANGE', legacy, 0, 0)[1]
-  if not victim then break end
-  local old_bytes = tonumber(redis.call('HGET', sizes, victim)) or 0
-  redis.call('DEL', victim); redis.call('ZREM', index, victim); redis.call('ZREM', legacy, victim); redis.call('HDEL', sizes, victim)
-  redis.call('HINCRBY', stats, 'size', -1); redis.call('HINCRBY', stats, 'bytes', -old_bytes); redis.call('HINCRBY', stats, 'evictions', 1)
-end
-return 1
-`)
-
 func (c *rateCache) refreshMetrics() {
 	c.metricsMu.Lock()
 	defer c.metricsMu.Unlock()
@@ -338,15 +303,9 @@ func (c *rateCache) refreshMetrics() {
 
 	indexKey, sizesKey, statsKey := rateCacheIndexKeys(prefix)
 	groupsKey, reverseKey, membersPrefix := rateCacheGroupKeys(prefix)
-	legacyKey := indexKey[:len(indexKey)-len(":expiry")] + ":legacy"
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	ready, err := c.migrateLegacyRateCacheIndex(ctx, client, prefix, indexKey, sizesKey, statsKey)
-	if err != nil || !ready {
-		metrics.CacheReconcileErrors.WithLabelValues("rate_limit").Set(1)
-		return
-	}
-	complete, err := c.reconcileRedisCacheBatch(ctx, client, indexKey, sizesKey, statsKey, groupsKey, reverseKey, legacyKey, membersPrefix)
+	complete, err := c.reconcileRedisCacheBatch(ctx, client, indexKey, sizesKey, statsKey, groupsKey, reverseKey, membersPrefix)
 	if err != nil || !complete {
 		metrics.CacheReconcileErrors.WithLabelValues("rate_limit").Set(1)
 		return
@@ -380,7 +339,7 @@ func (c *rateCache) refreshMetrics() {
 	metrics.CacheReconcileErrors.WithLabelValues("rate_limit").Set(0)
 }
 
-func (c *rateCache) reconcileRedisCacheBatch(ctx context.Context, client *redis.Client, indexKey, sizesKey, statsKey, groupsKey, reverseKey, legacyKey, membersPrefix string) (bool, error) {
+func (c *rateCache) reconcileRedisCacheBatch(ctx context.Context, client *redis.Client, indexKey, sizesKey, statsKey, groupsKey, reverseKey, membersPrefix string) (bool, error) {
 	if len(c.redisVerifyPending) == 0 {
 		members, next, err := client.ZScan(ctx, indexKey, c.redisVerifyCursor, "*", 100).Result()
 		if err != nil {
@@ -392,8 +351,8 @@ func (c *rateCache) reconcileRedisCacheBatch(ctx context.Context, client *redis.
 		c.redisVerifyPendingCursor = next
 	}
 	count := min(len(c.redisVerifyPending), 100)
-	keys := make([]string, 6, 6+count)
-	keys[0], keys[1], keys[2], keys[3], keys[4], keys[5] = indexKey, sizesKey, statsKey, groupsKey, reverseKey, legacyKey
+	keys := make([]string, 5, 5+count)
+	keys[0], keys[1], keys[2], keys[3], keys[4] = indexKey, sizesKey, statsKey, groupsKey, reverseKey
 	keys = append(keys, c.redisVerifyPending[:count]...)
 	c.redisVerifyPending = c.redisVerifyPending[count:]
 	if count > 0 {
@@ -414,88 +373,6 @@ func (c *rateCache) reconcileRedisCacheBatch(ctx context.Context, client *redis.
 	}
 	c.redisVerifyCursor = c.redisVerifyPendingCursor
 	return c.redisVerifyCursor == 0, nil
-}
-
-func (c *rateCache) migrateLegacyRateCacheIndex(ctx context.Context, client *redis.Client, prefix, indexKey, sizesKey, statsKey string) (bool, error) {
-	versionKey := prefix + "rate:index:version"
-	version, err := client.Get(ctx, versionKey).Result()
-	if err == nil && version == "2" {
-		return true, nil
-	}
-	if err != nil && err != redis.Nil {
-		return false, err
-	}
-	if len(c.redisScanPending) == 0 {
-		keys, next, err := client.Scan(ctx, c.redisScanCursor, redisGlobPrefix(prefix)+"rate:*", 100).Result()
-		if err != nil {
-			return false, err
-		}
-		for _, key := range keys {
-			if !strings.HasPrefix(key, prefix+"rate:index:") && !strings.HasPrefix(key, prefix+"rate:identity:") {
-				c.redisScanPending = append(c.redisScanPending, key)
-			}
-		}
-		c.redisScanPendingCursor = next
-	}
-	batchCount := min(len(c.redisScanPending), 100)
-	filtered := c.redisScanPending[:batchCount]
-	c.redisScanPending = c.redisScanPending[batchCount:]
-	if len(filtered) > 0 {
-		pipeline := client.Pipeline()
-		ttls := make([]*redis.DurationCmd, len(filtered))
-		for i, key := range filtered {
-			ttls[i] = pipeline.PTTL(ctx, key)
-		}
-		if _, err := pipeline.Exec(ctx); err != nil && err != redis.Nil {
-			return false, err
-		}
-		importPipeline := client.Pipeline()
-		imports := make([]*redis.Cmd, len(filtered))
-		for i, key := range filtered {
-			if ttls[i].Err() != nil {
-				return false, ttls[i].Err()
-			}
-			ttl := ttls[i].Val()
-			if ttl == -2*time.Millisecond {
-				continue
-			}
-			if ttl <= 0 {
-				return false, fmt.Errorf("legacy rate-limit cache entry has no finite TTL")
-			}
-			imports[i] = indexLegacyRateCacheKeyScript.Run(ctx, importPipeline, []string{key, indexKey, sizesKey, statsKey, indexKey[:len(indexKey)-len(":expiry")] + ":legacy"})
-		}
-		if _, err := importPipeline.Exec(ctx); err != nil && err != redis.Nil {
-			return false, err
-		}
-		for _, command := range imports {
-			if command == nil {
-				continue
-			}
-			result, err := command.Int64()
-			if err != nil {
-				return false, err
-			}
-			if result < 0 {
-				return false, fmt.Errorf("legacy rate-limit cache entry has no finite TTL")
-			}
-		}
-	}
-	if len(c.redisScanPending) > 0 {
-		return false, nil
-	}
-	c.redisScanCursor = c.redisScanPendingCursor
-	if c.redisScanCursor != 0 {
-		return false, nil
-	}
-	if err := client.Set(ctx, versionKey, "2", 0).Err(); err != nil {
-		return false, err
-	}
-	// Start index reconciliation on the next scrape to keep each scan bounded.
-	return false, nil
-}
-
-func redisGlobPrefix(prefix string) string {
-	return strings.NewReplacer("\\", "\\\\", "*", "\\*", "?", "\\?", "[", "\\[", "]", "\\]").Replace(prefix)
 }
 
 func (c *rateCache) consume(db *database.DB, clientKey, class string, limit int, window time.Duration, now time.Time) (time.Duration, error) {
@@ -531,12 +408,11 @@ func (c *rateCache) consume(db *database.DB, clientKey, class string, limit int,
 	key := prefix + "rate:" + storageKey
 	indexKey, sizesKey, statsKey := rateCacheIndexKeys(prefix)
 	groupsKey, reverseKey, membersPrefix := rateCacheGroupKeys(prefix)
-	legacyKey := indexKey[:len(indexKey)-len(":expiry")] + ":legacy"
 	c.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	keyTTL := max(48*time.Hour, window*2)
-	result, err := consumeRateScript.Run(ctx, client, []string{key, indexKey, sizesKey, statsKey, groupsKey, reverseKey}, now.UnixMilli(), window.Milliseconds(), limit, 1, keyTTL.Milliseconds(), 100, identityGroup, membersPrefix, legacyKey).Slice()
+	result, err := consumeRateScript.Run(ctx, client, []string{key, indexKey, sizesKey, statsKey, groupsKey, reverseKey}, now.UnixMilli(), window.Milliseconds(), limit, 1, keyTTL.Milliseconds(), 100, identityGroup, membersPrefix).Slice()
 	if err == nil {
 		if len(result) != 10 {
 			err = fmt.Errorf("unexpected rate-limit cache response length %d", len(result))
@@ -619,12 +495,11 @@ func (c *rateCache) consumeTokenBucket(db *database.DB, clientKey, class string,
 	key := prefix + "rate:" + storageKey
 	indexKey, sizesKey, statsKey := rateCacheIndexKeys(prefix)
 	groupsKey, reverseKey, membersPrefix := rateCacheGroupKeys(prefix)
-	legacyKey := indexKey[:len(indexKey)-len(":expiry")] + ":legacy"
 	c.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	keyTTL := 48 * time.Hour
-	result, err := consumeTokenBucketScript.Run(ctx, client, []string{key, indexKey, sizesKey, statsKey, groupsKey, reverseKey}, now.UnixMilli(), capacity, refillPerMinute, keyTTL.Milliseconds(), 100, identityGroup, membersPrefix, legacyKey).Slice()
+	result, err := consumeTokenBucketScript.Run(ctx, client, []string{key, indexKey, sizesKey, statsKey, groupsKey, reverseKey}, now.UnixMilli(), capacity, refillPerMinute, keyTTL.Milliseconds(), 100, identityGroup, membersPrefix).Slice()
 	if err == nil {
 		if len(result) != 9 {
 			err = fmt.Errorf("unexpected token-bucket cache response length %d", len(result))
@@ -691,12 +566,11 @@ func (c *rateCache) check(db *database.DB, clientKey, class string, limit int, w
 	key := prefix + "rate:" + storageKey
 	indexKey, sizesKey, statsKey := rateCacheIndexKeys(prefix)
 	groupsKey, reverseKey, membersPrefix := rateCacheGroupKeys(prefix)
-	legacyKey := indexKey[:len(indexKey)-len(":expiry")] + ":legacy"
 	c.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	keyTTL := max(48*time.Hour, window*2)
-	result, err := consumeRateScript.Run(ctx, client, []string{key, indexKey, sizesKey, statsKey, groupsKey, reverseKey}, now.UnixMilli(), window.Milliseconds(), limit, 0, keyTTL.Milliseconds(), 100, identityGroup, membersPrefix, legacyKey).Slice()
+	result, err := consumeRateScript.Run(ctx, client, []string{key, indexKey, sizesKey, statsKey, groupsKey, reverseKey}, now.UnixMilli(), window.Milliseconds(), limit, 0, keyTTL.Milliseconds(), 100, identityGroup, membersPrefix).Slice()
 	if err == nil {
 		if len(result) != 10 {
 			err = fmt.Errorf("unexpected rate-limit cache response length %d", len(result))
@@ -1177,9 +1051,6 @@ func (c *rateCache) externalLocked() (*redis.Client, string, time.Duration, bool
 		return c.client, cfg.Prefix, durationOr(cfg.TTL, time.Hour), true
 	}
 	if c.clientKey != key {
-		c.redisScanCursor = 0
-		c.redisScanPendingCursor = 0
-		c.redisScanPending = nil
 		c.redisVerifyCursor = 0
 		c.redisVerifyPendingCursor = 0
 		c.redisVerifyPending = nil

@@ -1,12 +1,9 @@
 package database
 
 import (
-	"fmt"
 	"net/url"
 	"strings"
 	"testing"
-
-	mysqldriver "github.com/go-sql-driver/mysql"
 )
 
 func TestRewriteMySQLSQLAdaptsApplicationStatements(t *testing.T) {
@@ -114,13 +111,7 @@ func TestRewriteMySQLSQLConvertsMetadataAndUpserts(t *testing.T) {
 	}
 }
 
-func TestMySQLDuplicateColumnDetectionAndMirrorTypes(t *testing.T) {
-	if !mysqlDuplicateColumn(fmt.Errorf("migration: %w", &mysqldriver.MySQLError{Number: 1060, Message: "Duplicate column name"})) {
-		t.Fatal("MySQL duplicate-column error was not recognized")
-	}
-	if mysqlDuplicateColumn(&mysqldriver.MySQLError{Number: 1061, Message: "Duplicate key name"}) {
-		t.Fatal("MySQL duplicate-index error was misclassified as a duplicate column")
-	}
+func TestMySQLMirrorTypes(t *testing.T) {
 	for input, expected := range map[string]string{
 		"bigint": "INTEGER", "tinyint": "INTEGER", "decimal": "REAL", "double": "REAL",
 		"longblob": "BLOB", "varchar": "TEXT", "timestamp": "TEXT",

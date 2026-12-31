@@ -390,7 +390,7 @@ func waitForDatabaseWithRecovery(ctx context.Context, cfg *config.ServerConfig, 
 			lease := dispatcher.Replace()
 			tlsEnabled := index < len(tlsListeners) && tlsListeners[index]
 			go func(l net.Listener, n int, lastTry, nextTry time.Time, tlsEnabled bool) {
-				h := startupMaintenanceHandler(cfg, cfg.Server.APIVersion, version, buildDate, commit, "The database is unavailable; startup is retrying connection and migrations.", since, n, maxAttempts, interval, &lastTry, &nextTry)
+				h := startupMaintenanceHandler(cfg, cfg.Server.APIVersion, version, buildDate, commit, "The database is unavailable; startup is retrying database initialization.", since, n, maxAttempts, interval, &lastTry, &nextTry)
 				serveListener := net.Listener(l)
 				if tlsEnabled {
 					serveListener = tls.NewListener(l, maintenanceTLSConfig(maintenanceTLS))

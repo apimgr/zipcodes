@@ -49,6 +49,62 @@ func TestLoadReadOnlyExpandsMergedValuesWithoutWritingReferences(t *testing.T) {
 	}
 }
 
+func TestLoadAppResetReadOnlyUsesInitEnvironmentWithoutWritingFiles(t *testing.T) {
+	directory := t.TempDir()
+	configPath := filepath.Join(directory, "server.yml")
+	t.Setenv("DATABASE_URL", "libsql://db.example.test?authToken=runtime-token")
+	t.Setenv("DB_TYPE", "")
+	t.Setenv("DB_HOST", "")
+	t.Setenv("DB_TOKEN", "")
+	t.Setenv("CACHE_URL", "rediss://cache-user:cache-pass@cache.example.test:6379/2")
+	t.Setenv("CACHE_TYPE", "")
+	t.Setenv("CACHE_HOST", "")
+	t.Setenv("CACHE_PORT", "")
+	t.Setenv("CACHE_DB", "")
+	t.Setenv("CACHE_USER", "")
+	t.Setenv("CACHE_PASSWORD", "")
+
+	cfg, err := LoadAppResetReadOnly(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.Database.Driver != "libsql" || cfg.Server.Database.URL != "libsql://db.example.test" || cfg.Secrets.Server.Database.Token != "runtime-token" {
+		t.Fatalf("effective database settings = driver %q URL %q token %q", cfg.Server.Database.Driver, cfg.Server.Database.URL, cfg.Secrets.Server.Database.Token)
+	}
+	if cfg.Server.Cache.Type != "redis" || cfg.Secrets.Server.Cache.URL != "rediss://cache-user:cache-pass@cache.example.test:6379/2" {
+		t.Fatalf("effective cache settings = type %q URL %q", cfg.Server.Cache.Type, cfg.Secrets.Server.Cache.URL)
+	}
+	for _, path := range []string{configPath, filepath.Join(directory, "secrets.yml")} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("read-only reset load created %s: stat error = %v", filepath.Base(path), err)
+		}
+	}
+}
+
+func TestLoadAppResetReadOnlySkipsResetWhenSecretsAreUnparseable(t *testing.T) {
+	directory := t.TempDir()
+	configPath := filepath.Join(directory, "server.yml")
+	secretPath := filepath.Join(directory, "secrets.yml")
+	if err := os.WriteFile(configPath, []byte("db:\n  driver: sqlite\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secretContents := []byte("server:\n  operator_token: [broken\n")
+	if err := os.WriteFile(secretPath, secretContents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadAppResetReadOnly(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Secrets.Unavailable {
+		t.Fatalf("unparseable secrets state = %#v, want unavailable", cfg.Secrets)
+	}
+	after, err := os.ReadFile(secretPath)
+	if err != nil || string(after) != string(secretContents) {
+		t.Fatalf("read-only reset load changed unparseable secrets: data=%q error=%v", after, err)
+	}
+}
+
 func TestLoadFileExpandsConfigAndSecretsWithoutPersistingValues(t *testing.T) {
 	t.Setenv("ZIPCODES_LOAD_TITLE", "v1")
 	t.Setenv("ZIPCODES_LOAD_TOKEN", "runtime-token")

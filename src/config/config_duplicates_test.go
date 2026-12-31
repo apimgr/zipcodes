@@ -148,8 +148,8 @@ func TestLoadFileNullValueWarningsAreLimitedToConfiguredKeys(t *testing.T) {
 
 func writeConfigTestFile(t *testing.T, path, contents string) {
 	t.Helper()
-	if filepath.Base(path) == "server.yml" && !strings.Contains(contents, "template_version:") {
-		marker := "  template_version: \"" + TemplateVersion + "\"\n"
+	if filepath.Base(path) == "server.yml" && !strings.Contains(contents, "spec_version:") {
+		marker := "  spec_version: \"" + SpecVersion + "\"\n"
 		if serverIndex := strings.Index(contents, "server:\n"); serverIndex >= 0 {
 			insertionPoint := serverIndex + len("server:\n")
 			contents = contents[:insertionPoint] + marker + contents[insertionPoint:]

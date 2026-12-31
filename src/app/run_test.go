@@ -34,7 +34,7 @@ func ensureCurrentRuntimeDatabase(t *testing.T, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := db.EnsureTemplateVersion(config.TemplateVersion); err != nil {
+	if _, _, err := db.EnsureSpecVersion(config.SpecVersion); err != nil {
 		_ = db.Close()
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestRunImmediateCommandHelpIgnoresUnsafeConfigPath(t *testing.T) {
 	}
 }
 
-func TestRunRuntimeDegradesAfterPGPLockFailureRepairsUserLogTreeAndShutsDownWithCanceledContext(t *testing.T) {
+func TestRunRuntimeDegradesAfterPGPLockFailure(t *testing.T) {
 	root := t.TempDir()
 	configDir := filepath.Join(root, "config")
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
@@ -249,7 +249,9 @@ func TestRunRuntimeDegradesAfterPGPLockFailureRepairsUserLogTreeAndShutsDownWith
 	t.Setenv("SMTP_HOST", "")
 	databaseDir := filepath.Join(root, "database")
 	t.Setenv("DATABASE_DIR", databaseDir)
-	ensureCurrentRuntimeDatabase(t, filepath.Join(databaseDir, "server.db"))
+	databasePath := filepath.Join(databaseDir, "server.db")
+	ensureCurrentRuntimeDatabase(t, databasePath)
+	writeCurrentConfigFixture(t, filepath.Join(configDir, "server.yml"), "server: {}\ndb:\n  driver: sqlite\n  url: "+databasePath+"\n")
 	cfg := config.DefaultConfig()
 	cfg.Tor.Binary = filepath.Join(root, "missing-tor")
 	cfg.I2P.Enabled = false
@@ -390,7 +392,7 @@ func TestRunRuntimeDegradesAfterHMACRotationFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := db.EnsureTemplateVersion(config.TemplateVersion); err != nil {
+	if _, _, err := db.EnsureSpecVersion(config.SpecVersion); err != nil {
 		_ = db.Close()
 		t.Fatal(err)
 	}
@@ -418,6 +420,11 @@ func TestRunRuntimeDegradesAfterHMACRotationFailure(t *testing.T) {
 	if err := triggerDB.Close(); err != nil {
 		t.Fatal(err)
 	}
+	configDir := filepath.Join(root, "config")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeCurrentConfigFixture(t, filepath.Join(configDir, "server.yml"), "server: {}\ndb:\n  driver: sqlite\n  url: "+databasePath+"\n")
 	testPort, err := selectAvailableServerPort("127.0.0.1", net.Listen)
 	if err != nil {
 		t.Fatal(err)
@@ -443,8 +450,8 @@ func TestRunRuntimeDegradesAfterHMACRotationFailure(t *testing.T) {
 	go func() {
 		runResult <- run(ctx, RunConfig{
 			ApplicationConfig: cfg,
-			ConfigPath:        filepath.Join(root, "config", "server.yml"),
-			ConfigDir:         filepath.Join(root, "config"),
+			ConfigPath:        filepath.Join(configDir, "server.yml"),
+			ConfigDir:         configDir,
 			DataDir:           filepath.Join(root, "data"),
 			LogsDir:           filepath.Join(root, "logs"),
 			CacheDir:          filepath.Join(root, "cache"),
@@ -518,7 +525,13 @@ func TestRunRuntimeDegradesAfterInvalidAtRestEncryptionKey(t *testing.T) {
 	t.Setenv("SMTP_HOST", "")
 	databaseDir := filepath.Join(root, "database")
 	t.Setenv("DATABASE_DIR", databaseDir)
-	ensureCurrentRuntimeDatabase(t, filepath.Join(databaseDir, "server.db"))
+	databasePath := filepath.Join(databaseDir, "server.db")
+	ensureCurrentRuntimeDatabase(t, databasePath)
+	configDir := filepath.Join(root, "config")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeCurrentConfigFixture(t, filepath.Join(configDir, "server.yml"), "server:\n  port: "+testPort+"\ndb:\n  driver: sqlite\n  url: "+databasePath+"\n")
 	cfg := config.DefaultConfig()
 	cfg.Tor.Binary = filepath.Join(root, "missing-tor")
 	cfg.I2P.Enabled = false
@@ -538,8 +551,8 @@ func TestRunRuntimeDegradesAfterInvalidAtRestEncryptionKey(t *testing.T) {
 	go func() {
 		runResult <- run(ctx, RunConfig{
 			ApplicationConfig: cfg,
-			ConfigPath:        filepath.Join(root, "config", "server.yml"),
-			ConfigDir:         filepath.Join(root, "config"),
+			ConfigPath:        filepath.Join(configDir, "server.yml"),
+			ConfigDir:         configDir,
 			DataDir:           filepath.Join(root, "data"),
 			LogsDir:           filepath.Join(root, "logs"),
 			CacheDir:          filepath.Join(root, "cache"),

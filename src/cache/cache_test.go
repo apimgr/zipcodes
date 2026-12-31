@@ -37,6 +37,21 @@ func TestMemoryStoreSetGetDeleteAndPrefix(t *testing.T) {
 	}
 }
 
+func TestResetApplicationKeysClearsConfiguredMemoryStore(t *testing.T) {
+	store := newMemoryStore("app:")
+	ctx := context.Background()
+	if err := store.Set(ctx, "security:blocklist", "cached", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResetApplicationKeys(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := store.Get(ctx, "security:blocklist", &got); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Get() after reset error = %v, want ErrNotFound", err)
+	}
+}
+
 func TestMemoryStoreExpiresEntries(t *testing.T) {
 	store := newMemoryStore("")
 	ctx := context.Background()

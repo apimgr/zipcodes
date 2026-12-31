@@ -221,23 +221,23 @@ func TestBoundedQueryContextRetainsCallerCancellation(t *testing.T) {
 }
 
 func TestBoundedQueryContextUsesOperationTimeoutOverride(t *testing.T) {
-	ctx := withDatabaseQueryTimeout(context.Background(), migrationDatabaseOperationTimeout)
+	ctx := withDatabaseQueryTimeout(context.Background(), longDatabaseOperationTimeout)
 	queryCtx, cancel := boundedQueryContext(ctx, `UPDATE owners SET last_seen_at = ? WHERE id = ?`)
 	defer cancel()
 	deadline, ok := queryCtx.Deadline()
 	if !ok {
-		t.Fatal("migration query context has no deadline")
+		t.Fatal("long-operation query context has no deadline")
 	}
 	remaining := time.Until(deadline)
-	if remaining <= 4*time.Minute || remaining > migrationDatabaseOperationTimeout {
-		t.Fatalf("migration query timeout remaining = %s, want a duration close to %s", remaining, migrationDatabaseOperationTimeout)
+	if remaining <= 4*time.Minute || remaining > longDatabaseOperationTimeout {
+		t.Fatalf("long-operation query timeout remaining = %s, want a duration close to %s", remaining, longDatabaseOperationTimeout)
 	}
 }
 
 func TestBoundedQueryContextOverridePreservesEarlierCallerDeadline(t *testing.T) {
 	parent, cancelParent := context.WithTimeout(context.Background(), time.Second)
 	defer cancelParent()
-	ctx := withDatabaseQueryTimeout(parent, migrationDatabaseOperationTimeout)
+	ctx := withDatabaseQueryTimeout(parent, longDatabaseOperationTimeout)
 	queryCtx, cancel := boundedQueryContext(ctx, `SELECT id FROM owners WHERE id = ?`)
 	defer cancel()
 	parentDeadline, ok := parent.Deadline()
@@ -246,7 +246,7 @@ func TestBoundedQueryContextOverridePreservesEarlierCallerDeadline(t *testing.T)
 	}
 	queryDeadline, ok := queryCtx.Deadline()
 	if !ok {
-		t.Fatal("migration query context has no deadline")
+		t.Fatal("long-operation query context has no deadline")
 	}
 	if queryDeadline.After(parentDeadline) {
 		t.Fatalf("query deadline %s extends caller deadline %s", queryDeadline, parentDeadline)

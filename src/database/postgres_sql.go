@@ -1,12 +1,9 @@
 package database
 
 import (
-	"errors"
 	"regexp"
 	"strconv"
 	"strings"
-
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var (
@@ -105,11 +102,6 @@ func rewriteQuestionPlaceholders(query string) string {
 		result.WriteByte(current)
 	}
 	return result.String()
-}
-
-func isPostgresDuplicateColumn(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "42701"
 }
 
 func strconvItoa(value int) string {

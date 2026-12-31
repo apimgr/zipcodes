@@ -9,8 +9,7 @@ import (
 )
 
 const (
-	RateLimitIdentityCap   = 100_000
-	legacyRateLimitRowsCap = 100_000
+	RateLimitIdentityCap = 100_000
 )
 
 // RateLimitCounter is the durable weighted-window state for one identity/class key.
@@ -42,68 +41,6 @@ func (db *DB) GetRateLimitSnapshot(key string) (RateLimitCounter, bool, error) {
 		}
 	}
 	return counter, err == nil, err
-}
-
-func (db *DB) ensureRateLimitBucketColumns(ctx context.Context) error {
-	rows, err := db.conn.QueryContext(ctx, `PRAGMA table_info(`+db.rateLimitTable()+`)`)
-	if err != nil {
-		return err
-	}
-	columns := make(map[string]bool)
-	for rows.Next() {
-		var cid, notNull, primary int
-		var name, typ string
-		var defaultValue any
-		if err := rows.Scan(&cid, &name, &typ, &notNull, &defaultValue, &primary); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		columns[name] = true
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	for _, column := range []struct {
-		name string
-		ddl  string
-	}{
-		{name: "bucket_tokens", ddl: `ALTER TABLE ` + db.rateLimitTable() + ` ADD COLUMN bucket_tokens REAL NOT NULL DEFAULT -1`},
-		{name: "bucket_updated_at", ddl: `ALTER TABLE ` + db.rateLimitTable() + ` ADD COLUMN bucket_updated_at INTEGER NOT NULL DEFAULT 0`},
-	} {
-		if !columns[column.name] {
-			if _, err := db.conn.ExecContext(ctx, column.ddl); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func (db *DB) ensureRateLimitIdentityColumns(ctx context.Context) error {
-	rows, err := db.conn.QueryContext(ctx, `PRAGMA table_info(`+db.rateLimitTable()+`)`)
-	if err != nil {
-		return err
-	}
-	columns := make(map[string]bool)
-	for rows.Next() {
-		var cid, notNull, primary int
-		var name, typ string
-		var defaultValue any
-		if err := rows.Scan(&cid, &name, &typ, &notNull, &defaultValue, &primary); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		columns[name] = true
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if !columns["identity_key"] {
-		if _, err := db.conn.ExecContext(ctx, `ALTER TABLE `+db.rateLimitTable()+` ADD COLUMN identity_key TEXT NOT NULL DEFAULT ''`); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // ConsumeRateLimitTokenBucket atomically refills and consumes one shared token.
@@ -297,18 +234,6 @@ func (db *DB) touchRateLimitIdentity(ctx context.Context, tx *instrumentedTx, id
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE rate_limit_identity_state SET identity_count = identity_count - 1 WHERE id = 1`); err != nil {
-			return err
-		}
-	}
-	// Pre-cap rows from versions without identity_key are retained as individual
-	// stale entries, but only up to the same cap; oldest rows are discarded.
-	var legacyCount int64
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+db.rateLimitTable()+` WHERE identity_key = ''`).Scan(&legacyCount); err != nil {
-		return err
-	}
-	if legacyCount > legacyRateLimitRowsCap {
-		_, err := tx.ExecContext(ctx, `DELETE FROM `+db.rateLimitTable()+` WHERE key IN (SELECT key FROM `+db.rateLimitTable()+` WHERE identity_key = '' ORDER BY updated_at ASC, key ASC LIMIT ?)`, legacyCount-legacyRateLimitRowsCap)
-		if err != nil {
 			return err
 		}
 	}

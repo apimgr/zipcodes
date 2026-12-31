@@ -200,7 +200,7 @@ func TestRemoteRestoreSeedsOnlySQLiteSourceAndChecksEveryDatabase(t *testing.T) 
 	}{
 		{name: "sqlite source", driver: "sqlite", wantSeeded: true},
 		{name: "remote source", driver: "postgres"},
-		{name: "legacy manifest infers sqlite", driver: "", wantSeeded: true},
+		{name: "manifest without source driver is rejected", driver: ""},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -230,6 +230,12 @@ func TestRemoteRestoreSeedsOnlySQLiteSourceAndChecksEveryDatabase(t *testing.T) 
 			}
 			if test.wantSeeded {
 				options.SeedRemoteDatabaseIfEmpty = func(context.Context, []byte) error { seedCalls++; return nil }
+			}
+			if test.driver == "" {
+				if _, err := Restore(context.Background(), filename, options); err == nil || !strings.Contains(err.Error(), "unsupported source driver") {
+					t.Fatalf("legacy manifest restore error = %v, want unsupported source driver", err)
+				}
+				return
 			}
 			if _, err := Restore(context.Background(), filename, options); err != nil {
 				t.Fatal(err)

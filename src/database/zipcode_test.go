@@ -14,18 +14,17 @@ import (
 	"time"
 )
 
-func TestSplitSchemaIndexesDefersIndexesUntilAfterMigrations(t *testing.T) {
+func TestSplitSchemaIndexesDefersIndexesUntilAfterTables(t *testing.T) {
 	statements, indexes := splitSchemaIndexes(`
 CREATE TABLE IF NOT EXISTS sample (id INTEGER PRIMARY KEY);
 CREATE INDEX IF NOT EXISTS idx_sample_id ON sample(id);
-ALTER TABLE sample ADD COLUMN name TEXT NOT NULL DEFAULT '';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_sample_name ON sample(name);
 `)
-	if len(statements) != 2 || len(indexes) != 2 {
-		t.Fatalf("schema phases contain %d statements and %d indexes; want 2 each", len(statements), len(indexes))
+	if len(statements) != 1 || len(indexes) != 2 {
+		t.Fatalf("schema phases contain %d table statements and %d indexes; want 1 and 2", len(statements), len(indexes))
 	}
-	if !strings.HasPrefix(strings.TrimSpace(statements[0]), "CREATE TABLE") || !strings.HasPrefix(strings.TrimSpace(statements[1]), "ALTER TABLE") {
-		t.Fatalf("non-index schema statements lost source order: %#v", statements)
+	if !strings.HasPrefix(strings.TrimSpace(statements[0]), "CREATE TABLE") {
+		t.Fatalf("table schema statement changed: %#v", statements)
 	}
 	for _, statement := range indexes {
 		upper := strings.ToUpper(strings.TrimSpace(statement))
@@ -35,8 +34,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_sample_name ON sample(name);
 	}
 }
 
-func TestSchemaMigrationErrorNamesTableAndStatement(t *testing.T) {
-	sentinel := errors.New("migration failed")
+func TestSchemaInitializationErrorNamesTableAndStatement(t *testing.T) {
+	sentinel := errors.New("initialization failed")
 	for _, test := range []struct {
 		statement string
 		table     string
@@ -44,12 +43,11 @@ func TestSchemaMigrationErrorNamesTableAndStatement(t *testing.T) {
 		{statement: `CREATE TABLE IF NOT EXISTS "audit_log" (id INTEGER)`, table: "audit_log"},
 		{statement: `CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_log(timestamp)`, table: "audit_log"},
 		{statement: `CREATE UNIQUE INDEX IF NOT EXISTS idx_token_public_id ON api_tokens(public_id)`, table: "api_tokens"},
-		{statement: `ALTER TABLE zipcodes ADD COLUMN state_full TEXT`, table: "zipcodes"},
 		{statement: `INSERT INTO rate_limit_identity_state(id) VALUES(1)`, table: "rate_limit_identity_state"},
 		{statement: `UPDATE scheduler_tasks SET enabled=1`, table: "scheduler_tasks"},
 	} {
 		t.Run(test.table, func(t *testing.T) {
-			err := schemaMigrationError(test.statement, sentinel)
+			err := schemaInitializationError(test.statement, sentinel)
 			if !errors.Is(err, sentinel) {
 				t.Fatalf("schema error does not wrap cause: %v", err)
 			}
@@ -58,6 +56,30 @@ func TestSchemaMigrationErrorNamesTableAndStatement(t *testing.T) {
 				t.Fatalf("schema error %q does not contain %q", err, want)
 			}
 		})
+	}
+}
+
+func TestFinalSchemaStatementEmbedsDialectGeneratedColumns(t *testing.T) {
+	apiTokens := `CREATE TABLE IF NOT EXISTS api_tokens (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT, revoked_at INTEGER)`
+	mysqlTokens := finalSchemaStatement(apiTokens, true, false)
+	for _, column := range []string{"primary_owner_id", "linked_owner_id", "linked_name"} {
+		if !strings.Contains(mysqlTokens, column+" VARCHAR(255) GENERATED ALWAYS AS") {
+			t.Errorf("MySQL API token schema omits generated column %q: %s", column, mysqlTokens)
+		}
+	}
+	zipcodes := `CREATE TABLE IF NOT EXISTS zipcodes (zip_code INTEGER PRIMARY KEY, latitude TEXT, longitude TEXT)`
+	mysqlZipcodes := finalSchemaStatement(zipcodes, true, false)
+	mssqlZipcodes := finalSchemaStatement(zipcodes, false, true)
+	for _, column := range []string{"latitude_numeric", "longitude_numeric"} {
+		if !strings.Contains(mysqlZipcodes, column+" DECIMAL(20,8) GENERATED ALWAYS AS") {
+			t.Errorf("MySQL ZIP schema omits generated column %q: %s", column, mysqlZipcodes)
+		}
+		if !strings.Contains(mssqlZipcodes, column+" AS (TRY_CONVERT(DECIMAL(20,8),") {
+			t.Errorf("SQL Server ZIP schema omits computed column %q: %s", column, mssqlZipcodes)
+		}
+	}
+	if strings.Contains(finalSchemaStatement(zipcodes, false, false), "latitude_numeric") {
+		t.Fatal("SQLite/PostgreSQL schema received a dialect-specific generated column")
 	}
 }
 
@@ -157,21 +179,23 @@ func TestOutdatedSchedulerSchemaResetsWithoutLegacyConversion(t *testing.T) {
 	if err := legacy.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err := Initialize(path)
+	db, err := InitializeWithPool(path, 25, 5, 5*time.Minute, time.Minute, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
 	if _, exists, err := db.GetScheduledTask("legacy-task"); err != nil || exists {
-		t.Fatalf("legacy scheduled task survived template reset: exists=%t error=%v", exists, err)
+		t.Fatalf("legacy scheduled task survived specification reset: exists=%t error=%v", exists, err)
 	}
-	var historyRows int
-	if err := db.conn.QueryRow(`SELECT COUNT(*) FROM scheduler_history`).Scan(&historyRows); err != nil || historyRows != 0 {
-		t.Fatalf("legacy scheduler history rows = %d, error = %v", historyRows, err)
+	var taskRows, historyRows int
+	if err := db.conn.QueryRow(`SELECT COUNT(*) FROM scheduler_tasks`).Scan(&taskRows); err != nil {
+		t.Fatal(err)
 	}
-	var legacyColumn int
-	if err := db.conn.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('scheduler_tasks') WHERE name='interval_seconds'`).Scan(&legacyColumn); err != nil || legacyColumn != 0 {
-		t.Fatalf("legacy interval column count = %d, error = %v", legacyColumn, err)
+	if err := db.conn.QueryRow(`SELECT COUNT(*) FROM scheduler_history`).Scan(&historyRows); err != nil {
+		t.Fatal(err)
+	}
+	if taskRows != 0 || historyRows != 0 {
+		t.Fatalf("rows after outdated schema reset: tasks=%d history=%d", taskRows, historyRows)
 	}
 }
 
@@ -703,6 +727,29 @@ func testDB(t *testing.T) *DB {
 		}
 	})
 	return db
+}
+
+func TestInMemoryDatabasesAreIsolated(t *testing.T) {
+	first, err := Initialize(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Close() }()
+	second, err := Initialize(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = second.Close() }()
+	if _, err := first.conn.ExecContext(context.Background(), `INSERT INTO dataset_metadata(key,value) VALUES('isolation-test','first')`); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := second.conn.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM dataset_metadata WHERE key='isolation-test'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("second in-memory database sees %d rows from the first", count)
+	}
 }
 
 func TestZipcodeDatabaseQueries(t *testing.T) {

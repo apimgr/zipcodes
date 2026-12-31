@@ -184,31 +184,6 @@ func TestRateLimitSnapshotFlushAndReopenPreservesIdentityGroup(t *testing.T) {
 	}
 }
 
-func TestUnsupportedRateLimitSchemaIsNotConverted(t *testing.T) {
-	db, err := Initialize(":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close() }()
-	ctx := context.Background()
-	if _, err := db.conn.ExecContext(ctx, `DROP TABLE rate_limits`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.conn.ExecContext(ctx, `CREATE TABLE rate_limits (client_key TEXT NOT NULL, class TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.conn.ExecContext(ctx, `INSERT INTO rate_limits(client_key, class, created_at, expires_at) VALUES('identity','read',1,2)`); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.createSchema(); err == nil {
-		t.Fatal("unsupported rate-limit schema was converted")
-	}
-	var legacyRows int
-	if err := db.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM rate_limits WHERE client_key='identity'`).Scan(&legacyRows); err != nil || legacyRows != 1 {
-		t.Fatalf("legacy rate-limit rows=%d err=%v", legacyRows, err)
-	}
-}
-
 func TestConsumeRateLimitTokenBucketUsesCapacityAndContinuousRefill(t *testing.T) {
 	db, err := Initialize(":memory:")
 	if err != nil {

@@ -1,13 +1,10 @@
 package svcmgr
 
 import (
-	"bytes"
 	"errors"
 	"io"
-	"log"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -411,73 +408,6 @@ func TestServiceAccountHomeIsDataDirectory(t *testing.T) {
 				t.Fatalf("service account home = %q, want data directory %q", got, test.want)
 			}
 		})
-	}
-}
-
-func TestLegacyMacOSServiceAccountReassignsOnlyItsFilesAndWarnsOnce(t *testing.T) {
-	oldRoot := installRoot
-	oldLookup := serviceLegacyAccount
-	oldOwner := serviceLegacyOwnerUID
-	oldChown := serviceLegacyChown
-	oldLogOutput := log.Writer()
-	installRoot = t.TempDir()
-	var changed []string
-	var warnings bytes.Buffer
-	serviceLegacyAccount = func() (*user.User, error) {
-		return &user.User{Username: "_zipcodes", Uid: "1234"}, nil
-	}
-	serviceLegacyOwnerUID = func(os.FileInfo) (int, bool) { return 1234, true }
-	serviceLegacyChown = func(path string, uid, gid int) error {
-		if uid != 200 || gid != 200 {
-			t.Fatalf("chown(%q) = %d:%d, want canonical 200:200", path, uid, gid)
-		}
-		changed = append(changed, path)
-		return nil
-	}
-	log.SetOutput(&warnings)
-	t.Cleanup(func() {
-		installRoot = oldRoot
-		serviceLegacyAccount = oldLookup
-		serviceLegacyOwnerUID = oldOwner
-		serviceLegacyChown = oldChown
-		log.SetOutput(oldLogOutput)
-	})
-
-	configRoot := rootedPath("/Library/Application Support/apimgr/zipcodes")
-	cacheRoot := rootedPath("/Library/Caches/apimgr/zipcodes")
-	logsRoot := rootedPath("/Library/Logs/apimgr/zipcodes")
-	for _, path := range []string{
-		filepath.Join(configRoot, "data", "nested", "record.db"),
-		filepath.Join(cacheRoot, "cache.db"),
-		filepath.Join(logsRoot, "server.log"),
-	} {
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte("legacy"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	outside := filepath.Join(installRoot, "outside")
-	if err := os.WriteFile(outside, []byte("outside"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	symlinkPath := filepath.Join(configRoot, "data", "linked")
-	symlinkCreated := os.Symlink(outside, symlinkPath) == nil
-
-	if err := migrateLegacyMacOSServiceAccount(200, 200); err != nil {
-		t.Fatalf("migrate legacy account: %v", err)
-	}
-	if len(changed) == 0 {
-		t.Fatal("legacy-owned application entries were not reassigned")
-	}
-	for _, path := range changed {
-		if symlinkCreated && path == symlinkPath {
-			t.Fatalf("symlink path %q was passed to chown", path)
-		}
-	}
-	if got := strings.Count(warnings.String(), "WARNING legacy macOS service account \"_zipcodes\""); got != 1 {
-		t.Fatalf("legacy account warning count = %d, want 1: %s", got, warnings.String())
 	}
 }
 

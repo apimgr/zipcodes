@@ -212,7 +212,7 @@ func TestSecretRotationRecoveryRecordsRollBackInjectedInsertFailure(t *testing.T
 	}
 }
 
-func TestReencryptAtRestMigratesTokensAndSecurityReportData(t *testing.T) {
+func TestReencryptAtRestRotatesTokensAndSecurityReportData(t *testing.T) {
 	db, err := Initialize(":memory:")
 	if err != nil {
 		t.Fatal(err)

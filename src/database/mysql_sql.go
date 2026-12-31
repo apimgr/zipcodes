@@ -80,11 +80,6 @@ func rewriteMySQLSQL(query string) string {
 	return query
 }
 
-func mysqlDuplicateColumn(err error) bool {
-	var driverErr *mysqldriver.MySQLError
-	return errors.As(err, &driverErr) && driverErr.Number == 1060
-}
-
 func mysqlDuplicateIndex(err error) bool {
 	var driverErr *mysqldriver.MySQLError
 	return errors.As(err, &driverErr) && driverErr.Number == 1061
