@@ -9,6 +9,12 @@ import (
 	"syscall"
 )
 
+func classifyPendingInstallTarget(path, configDir string, startedElevated bool) (installTarget, error) {
+	return classifyInstallTarget(path, configDir, startedElevated)
+}
+
+func pendingServiceReadOnly(bool) bool { return false }
+
 func setFileOwner(path, owner string) error {
 	uid, err := strconv.Atoi(owner)
 	if err != nil || uid < 0 {

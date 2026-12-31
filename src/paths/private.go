@@ -56,15 +56,15 @@ func resolveAppFileTarget(path string, seen map[string]bool) (string, error) {
 	return filepath.Join(resolvedParent, filepath.Base(path)), nil
 }
 
-// WarnReadOnlyConfigPathOnce reports a private configuration path that cannot
-// be changed but is inaccessible to group and others.
+// WarnReadOnlyConfigPathOnce reports a private path that cannot be changed but
+// is inaccessible to group and others.
 func WarnReadOnlyConfigPathOnce(path string) {
 	key := filepath.Clean(path)
 	if absolute, err := filepath.Abs(key); err == nil {
 		key = absolute
 	}
 	if _, loaded := readOnlyConfigWarnings.LoadOrStore(key, struct{}{}); !loaded {
-		log.Printf("Warning: using read-only private config file: %s", key)
+		log.Printf("Warning: using read-only private path: %s", key)
 	}
 }
 
@@ -105,6 +105,47 @@ func securePrivateFileWith(path string, systemMode bool, secure func(*os.File) e
 	return nil
 }
 
+func securePrivateDirectory(path string, systemMode bool, serviceName string) error {
+	return securePrivateDirectoryWith(path, systemMode, func(file *os.File) error {
+		return securePrivateDirectoryHandle(file, systemMode, serviceName)
+	})
+}
+
+func securePrivateDirectoryWith(path string, systemMode bool, secure func(*os.File) error) (result error) {
+	return securePrivateDirectoryWithWarning(path, systemMode, secure, WarnReadOnlyConfigPathOnce)
+}
+
+func securePrivateDirectoryWithWarning(path string, systemMode bool, secure func(*os.File) error, warn func(string)) (result error) {
+	file, err := openPrivateDirectory(path, systemMode)
+	if err != nil {
+		return fmt.Errorf("inspect private directory %s: %w", path, err)
+	}
+	defer func() {
+		if err := file.Close(); result == nil && err != nil {
+			result = fmt.Errorf("close private directory %s: %w", path, err)
+		}
+	}()
+	info, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf("inspect opened private directory %s: %w", path, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("private directory path %s must be a directory, found mode %s", path, info.Mode())
+	}
+	secureErr := secure(file)
+	if secureErr == nil {
+		return nil
+	}
+	if runtime.GOOS == "windows" {
+		return secureErr
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("secure private directory %s: %w", path, secureErr)
+	}
+	warn(path)
+	return nil
+}
+
 func secureDropInFileWith(path string, secure func(string) error, warn func(string)) error {
 	if err := secure(path); err != nil {
 		warn(path)
@@ -135,7 +176,7 @@ func secureStartupPaths(configDir, dataDir string, systemMode bool, serviceName 
 		resolvedRoots = append(resolvedRoots, resolved)
 	}
 	configDir, dataDir = resolvedRoots[0], resolvedRoots[1]
-	dropInDir := ResolveConfigDropInDir(configDir, true)
+	dropInDir := ResolveConfigDropInDir(configDir)
 	_, err := os.Lstat(dropInDir)
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("inspect private config drop-in directory: %w", err)

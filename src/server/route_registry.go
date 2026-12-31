@@ -8,14 +8,14 @@ import (
 
 	"github.com/apimgr/zipcodes/src/api"
 	"github.com/apimgr/zipcodes/src/geoip"
-	"github.com/apimgr/zipcodes/src/routes"
+	"github.com/apimgr/zipcodes/src/route"
 	"github.com/apimgr/zipcodes/src/swagger"
 )
 
 var apiPathParameter = regexp.MustCompile(`\{([^{}]+)\}`)
 
 func (s *Server) registerVersionedAPIRoutes() {
-	for _, route := range []routes.Definition{
+	for _, route := range []route.Definition{
 		{Method: http.MethodGet, Path: "/api/{api_version}/homepage", Handler: http.HandlerFunc(s.handleHomepage), Response: "HomepageResponse"},
 		{Method: http.MethodGet, Path: "/api/{api_version}/search", Handler: http.HandlerFunc(s.handleSearchAPI), Response: "SearchPageResponse"},
 		{Method: http.MethodGet, Path: "/api/{api_version}", Handler: http.HandlerFunc(s.handleAPIRoot), Response: "APIRootResponse"},
@@ -68,7 +68,7 @@ func (s *Server) registerVersionedAPIRoutes() {
 	} {
 		s.registerAPIRoute(route)
 	}
-	for _, route := range []routes.Definition{
+	for _, route := range []route.Definition{
 		{Method: http.MethodGet, Path: "/api/autodiscover", Handler: http.HandlerFunc(s.handleAutoDiscover), Response: "AutoDiscoverResponse"},
 		{Method: http.MethodGet, Path: "/cli/binaries/{binary}", Handler: http.HandlerFunc(s.handleCLIBinary), Binary: "application/octet-stream"},
 		{Method: http.MethodPost, Path: "/mcp", Auth: "token", Handler: http.HandlerFunc(apiCacheMiddleware(http.HandlerFunc(s.handleMCP), false).ServeHTTP)},
@@ -80,7 +80,7 @@ func (s *Server) registerVersionedAPIRoutes() {
 	} {
 		s.registerAPIRoute(route)
 	}
-	for _, route := range []routes.Definition{
+	for _, route := range []route.Definition{
 		{Method: http.MethodGet, Path: "/server/tor/status", Handler: http.HandlerFunc(s.handleTorStatus), Internal: true, Listed: false},
 		{Method: http.MethodPost, Path: "/server/tor/validate", Handler: http.HandlerFunc(s.handleTorValidate), Internal: true, Listed: false},
 		{Method: http.MethodPost, Path: "/server/tor/restart", Handler: http.HandlerFunc(s.handleTorRestart), Internal: true, Listed: false},
@@ -95,7 +95,7 @@ func (s *Server) registerVersionedAPIRoutes() {
 	s.registerVersionedMetricsRoutes()
 }
 
-func (s *Server) registerAPIRoute(definition routes.Definition) {
+func (s *Server) registerAPIRoute(definition route.Definition) {
 	if strings.HasPrefix(definition.Path, "/api/{api_version}") {
 		definition.Handler = http.HandlerFunc(s.configuredAPIVersionMiddleware(definition.Handler).ServeHTTP)
 	}

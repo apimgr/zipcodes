@@ -58,9 +58,7 @@ func ApplySecurityHeaders(w http.ResponseWriter, r *http.Request, cfg *config.Se
 	if headers.CrossDomainPolicies == "" {
 		w.Header().Set("X-Permitted-Cross-Domain-Policies", "none")
 	}
-	if headers.OriginAgentCluster {
-		w.Header().Set("Origin-Agent-Cluster", "?1")
-	}
+	w.Header().Set("Origin-Agent-Cluster", "?1")
 	w.Header().Set("Cross-Origin-Opener-Policy", orDefault(headers.COOP, "unsafe-none"))
 	w.Header().Set("Cross-Origin-Embedder-Policy", orDefault(headers.COEP, "unsafe-none"))
 	w.Header().Set("Cross-Origin-Resource-Policy", orDefault(headers.CORP, "cross-origin"))
@@ -174,12 +172,8 @@ func applyReportingHeaders(w http.ResponseWriter, r *http.Request, cfg *config.S
 	if host == "" {
 		return
 	}
-	scheme := "https"
-	if isOverlayHost(r) {
-		scheme = "http"
-	}
-	base := scheme + "://" + host + "/api/" + apiVersion + "/server/reports/"
-	defaultURL, nelURL := base+"default", base+"nel"
+	defaultURL := BuildURL(r, "/api/"+apiVersion+"/server/reports/default")
+	nelURL := BuildURL(r, "/api/"+apiVersion+"/server/reports/nel")
 	w.Header().Set("Reporting-Endpoints", fmt.Sprintf(`default="%s", nel="%s"`, defaultURL, nelURL))
 	defaultGroup, defaultErr := json.Marshal(reportingGroup{Group: "default", MaxAge: 10886400, Endpoints: []reportingEndpoint{{URL: defaultURL}}})
 	nelGroup, nelErr := json.Marshal(reportingGroup{Group: "nel", MaxAge: 10886400, Endpoints: []reportingEndpoint{{URL: nelURL}}})
@@ -263,7 +257,7 @@ func applyContentSecurityPolicy(w http.ResponseWriter, r *http.Request, cfg *con
 		"object-src": policy.ObjectSrcOverride,
 	}
 	provider := strings.ToLower(strings.TrimSpace(cfg.Server.Pages.Contact.Captcha))
-	if r != nil && !isOverlayHost(r) {
+	if r != nil && requestUsesContactCaptcha(r) && !isOverlayHost(r) {
 		switch provider {
 		case "recaptcha":
 			sources["script-src"] = append(sources["script-src"], "https://www.google.com/recaptcha/", "https://www.gstatic.com/recaptcha/")
@@ -306,7 +300,7 @@ func applyContentSecurityPolicy(w http.ResponseWriter, r *http.Request, cfg *con
 		parts = append(parts, "upgrade-insecure-requests")
 	}
 	if policy.ReportsEnabled {
-		parts = append(parts, "report-to default", "report-uri /api/"+apiVersion+"/server/reports/csp")
+		parts = append(parts, "report-to default", "report-uri "+requestPath(r, "/api/"+apiVersion+"/server/reports/csp"))
 	}
 	name := "Content-Security-Policy"
 	appMode := mode.GetAppModeString()
@@ -314,6 +308,13 @@ func applyContentSecurityPolicy(w http.ResponseWriter, r *http.Request, cfg *con
 		name = "Content-Security-Policy-Report-Only"
 	}
 	w.Header().Set(name, strings.Join(parts, "; "))
+}
+
+func requestUsesContactCaptcha(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	return r.URL.Path == requestPath(r, "/server/contact")
 }
 
 func cspReportSampled(sampleRate float64) bool {

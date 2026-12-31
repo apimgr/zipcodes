@@ -6,11 +6,10 @@ import "os"
 
 // SecurePrivatePath applies owner-only permissions to a private file or directory.
 func SecurePrivatePath(path string, directory, _ bool, _ string) error {
-	mode := os.FileMode(0o600)
 	if directory {
-		mode = 0o700
+		return securePrivateDirectory(path, false, "")
 	}
-	return os.Chmod(path, mode)
+	return securePrivateFile(path, false, "")
 }
 
 func openPrivateFile(path string, _ bool) (*os.File, error) {
@@ -19,4 +18,12 @@ func openPrivateFile(path string, _ bool) (*os.File, error) {
 
 func securePrivateFileHandle(file *os.File, _ bool, _ string) error {
 	return file.Chmod(0o600)
+}
+
+func openPrivateDirectory(path string, _ bool) (*os.File, error) {
+	return os.Open(path)
+}
+
+func securePrivateDirectoryHandle(file *os.File, _ bool, _ string) error {
+	return file.Chmod(0o700)
 }

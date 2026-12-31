@@ -61,8 +61,8 @@ func (recovery *runtimeDatabaseRecovery) enter(cause error) {
 
 	log.Printf("ERROR database write failed; entering runtime maintenance mode: %s", RedactNotificationError(cause.Error(), recovery.cfg))
 	stateErr := recovery.ensureState()
-	if stateErr == nil && recovery.notify != nil && recovery.cfg.Server.Maintenance.Notify.OnEnter && recovery.cfg.Server.Notifications.DatabaseError.Enabled {
-		recovery.notify("database_error", map[string]string{"since": since.Format(time.RFC3339), "error": RedactNotificationError(cause.Error(), recovery.cfg)})
+	if stateErr == nil && recovery.notify != nil && recovery.cfg.Server.Maintenance.Notify.OnEnter {
+		recovery.notify("maintenance_entered", map[string]string{"reason": "database_connection", "since": since.Format(time.RFC3339)})
 	}
 	go recovery.run()
 }
@@ -93,6 +93,9 @@ func (recovery *runtimeDatabaseRecovery) run() {
 		if err == nil {
 			err = recovery.db.ProbeWrite(probeCtx)
 		}
+		if err == nil {
+			err = recovery.db.VerifyIntegrity(probeCtx)
+		}
 		cancel()
 		if err == nil {
 			if recoveryErr := recovery.recovered(); recoveryErr == nil {
@@ -119,7 +122,7 @@ func (recovery *runtimeDatabaseRecovery) run() {
 				log.Printf("WARN could not record runtime self-healing exhaustion audit event: %v", auditErr)
 			}
 			if recovery.notify != nil {
-				recovery.notify("maintenance_exhausted", map[string]string{"reason": "database_connection", "attempts": fmt.Sprint(attempts), "since": recovery.since.Format(time.RFC3339)})
+				recovery.notify("self_healing_exhausted", map[string]string{"reason": "database_connection", "attempts": fmt.Sprint(attempts), "since": recovery.since.Format(time.RFC3339)})
 			}
 			return
 		}

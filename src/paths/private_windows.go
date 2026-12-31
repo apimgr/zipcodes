@@ -11,22 +11,10 @@ import (
 
 // SecurePrivatePath applies the startup mode's private ACL policy.
 func SecurePrivatePath(path string, directory, systemMode bool, serviceName string) error {
-	if !systemMode {
-		return nil
+	if directory {
+		return securePrivateDirectory(path, systemMode, serviceName)
 	}
-	acl, err := privatePathACL(directory, serviceName)
-	if err != nil {
-		return err
-	}
-	return windows.SetNamedSecurityInfo(
-		path,
-		windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-		nil,
-		nil,
-		acl,
-		nil,
-	)
+	return securePrivateFile(path, systemMode, serviceName)
 }
 
 func openPrivateFile(path string, systemMode bool) (*os.File, error) {
@@ -62,6 +50,53 @@ func securePrivateFileHandle(file *os.File, systemMode bool, serviceName string)
 		return nil
 	}
 	acl, err := privatePathACL(false, serviceName)
+	if err != nil {
+		return err
+	}
+	return windows.SetSecurityInfo(
+		windows.Handle(file.Fd()),
+		windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		nil,
+		nil,
+		acl,
+		nil,
+	)
+}
+
+func openPrivateDirectory(path string, systemMode bool) (*os.File, error) {
+	if !systemMode {
+		return os.Open(path)
+	}
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := windows.CreateFile(
+		name,
+		windows.READ_CONTROL|windows.WRITE_DAC,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_BACKUP_SEMANTICS,
+		0,
+	)
+	if err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(handle), path)
+	if file == nil {
+		_ = windows.CloseHandle(handle)
+		return nil, fmt.Errorf("open private directory handle")
+	}
+	return file, nil
+}
+
+func securePrivateDirectoryHandle(file *os.File, systemMode bool, serviceName string) error {
+	if !systemMode {
+		return nil
+	}
+	acl, err := privatePathACL(true, serviceName)
 	if err != nil {
 		return err
 	}

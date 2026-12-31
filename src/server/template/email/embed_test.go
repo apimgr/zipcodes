@@ -11,7 +11,7 @@ func TestEmbeddedDefaultTemplatesAreComplete(t *testing.T) {
 		"ssl_renewal_failed", "scheduler_error", "startup", "shutdown", "disk_low", "database_error",
 		"update_available", "update_installed", "update_failed", "update_staged", "test",
 		"contact", "security_report", "security_report_ack", "security_ack_encrypted", "security_report_status", "security_status_encrypted",
-		"maintenance_recovered", "maintenance_exhausted",
+		"maintenance_entered", "maintenance_recovered", "maintenance_exhausted", "self_healing_exhausted", "database_recovered",
 	}
 	for _, name := range required {
 		data, err := fs.ReadFile(FS(), name+".tmpl")

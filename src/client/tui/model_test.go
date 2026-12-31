@@ -11,6 +11,7 @@ import (
 	"github.com/apimgr/zipcodes/src/common/i18n"
 	"github.com/apimgr/zipcodes/src/common/terminal"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 func TestModelAcceptsFiveDigitZIPAndDisplaysLookup(t *testing.T) {
@@ -457,6 +458,22 @@ func TestSetupShiftTabMovesFocusBackwardAndWraps(t *testing.T) {
 		if model.focus != want {
 			t.Fatalf("Shift+Tab setup focus = %d, want %d", model.focus, want)
 		}
+	}
+}
+
+func TestSetupCheckboxFocusHighlightsOnlyFocusedControl(t *testing.T) {
+	model := NewSetupModel("dark", func(string, string) error { return nil })
+	model.styles.Selected = lipgloss.NewStyle().SetString("selected")
+	model.styles.Muted = lipgloss.NewStyle().SetString("muted")
+	model.focus = 2
+	saveFocused := model.View()
+	model.focus = 3
+	defaultFocused := model.View()
+	if !strings.Contains(saveFocused, "selected") || !strings.Contains(saveFocused, "muted") || strings.Count(saveFocused, "selected") != 1 {
+		t.Fatalf("save-config focus did not highlight only its checkbox: %s", saveFocused)
+	}
+	if !strings.Contains(defaultFocused, "selected") || !strings.Contains(defaultFocused, "muted") || strings.Count(defaultFocused, "selected") != 1 {
+		t.Fatalf("set-default focus did not highlight only its checkbox: %s", defaultFocused)
 	}
 }
 

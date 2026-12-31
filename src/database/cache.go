@@ -72,6 +72,64 @@ func decryptMirrorSecret(key []byte, value string) (string, error) {
 	return string(plaintext), nil
 }
 
+func mirrorDirtyMarker(path string) (bool, error) {
+	if path == "" {
+		return false, nil
+	}
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+		return false, errors.New("database mirror dirty marker is not a private regular file")
+	}
+	return true, nil
+}
+
+func writeMirrorDirtyMarker(path string) error {
+	if path == "" {
+		return nil
+	}
+	if dirty, err := mirrorDirtyMarker(path); err != nil {
+		return err
+	} else if dirty {
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			return err
+		}
+		if err := file.Chmod(0o600); err != nil {
+			return errors.Join(err, file.Close())
+		}
+		if _, err := file.WriteString("dirty\n"); err != nil {
+			return errors.Join(err, file.Close())
+		}
+		return errors.Join(file.Sync(), file.Close())
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := file.WriteString("dirty\n"); err != nil {
+		return errors.Join(err, file.Close(), os.Remove(path))
+	}
+	return errors.Join(file.Sync(), file.Close())
+}
+
+func clearMirrorDirtyMarker(path string) error {
+	if path == "" {
+		return nil
+	}
+	if dirty, err := mirrorDirtyMarker(path); err != nil {
+		return err
+	} else if !dirty {
+		return nil
+	}
+	return os.Remove(path)
+}
+
 // ConfigureSQLiteCache enables a separate local SQLite read replica for a remote database.
 func (db *DB) ConfigureSQLiteCache(path string, syncInterval, maxAge time.Duration, encryptionKey []byte, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration) error {
 	if db == nil || db.conn == nil || !db.conn.remote {
@@ -186,6 +244,7 @@ func (db *DB) ConfigureSQLiteCache(path string, syncInterval, maxAge time.Durati
 	connection.cacheWriteDB = cacheWriteDB
 	connection.cacheEncryptionKey = append([]byte(nil), encryptionKey...)
 	connection.cachePath = path
+	connection.cacheDirtyMarkerPath = path + ".dirty"
 	connection.cacheMaxAge = maxAge
 	connection.cacheSyncInterval = syncInterval
 	var latest sql.NullInt64
@@ -199,27 +258,24 @@ func (db *DB) ConfigureSQLiteCache(path string, syncInterval, maxAge time.Durati
 	if latest.Valid {
 		connection.cacheSyncedAt = time.Unix(0, latest.Int64).UTC()
 	}
-	var degraded int
-	if err := cacheDB.QueryRowContext(ctx, `SELECT degraded FROM mirror_control WHERE id=1`).Scan(&degraded); err != nil {
+	if err := connection.loadMirrorState(ctx); err != nil {
 		connection.cacheDB = nil
 		connection.cacheWriteDB = nil
 		connection.cachePath = ""
 		closeCache()
 		return fmt.Errorf("read SQLite mirror state: %w", err)
 	}
-	connection.degraded = degraded == 1
-	if connection.degraded {
-		var since string
-		if err := cacheDB.QueryRowContext(ctx, `SELECT degraded_since FROM mirror_control WHERE id=1`).Scan(&since); err == nil {
-			connection.cacheMu.Lock()
-			connection.mirrorDegradedSince, _ = time.Parse(time.RFC3339Nano, since)
-			connection.cacheMu.Unlock()
-		}
-		connection.mirrorDegradationPending = &MirrorDegradation{Since: connection.mirrorDegradedSince, Cause: errors.New("remote database is unreachable")}
-	}
 	initialCtx, initialCancel := context.WithTimeout(context.Background(), max(syncInterval, 30*time.Second))
 	err = connection.syncCache(initialCtx)
 	initialCancel()
+	if err != nil && connection.cacheDirty {
+		connection.cacheDB = nil
+		connection.cacheWriteDB = nil
+		connection.cachePath = ""
+		connection.cacheSyncedAt = time.Time{}
+		closeCache()
+		return fmt.Errorf("initial remote database synchronization failed while the local mirror is dirty: %w", err)
+	}
 	if err != nil && connection.cacheSyncedAt.IsZero() {
 		connection.cacheDB = nil
 		connection.cacheWriteDB = nil
@@ -301,7 +357,32 @@ func (db *instrumentedSQLDB) markCacheDirty() {
 	}
 	db.cacheMu.Lock()
 	db.cacheDirty = true
+	db.cacheDirtyGeneration++
+	markerErr := writeMirrorDirtyMarker(db.cacheDirtyMarkerPath)
+	cacheWriteDB := db.cacheWriteDB
 	db.cacheMu.Unlock()
+	var dirtyStateErr error
+	if cacheWriteDB != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, err := cacheWriteDB.ExecContext(ctx, `UPDATE mirror_control SET dirty=1 WHERE id=1`)
+		cancel()
+		if err != nil {
+			dirtyStateErr = fmt.Errorf("persist database mirror dirty state: %w", err)
+		}
+	}
+	if markerErr != nil {
+		log.Print("ERROR could not persist database mirror dirty marker; cached reads remain disabled until synchronization succeeds")
+	}
+	if dirtyStateErr != nil {
+		log.Print("ERROR could not persist database mirror dirty state; cached reads remain disabled until synchronization succeeds")
+	}
+	if markerErr != nil && dirtyStateErr != nil {
+		db.reportRuntimeFailure(errors.Join(
+			errors.New("database mirror dirty state could not be persisted to either durable marker"),
+			fmt.Errorf("persist database mirror dirty marker: %w", markerErr),
+			dirtyStateErr,
+		))
+	}
 	db.requestCacheSync()
 }
 
@@ -311,6 +392,10 @@ func (db *instrumentedSQLDB) syncCache(ctx context.Context) error {
 	}
 	db.cacheSyncMu.Lock()
 	defer db.cacheSyncMu.Unlock()
+	db.cacheMu.RLock()
+	forceFullSync := db.cacheDirty
+	dirtyGeneration := db.cacheDirtyGeneration
+	db.cacheMu.RUnlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -375,7 +460,11 @@ func (db *instrumentedSQLDB) syncCache(ctx context.Context) error {
 		if metadataErr != nil && !errors.Is(metadataErr, sql.ErrNoRows) {
 			return fmt.Errorf("read cache watermark for %s: %w", table, metadataErr)
 		}
-		if err := db.syncCacheTable(txCtx, transaction, table, previousWatermark.String); err != nil {
+		watermarkForSync := previousWatermark.String
+		if forceFullSync {
+			watermarkForSync = ""
+		}
+		if err := db.syncCacheTable(txCtx, transaction, table, watermarkForSync); err != nil {
 			return fmt.Errorf("synchronize cache table %s: %w", table, err)
 		}
 		watermark, err := cacheTableWatermark(txCtx, transaction, table)
@@ -386,11 +475,30 @@ func (db *instrumentedSQLDB) syncCache(ctx context.Context) error {
 			return fmt.Errorf("write cache metadata for %s: %w", table, err)
 		}
 	}
+	if _, err := transaction.ExecContext(txCtx, `UPDATE mirror_control SET dirty=0 WHERE id=1`); err != nil {
+		return fmt.Errorf("clear database mirror dirty state: %w", err)
+	}
 	if err := transaction.Commit(); err != nil {
 		return err
 	}
 	committed = true
 	db.cacheMu.Lock()
+	if db.cacheDirtyGeneration != dirtyGeneration {
+		db.cacheDirty = true
+		db.cacheMu.Unlock()
+		_, dirtyErr := db.cacheWriteDB.ExecContext(ctx, `UPDATE mirror_control SET dirty=1 WHERE id=1`)
+		if dirtyErr != nil {
+			log.Print("ERROR could not persist database mirror dirty state after a concurrent write; cached reads remain disabled until synchronization succeeds")
+			db.reportRuntimeFailure(dirtyErr)
+		}
+		db.requestCacheSync()
+		return ErrDatabaseSync
+	}
+	if err := clearMirrorDirtyMarker(db.cacheDirtyMarkerPath); err != nil {
+		db.cacheDirty = true
+		db.cacheMu.Unlock()
+		return fmt.Errorf("clear database mirror dirty marker after synchronization: %w", err)
+	}
 	db.cacheDirty = false
 	db.cacheSyncedAt = time.Now()
 	db.cacheMu.Unlock()
@@ -404,6 +512,7 @@ func (db *instrumentedSQLDB) reconcileDegradedMirror(ctx context.Context) error 
 		return ErrDatabaseSync
 	}
 	db.syncing = true
+	dirtyGeneration := db.cacheDirtyGeneration
 	db.cacheMu.Unlock()
 	defer func() {
 		db.cacheMu.Lock()
@@ -508,11 +617,20 @@ func (db *instrumentedSQLDB) reconcileDegradedMirror(ctx context.Context) error 
 	if pending != 0 {
 		return fmt.Errorf("database remains degraded because %d journal entries appeared during reconciliation", pending)
 	}
-	if _, err := db.cacheWriteDB.ExecContext(syncCtx, `UPDATE mirror_control SET degraded=0,reconciling=0,conflict_count=0,replayed_count=0,degraded_since='' WHERE id=1`); err != nil {
+	db.cacheMu.Lock()
+	if db.cacheDirtyGeneration != dirtyGeneration {
+		db.cacheMu.Unlock()
+		return ErrDatabaseSync
+	}
+	if err := clearMirrorDirtyMarker(db.cacheDirtyMarkerPath); err != nil {
+		db.cacheMu.Unlock()
+		return fmt.Errorf("clear database mirror dirty marker after reconciliation: %w", err)
+	}
+	if _, err := db.cacheWriteDB.ExecContext(syncCtx, `UPDATE mirror_control SET degraded=0,dirty=0,reconciling=0,conflict_count=0,replayed_count=0,degraded_since='' WHERE id=1`); err != nil {
+		db.cacheMu.Unlock()
 		return fmt.Errorf("clear degraded state after full reconciliation: %w", err)
 	}
 	reconciliationCommitted = true
-	db.cacheMu.Lock()
 	db.degraded = false
 	db.cacheDirty = false
 	db.cacheSyncedAt = time.Now().UTC()

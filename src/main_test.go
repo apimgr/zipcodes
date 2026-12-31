@@ -594,7 +594,7 @@ func TestNormalizeServerBooleanArgs(t *testing.T) {
 }
 
 func TestTorConfigFromConfig(t *testing.T) {
-	input := config.TorConfig{Binary: "/usr/bin/tor", UseNetwork: true}
+	input := config.TorConfig{Binary: "/usr/bin/tor", Outbound: true}
 	want := overlay.TorConfig{
 		Binary: "/usr/bin/tor", StartupTimeout: 60, BootstrapTimeout: 180,
 		UseNetwork: true, MaxCircuits: 32, CircuitTimeout: 60,

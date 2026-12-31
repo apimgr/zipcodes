@@ -116,7 +116,7 @@ func startupMaintenanceHandler(cfg *config.ServerConfig, apiVersion, version, bu
 		w.Header().Set("X-Maintenance-Mode", "true")
 		w.Header().Set("X-Maintenance-Reason", "database_connection")
 		path := strings.TrimSuffix(r.URL.Path, ".txt")
-		frontendHealth := path == "/server/healthz" || path == "/healthz" && cfg.Server.Healthz.Root.Enabled
+		frontendHealth := path == "/server/healthz" || path == "/healthz" && cfg.Server.Healthz.RootAlias
 		apiHealth := path == "/api/"+apiVersion+"/server/healthz" || path == "/api/healthz"
 		isHealthPath := frontendHealth || apiHealth
 		if !isHealthPath {
@@ -378,7 +378,7 @@ func waitForDatabaseWithRecovery(ctx context.Context, cfg *config.ServerConfig, 
 				}
 			}
 			if notify != nil {
-				notify("maintenance_exhausted", map[string]string{"reason": "database_connection", "attempts": fmt.Sprint(attempts), "since": since.Format(time.RFC3339)})
+				notify("self_healing_exhausted", map[string]string{"reason": "database_connection", "attempts": fmt.Sprint(attempts), "since": since.Format(time.RFC3339)})
 			}
 			<-ctx.Done()
 			return nil, dispatchers, ctx.Err()
@@ -398,8 +398,8 @@ func waitForDatabaseWithRecovery(ctx context.Context, cfg *config.ServerConfig, 
 				_ = startupMaintenanceServer(cfg, h).Serve(serveListener)
 			}(lease, attempts, lastAttempt, nextAttempt, tlsEnabled)
 		}
-		if attempts == 1 && initialErr != nil && recoveryStateReady && notify != nil && cfg.Server.Maintenance.Notify.OnEnter && cfg.Server.Notifications.DatabaseError.Enabled {
-			notify("database_error", map[string]string{"since": since.Format(time.RFC3339), "error": redactNotificationError(initialErr.Error(), cfg)})
+		if attempts == 1 && initialErr != nil && recoveryStateReady && notify != nil && cfg.Server.Maintenance.Notify.OnEnter {
+			notify("maintenance_entered", map[string]string{"reason": "database_connection", "since": since.Format(time.RFC3339)})
 		}
 		timer := time.NewTimer(interval)
 		select {

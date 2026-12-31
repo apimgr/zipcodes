@@ -50,7 +50,11 @@ func HandleSecretMaintenance(arguments []string, configDir, dataDir string, lang
 	if dataDir == "" {
 		dataDir = paths.GetDataDir("zipcodes")
 	}
-	cfg, err := config.LoadFile(filepath.Join(configDir, "server.yml"))
+	configDir, dataDir, err := resolveMaintenanceAppDirectories(configDir, dataDir)
+	if err != nil {
+		return fmt.Errorf("resolve application paths: %w", err)
+	}
+	cfg, err := loadMaintenanceConfig(configDir)
 	if err != nil {
 		return fmt.Errorf("load server configuration: %w", err)
 	}
@@ -270,6 +274,13 @@ func rotateEncryptionKey(ctx context.Context, cfg *config.ServerConfig, db *data
 }
 
 func atomicPrivateWrite(filename string, contents []byte) error {
+	original, err := os.Lstat(filename)
+	if err != nil {
+		return fmt.Errorf("inspect private key path: %w", err)
+	}
+	if original.Mode()&os.ModeSymlink != 0 || !original.Mode().IsRegular() {
+		return fmt.Errorf("refuse to replace non-regular private key path %s", filename)
+	}
 	directory := filepath.Dir(filename)
 	temporary, err := os.CreateTemp(directory, ".secret-rotation-*.tmp")
 	if err != nil {
@@ -291,6 +302,13 @@ func atomicPrivateWrite(filename string, contents []byte) error {
 	}
 	if err := temporary.Close(); err != nil {
 		return err
+	}
+	current, err := os.Lstat(filename)
+	if err != nil {
+		return fmt.Errorf("recheck private key path before replacement: %w", err)
+	}
+	if !current.Mode().IsRegular() || !os.SameFile(original, current) {
+		return fmt.Errorf("private key path changed before replacement: %s", filename)
 	}
 	if err := os.Rename(name, filename); err != nil {
 		return err
@@ -374,6 +392,24 @@ func ensureEncryptionKeyRecoveryState(ctx context.Context, db *database.DB, oldK
 		return fmt.Errorf("persist at-rest encryption-key recovery state: %w", err)
 	}
 	return nil
+}
+
+func initializeAndRecoverRuntimeSecrets(ctx context.Context, cfg *config.ServerConfig, db *database.DB, configDir string, now time.Time) (map[string][]byte, []byte, error) {
+	if db == nil {
+		return nil, nil, errors.New("database is required for project secret initialization")
+	}
+	if _, err := db.InitializeProjectSecrets(); err != nil {
+		return nil, nil, fmt.Errorf("initialize project secrets before recovery: %w", err)
+	}
+	previousInstallationSecret, err := recoverSecretRotation(ctx, cfg, db, configDir, now)
+	if err != nil {
+		return nil, nil, fmt.Errorf("recover project secret rotation: %w", err)
+	}
+	projectSecrets, err := db.InitializeProjectSecrets()
+	if err != nil {
+		return nil, nil, fmt.Errorf("reload project secrets after recovery: %w", err)
+	}
+	return projectSecrets, previousInstallationSecret, nil
 }
 
 func previousInstallationSecret(db *database.DB) ([]byte, bool, error) {

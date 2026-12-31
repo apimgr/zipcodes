@@ -64,13 +64,19 @@ jobs:
         id: range
         run: |
           BASE=""; HEAD=""
-          if [ "${{ gitea.event_name }}" = "push" ] && [ "${{ gitea.event.before }}" != "0000000000000000000000000000000000000000" ]; then
-            BASE="${{ gitea.event.before }}"; HEAD="${{ gitea.sha }}"
-          elif [ "${{ gitea.event_name }}" = "pull_request" ]; then
-            BASE="${{ gitea.event.pull_request.base.sha }}"; HEAD="${{ gitea.event.pull_request.head.sha }}"
+          if [ "$CONTEXT_EVENT_NAME" = "push" ] && [ "$CONTEXT_EVENT_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            BASE="$CONTEXT_EVENT_BEFORE"; HEAD="$CONTEXT_SHA"
+          elif [ "$CONTEXT_EVENT_NAME" = "pull_request" ]; then
+            BASE="$CONTEXT_PR_BASE_SHA"; HEAD="$CONTEXT_PR_HEAD_SHA"
           fi
           echo "base=$BASE" >> "$GITEA_OUTPUT"
           echo "head=$HEAD" >> "$GITEA_OUTPUT"
+        env:
+          CONTEXT_EVENT_BEFORE: ${{ gitea.event.before }}
+          CONTEXT_EVENT_NAME: ${{ gitea.event_name }}
+          CONTEXT_PR_BASE_SHA: ${{ gitea.event.pull_request.base.sha }}
+          CONTEXT_PR_HEAD_SHA: ${{ gitea.event.pull_request.head.sha }}
+          CONTEXT_SHA: ${{ gitea.sha }}
       - name: Scan for secrets (truffleHog)
         uses: trufflesecurity/trufflehog@b2b0a92070f206ab7b5a1105d82a7f2f48d92341  # v3.99.0
         with:
@@ -120,12 +126,15 @@ jobs:
         run: go generate ./src/swagger
       - name: Run tests with coverage
         run: |
-          mkdir -p "${TMPDIR:-$HOME/.local/tmp}/${{ gitea.repository_owner }}/${{ env.INTERNAL_NAME }}/runs"
-          COVDIR=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/${{ gitea.repository_owner }}/${{ env.INTERNAL_NAME }}/runs/${{ env.INTERNAL_NAME }}-XXXXXX")
+          mkdir -p "${TMPDIR:-$HOME/.local/tmp}/$CONTEXT_REPOSITORY_OWNER/$INTERNAL_NAME/runs"
+          COVDIR=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/$CONTEXT_REPOSITORY_OWNER/$INTERNAL_NAME/runs/$INTERNAL_NAME-XXXXXX")
           echo "COVDIR=$COVDIR" >> "$GITEA_ENV"
           mkdir -p "$COVDIR/data"
           TMPDIR="$COVDIR" go test -cover ./... -args -test.gocoverdir="$COVDIR/data"
           go tool covdata textfmt -i="$COVDIR/data" -o="$COVDIR/coverage.out"
+        env:
+          CONTEXT_REPOSITORY_OWNER: ${{ gitea.repository_owner }}
+          INTERNAL_NAME: ${{ env.INTERNAL_NAME }}
       - name: Enforce coverage threshold
         run: |
           THRESHOLD=60
@@ -138,16 +147,9 @@ jobs:
   database-compatibility:
     if: gitea.event_name == 'schedule' && gitea.event.schedule == '0 6 1 1,4,7,10 *'
     runs-on: ubuntu-26.04
-    env:
-      ZIPCODES_TEST_LIBSQL_URL: ${{ secrets.ZIPCODES_TEST_LIBSQL_URL }}
-      ZIPCODES_TEST_LIBSQL_TOKEN: ${{ secrets.ZIPCODES_TEST_LIBSQL_TOKEN }}
-      ZIPCODES_TEST_POSTGRES_URL: ${{ secrets.ZIPCODES_TEST_POSTGRES_URL }}
-      ZIPCODES_TEST_MYSQL_URL: ${{ secrets.ZIPCODES_TEST_MYSQL_URL }}
-      ZIPCODES_TEST_MARIADB_URL: ${{ secrets.ZIPCODES_TEST_MARIADB_URL }}
-      ZIPCODES_TEST_MSSQL_URL: ${{ secrets.ZIPCODES_TEST_MSSQL_URL }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - name: Run remote database timestamp compatibility suite
+      - name: Run disposable database timestamp compatibility suite
         run: ./tests/database_compatibility.sh
 
   build:

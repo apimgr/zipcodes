@@ -3,11 +3,12 @@ package server
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"log"
 	"net/http"
 	"time"
 
 	"github.com/apimgr/zipcodes/src/logging"
-	"github.com/apimgr/zipcodes/src/routes"
+	"github.com/apimgr/zipcodes/src/route"
 	"github.com/apimgr/zipcodes/src/server/metrics"
 	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -19,12 +20,12 @@ func (s *Server) registerMetricsRoutes() {
 		promhttp.HandlerFor(metrics.Registry, promhttp.HandlerOpts{}).ServeHTTP(w, r)
 	})
 	register := func(prefix string, rootAlias bool) {
-		s.registerAPIRoute(routes.Definition{
+		s.registerAPIRoute(route.Definition{
 			Method: http.MethodGet, Path: prefix,
 			Auth: "service", Internal: true, Listed: false,
 			Handler: http.HandlerFunc(apiCacheMiddleware(s.metricsEnabledMiddleware(s.metricsAuth("prometheus", prometheusHandler), rootAlias), false).ServeHTTP),
 		})
-		s.registerAPIRoute(routes.Definition{
+		s.registerAPIRoute(route.Definition{
 			Method: http.MethodGet, Path: prefix + "/{service}",
 			Auth: "service", Internal: true, Listed: false,
 			Handler: http.HandlerFunc(apiCacheMiddleware(s.metricsEnabledMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -55,12 +56,12 @@ func (s *Server) registerVersionedMetricsRoutes() {
 		s.refreshMetricsSnapshot()
 		promhttp.HandlerFor(metrics.Registry, promhttp.HandlerOpts{}).ServeHTTP(w, r)
 	})
-	s.registerAPIRoute(routes.Definition{
+	s.registerAPIRoute(route.Definition{
 		Method: http.MethodGet, Path: "/api/{api_version}/server/metrics",
 		Auth: "service", Internal: true, Listed: false,
 		Handler: http.HandlerFunc(s.metricsEnabledMiddleware(s.metricsAuth("prometheus", prometheusHandler), false).ServeHTTP),
 	})
-	s.registerAPIRoute(routes.Definition{
+	s.registerAPIRoute(route.Definition{
 		Method: http.MethodGet, Path: "/api/{api_version}/server/metrics/{service}",
 		Auth: "service", Internal: true, Listed: false,
 		Handler: http.HandlerFunc(s.metricsEnabledMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -85,7 +86,7 @@ func (s *Server) registerVersionedMetricsRoutes() {
 func (s *Server) metricsEnabledMiddleware(next http.Handler, rootAlias bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		settings := s.configSnapshot().Server.Metrics
-		if !settings.Enabled || rootAlias && !settings.Root.Enabled {
+		if !settings.Enabled || rootAlias && !settings.RootAlias {
 			s.handleNotFound(w, r)
 			return
 		}
@@ -123,17 +124,17 @@ func (s *Server) refreshMetricsSnapshot() {
 
 func (s *Server) metricsAuth(service string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.configSnapshot().Server.Metrics.Auth.AllowUnauthenticated {
-			metrics.AuthAttempts.WithLabelValues("metrics_"+service, "success").Inc()
-			next.ServeHTTP(w, r)
-			return
-		}
 		if r.URL.Query().Has("token") {
 			query := r.URL.Query()
 			query.Del("token")
 			r.URL.RawQuery = query.Encode()
 			metrics.AuthAttempts.WithLabelValues("metrics_"+service, "failed").Inc()
 			writeMetricsAuthError(w, http.StatusBadRequest, "BAD_REQUEST", "Use the Authorization bearer header")
+			return
+		}
+		if s.configSnapshot().Server.Metrics.Auth.AllowUnauthenticated {
+			metrics.AuthAttempts.WithLabelValues("metrics_"+service, "success").Inc()
+			next.ServeHTTP(w, r)
 			return
 		}
 		token := ""
@@ -207,7 +208,9 @@ func (s *Server) handleGrafanaMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(dashboard)
+	if err := encodeMetricsJSON(w, dashboard); err != nil {
+		log.Printf("WARN could not write Grafana metrics response")
+	}
 }
 
 func grafanaPanel(id int, title, panelType, expression string) map[string]any {
@@ -222,5 +225,11 @@ func grafanaPanel(id int, title, panelType, expression string) map[string]any {
 func (s *Server) handleLokiMetrics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(logging.RemoteLokiStatus())
+	if err := encodeMetricsJSON(w, logging.RemoteLokiStatus()); err != nil {
+		log.Printf("WARN could not write Loki metrics response")
+	}
+}
+
+func encodeMetricsJSON(w http.ResponseWriter, value any) error {
+	return json.NewEncoder(w).Encode(value)
 }

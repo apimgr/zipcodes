@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,11 +15,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	projectpaths "github.com/apimgr/zipcodes/src/paths"
 )
 
 type Installer struct {
 	DataDir                   string
 	ConfigDir                 string
+	resolvedDataDir           string
+	resolvedUpdateDir         string
 	currentBinaryPathOverride string
 	CurrentVersion            string
 	BuildEpoch                int64
@@ -26,7 +31,58 @@ type Installer struct {
 	HTTPClient                *http.Client
 }
 
-func (i Installer) directory() string { return filepath.Join(i.DataDir, "update") }
+func (i Installer) dataDirectory() (string, error) {
+	if i.resolvedDataDir != "" {
+		return i.resolvedDataDir, nil
+	}
+	return projectpaths.ResolveAppFileTarget(i.DataDir)
+}
+
+// ResolvePaths resolves the updater's app-owned directories once for the
+// lifetime of this installer value. Callers that serve a long-running process
+// retain the returned value and pass copies to each update operation.
+func (i Installer) ResolvePaths() (Installer, error) {
+	if i.resolvedDataDir != "" && i.resolvedUpdateDir != "" {
+		return i, nil
+	}
+	dataDir, err := projectpaths.ResolveAppFileTarget(i.DataDir)
+	if err != nil {
+		return Installer{}, fmt.Errorf("resolve update data directory %s: %w", i.DataDir, err)
+	}
+	updatePath := filepath.Join(dataDir, "update")
+	updateDir, err := projectpaths.ResolveAppFileTarget(updatePath)
+	if err != nil {
+		return Installer{}, fmt.Errorf("resolve update staging directory %s: %w", updatePath, err)
+	}
+	if filepath.Clean(i.DataDir) != filepath.Clean(dataDir) {
+		log.Printf("INFO: resolved app path %s -> %s", i.DataDir, dataDir)
+	}
+	if filepath.Clean(updatePath) != filepath.Clean(updateDir) {
+		log.Printf("INFO: resolved app path %s -> %s", updatePath, updateDir)
+	}
+	i.resolvedDataDir = dataDir
+	i.resolvedUpdateDir = updateDir
+	return i, nil
+}
+
+func (i Installer) directory() (string, error) {
+	if i.resolvedUpdateDir != "" {
+		return i.resolvedUpdateDir, nil
+	}
+	dataDir, err := i.dataDirectory()
+	if err != nil {
+		return "", fmt.Errorf("resolve update data directory %s: %w", i.DataDir, err)
+	}
+	updateDir := filepath.Join(dataDir, "update")
+	resolved, err := projectpaths.ResolveAppFileTarget(updateDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve update staging directory %s: %w", updateDir, err)
+	}
+	if filepath.Clean(updateDir) != filepath.Clean(resolved) {
+		log.Printf("INFO: resolved app path %s -> %s", updateDir, resolved)
+	}
+	return resolved, nil
+}
 
 func (i Installer) currentBinaryPath() (string, error) {
 	if strings.TrimSpace(i.currentBinaryPathOverride) != "" {
@@ -40,6 +96,11 @@ func (i Installer) currentBinaryPath() (string, error) {
 }
 
 func (i Installer) Stage(ctx context.Context, release Release) error {
+	var err error
+	i, err = i.ResolvePaths()
+	if err != nil {
+		return err
+	}
 	if err := i.rejectStageWhilePending(); err != nil {
 		return err
 	}
@@ -47,30 +108,34 @@ func (i Installer) Stage(ctx context.Context, release Release) error {
 	if _, err := i.ensureUpdateDirectory(true); err != nil {
 		return err
 	}
-	dir := i.directory()
+	dir := i.resolvedUpdateDir
+	if err := i.removeStagedArtifacts(); err != nil {
+		return fmt.Errorf("clear previous staged update: %w", err)
+	}
 	newPath := filepath.Join(dir, "zipcodes.new")
-	_ = os.Remove(newPath)
 	if _, err := DownloadVerified(ctx, nil, release, name, newPath); err != nil {
 		return err
 	}
-	if err := writePrivate(filepath.Join(dir, "zipcodes.sha256"), []byte(mustHashFile(newPath)+"\n")); err != nil {
-		_ = os.Remove(newPath)
+	checksum, err := hashFile(newPath)
+	if err != nil {
+		_ = removeStagedFile(newPath)
+		return fmt.Errorf("read staged update binary for checksum: %w", err)
+	}
+	if err := writePrivate(filepath.Join(dir, "zipcodes.sha256"), []byte(checksum+"\n")); err != nil {
+		_ = removeStagedFile(newPath)
 		return err
 	}
 	if err := writePrivate(filepath.Join(dir, "zipcodes.version"), []byte(release.Tag+"\n")); err != nil {
-		_ = os.Remove(newPath)
+		_ = removeStagedFile(newPath)
 		return err
 	}
 	return nil
 }
 
-func mustHashFile(path string) string {
-	data, _ := os.ReadFile(path)
-	hash := sha256.Sum256(data)
-	return hex.EncodeToString(hash[:])
-}
-
 func writePrivate(path string, data []byte) error {
+	if err := validatePrivateWriteTarget(path); err != nil {
+		return err
+	}
 	directory := filepath.Dir(path)
 	tmp, err := os.CreateTemp(directory, filepath.Base(path)+".tmp-*")
 	if err != nil {
@@ -96,11 +161,57 @@ func writePrivate(path string, data []byte) error {
 		_ = os.Remove(tmpPath)
 		return err
 	}
+	if err := validatePrivateWriteTarget(path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
 	return os.Rename(tmpPath, path)
 }
 
+func validatePrivateWriteTarget(path string) error {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect private update file %s: %w", path, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refuse to replace symlinked update file %s", path)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("update file %s is not a regular file", path)
+	}
+	return nil
+}
+
+func removeStagedFile(path string) error {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refuse to remove symlinked staged file %s", path)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("staged update path %s is not a regular file", path)
+	}
+	return os.Remove(path)
+}
+
 func (i Installer) ApplyStaged() (bool, error) {
-	dir := i.directory()
+	resolved, err := i.ResolvePaths()
+	if err != nil {
+		return false, err
+	}
+	i = resolved
+	dir := i.resolvedUpdateDir
+	if dir == "" {
+		return false, errors.New("update staging directory was not resolved")
+	}
 	dirInfo, err := os.Lstat(dir)
 	if os.IsNotExist(err) {
 		return false, nil
@@ -197,7 +308,11 @@ func (i Installer) ApplyStaged() (bool, error) {
 	}
 	if err := setWindowsUpdateFailureContext(i.DataDir, i.ConfigDir, version); err != nil {
 		_ = os.Remove(rollback.pending)
-		_ = os.Remove(i.pendingHintPath())
+		if hintPath, hintErr := i.pendingHintPath(); hintErr == nil {
+			_ = os.Remove(hintPath)
+		} else {
+			err = errors.Join(err, hintErr)
+		}
 		if rollbackErr := rollback.restorePrevious(); rollbackErr != nil {
 			err = errors.Join(err, fmt.Errorf("restore previous rollback snapshot: %w", rollbackErr))
 		}
@@ -207,7 +322,11 @@ func (i Installer) ApplyStaged() (bool, error) {
 	}
 	if err := replaceBinary(current, local); err != nil {
 		_ = os.Remove(rollback.pending)
-		_ = os.Remove(i.pendingHintPath())
+		if hintPath, hintErr := i.pendingHintPath(); hintErr == nil {
+			_ = os.Remove(hintPath)
+		} else {
+			err = errors.Join(err, hintErr)
+		}
 		if rollbackErr := rollback.restorePrevious(); rollbackErr != nil {
 			err = errors.Join(err, fmt.Errorf("restore previous rollback snapshot: %w", rollbackErr))
 		}
@@ -218,11 +337,11 @@ func (i Installer) ApplyStaged() (bool, error) {
 	if err := rollback.finish(); err != nil {
 		return true, fmt.Errorf("finalize rollback snapshot preparation: %w", err)
 	}
-	if err := os.Remove(filepath.Join(dir, "zipcodes.new")); err != nil && !os.IsNotExist(err) {
+	if err := removeStagedFile(filepath.Join(dir, "zipcodes.new")); err != nil {
 		return true, fmt.Errorf("remove staged update binary: %w", err)
 	}
 	for _, name := range []string{"zipcodes.sha256", "zipcodes.version"} {
-		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
+		if err := removeStagedFile(filepath.Join(dir, name)); err != nil {
 			return true, fmt.Errorf("remove staged update metadata: %w", err)
 		}
 	}
@@ -230,8 +349,8 @@ func (i Installer) ApplyStaged() (bool, error) {
 	return true, nil
 }
 
-func (i Installer) installedEventPath() string {
-	return filepath.Join(i.DataDir, "update-installed-event")
+func (i Installer) installedEventPath() (string, error) {
+	return i.dataFilePath("update-installed-event")
 }
 
 // EmitPendingInstalledEvent emits the durable success event after restart. The
@@ -252,15 +371,30 @@ func (i Installer) EmitPendingInstalledEvent() (bool, error) {
 }
 
 func (i Installer) PendingInstalledEventVersions() (string, string, bool, error) {
-	data, err := os.ReadFile(i.installedEventPath())
+	path, err := i.installedEventPath()
+	if err != nil {
+		return "", "", false, err
+	}
+	owner, err := ownerOfPath(filepath.Dir(path))
+	if err != nil {
+		return "", "", false, fmt.Errorf("inspect installed-update marker owner: %w", err)
+	}
+	file, err := openOwnedStagingFile(path, owner)
 	if os.IsNotExist(err) {
 		return "", "", false, nil
 	}
 	if err != nil {
-		return "", "", false, err
+		return "", "", false, fmt.Errorf("validate installed-update marker: %w", err)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, 259))
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return "", "", false, fmt.Errorf("read installed-update marker: %w", err)
 	}
 	versions := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(versions) != 2 || !validUpdateVersion(versions[0]) || !validUpdateVersion(versions[1]) {
+	if len(data) > 258 || len(versions) != 2 || !validUpdateVersion(versions[0]) || !validUpdateVersion(versions[1]) {
 		return "", "", false, fmt.Errorf("invalid installed version marker")
 	}
 	return versions[0], versions[1], true, nil
@@ -270,11 +404,14 @@ func (i Installer) writeInstalledEventVersion(previousVersion, version string) e
 	if !validUpdateVersion(previousVersion) || !validUpdateVersion(version) {
 		return fmt.Errorf("invalid installed version")
 	}
-	path := i.installedEventPath()
+	path, err := i.installedEventPath()
+	if err != nil {
+		return err
+	}
 	if err := writePrivate(path, []byte(previousVersion+"\n"+version+"\n")); err != nil {
 		return err
 	}
-	if err := setFileOwnerToDirectoryOwner(path, i.DataDir); err != nil {
+	if err := setFileOwnerToDirectoryOwner(path, filepath.Dir(path)); err != nil {
 		return fmt.Errorf("set installed-update marker owner: %w", err)
 	}
 	return nil
@@ -283,7 +420,11 @@ func (i Installer) writeInstalledEventVersion(previousVersion, version string) e
 // AcknowledgeInstalledEvent removes the durable marker after the app has
 // handed the event to its configured notification manager.
 func (i Installer) AcknowledgeInstalledEvent() error {
-	err := os.Remove(i.installedEventPath())
+	path, err := i.installedEventPath()
+	if err != nil {
+		return err
+	}
+	err = os.Remove(path)
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -440,16 +581,64 @@ func copyOpenedFileBesideExecutable(current string, input io.Reader) (string, er
 }
 
 func (i Installer) removeStagedArtifacts() error {
+	directory, err := i.directory()
+	if err != nil {
+		return err
+	}
 	for _, name := range []string{"zipcodes.new", "zipcodes.sha256", "zipcodes.version"} {
-		path := filepath.Join(i.directory(), name)
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		path := filepath.Join(directory, name)
+		if err := removeStagedFile(path); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// FirstNotice records the latest version whose availability was announced.
+func (i Installer) FirstNotice(version string) (bool, error) {
+	if !validUpdateVersion(version) {
+		return false, errors.New("update notice version is invalid")
+	}
+	var err error
+	i, err = i.ResolvePaths()
+	if err != nil {
+		return false, err
+	}
+	owner, err := i.ensureUpdateDirectory(true)
+	if err != nil {
+		return false, err
+	}
+	path := filepath.Join(i.resolvedUpdateDir, "notified-version")
+	file, err := openOwnedStagingFile(path, owner)
+	if err == nil {
+		data, readErr := io.ReadAll(io.LimitReader(file, 129))
+		if closeErr := file.Close(); readErr == nil {
+			readErr = closeErr
+		}
+		if readErr != nil {
+			return false, fmt.Errorf("read update notice marker: %w", readErr)
+		}
+		if len(data) <= 128 && strings.TrimSpace(string(data)) == version {
+			return false, nil
+		}
+	} else if !os.IsNotExist(err) {
+		return false, fmt.Errorf("validate update notice marker: %w", err)
+	}
+	if err := writePrivate(path, []byte(version+"\n")); err != nil {
+		return false, fmt.Errorf("write update notice marker: %w", err)
+	}
+	if err := setFileOwner(path, owner); err != nil {
+		return false, fmt.Errorf("set update notice marker owner: %w", err)
+	}
+	return true, nil
+}
+
 func (i Installer) FailedVersion() string {
+	var err error
+	i, err = i.ResolvePaths()
+	if err != nil {
+		return ""
+	}
 	if _, err := os.Lstat(i.DataDir); err != nil {
 		return ""
 	}
@@ -457,7 +646,7 @@ func (i Installer) FailedVersion() string {
 	if err != nil {
 		return ""
 	}
-	file, err := openOwnedStagingFile(filepath.Join(i.directory(), "failed-version"), owner)
+	file, err := openOwnedStagingFile(filepath.Join(i.resolvedUpdateDir, "failed-version"), owner)
 	if err != nil {
 		return ""
 	}
@@ -484,14 +673,20 @@ func (i Installer) markFailed(version string) error {
 	if !validUpdateVersion(version) {
 		return errors.New("failed update version is invalid")
 	}
+	var err error
+	i, err = i.ResolvePaths()
+	if err != nil {
+		return err
+	}
 	if _, err := i.ensureUpdateDirectory(false); err != nil {
 		return err
 	}
-	path := filepath.Join(i.directory(), "failed-version")
+	directory := i.resolvedUpdateDir
+	path := filepath.Join(directory, "failed-version")
 	if err := writePrivate(path, []byte(version+"\n")); err != nil {
 		return err
 	}
-	return setFileOwnerToDirectoryOwner(path, i.DataDir)
+	return setFileOwnerToDirectoryOwner(path, directory)
 }
 
 func (i Installer) MarkFailure(version string) error { return i.markFailed(version) }

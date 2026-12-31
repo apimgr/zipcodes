@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/apimgr/zipcodes/src/config"
-	"github.com/apimgr/zipcodes/src/routes"
+	"github.com/apimgr/zipcodes/src/route"
 )
 
 func graphQLOperation(method string) map[string]interface{} {
@@ -46,7 +46,7 @@ func graphQLOperation(method string) map[string]interface{} {
 	return operation
 }
 
-func BuildOpenAPISpec(r *http.Request, apiBasePath string, routeDefinitions []routes.Definition, buildURL func(*http.Request, string) string, tor bool) (map[string]interface{}, error) {
+func BuildOpenAPISpec(r *http.Request, apiBasePath string, routeDefinitions []route.Definition, buildURL func(*http.Request, string) string, tor bool) (map[string]interface{}, error) {
 	contact := map[string]string{"name": "Zipcode Lookup API", "url": "https://github.com/apimgr/zipcodes"}
 	if tor {
 		delete(contact, "url")

@@ -8,7 +8,7 @@ import (
 
 func TestEffectiveLogCompressionUsesGlobalDefaultAndAuditOverride(t *testing.T) {
 	var cfg ServerConfig
-	if err := yaml.Unmarshal([]byte("log:\n  compress: true\n  audit:\n    compress: false\n"), &cfg); err != nil {
+	if err := yaml.Unmarshal([]byte("logging:\n  compress: true\n  audit_log:\n    compress: false\n"), &cfg); err != nil {
 		t.Fatal(err)
 	}
 	if !cfg.Server.Logs.Compress {

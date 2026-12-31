@@ -11,21 +11,21 @@ import (
 
 func TestLoadFileDuplicateScalarConfigValueUsesDefault(t *testing.T) {
 	tests := []struct {
-		name       string
-		writeFiles func(*testing.T, string)
-		wantRadius float64
-		wantFQDN   string
-		wantFile   string
+		name        string
+		writeFiles  func(*testing.T, string)
+		wantAddress string
+		wantPort    string
+		wantFile    string
 	}{
 		{
 			name: "server file",
 			writeFiles: func(t *testing.T, directory string) {
 				t.Helper()
-				writeConfigTestFile(t, filepath.Join(directory, "server.yml"), "server:\n  fqdn: server.example.test\n  max_radius_miles: 10\n  max_radius_miles: 20\n")
+				writeConfigTestFile(t, filepath.Join(directory, "server.yml"), "server:\n  port: '8080'\n  address: invalid-one\n  address: invalid-two\n")
 			},
-			wantRadius: DefaultConfig().Server.MaxRadiusMiles,
-			wantFQDN:   "server.example.test",
-			wantFile:   "server.yml:4: server.max_radius_miles",
+			wantAddress: "[::]",
+			wantPort:    "8080",
+			wantFile:    "server.yml:5: server.address",
 		},
 		{
 			name: "drop-in file",
@@ -35,12 +35,12 @@ func TestLoadFileDuplicateScalarConfigValueUsesDefault(t *testing.T) {
 				if err := os.Mkdir(dropins, 0o700); err != nil {
 					t.Fatal(err)
 				}
-				writeConfigTestFile(t, filepath.Join(directory, "server.yml"), "server:\n  fqdn: server.example.test\n  max_radius_miles: 15\n")
-				writeConfigTestFile(t, filepath.Join(dropins, "security.yml"), "server:\n  max_radius_miles: 10\n  max_radius_miles: 20\n")
+				writeConfigTestFile(t, filepath.Join(directory, "server.yml"), "server:\n  port: '8080'\n  address: '127.0.0.1'\n")
+				writeConfigTestFile(t, filepath.Join(dropins, "security.yml"), "server:\n  address: invalid-one\n  address: invalid-two\n")
 			},
-			wantRadius: DefaultConfig().Server.MaxRadiusMiles,
-			wantFQDN:   "server.example.test",
-			wantFile:   "security.yml:3: server.max_radius_miles",
+			wantAddress: "127.0.0.1",
+			wantPort:    "8080",
+			wantFile:    "security.yml:3: server.address",
 		},
 		{
 			name: "later valid drop-in overrides invalid duplicate",
@@ -51,12 +51,12 @@ func TestLoadFileDuplicateScalarConfigValueUsesDefault(t *testing.T) {
 				if err := os.Mkdir(dropins, 0o700); err != nil {
 					t.Fatal(err)
 				}
-				writeConfigTestFile(t, filepath.Join(dropins, "10-invalid.yml"), "server:\n  max_radius_miles: 10\n  max_radius_miles: 20\n")
-				writeConfigTestFile(t, filepath.Join(dropins, "20-valid.yml"), "server:\n  max_radius_miles: 40\n")
+				writeConfigTestFile(t, filepath.Join(dropins, "10-invalid.yml"), "server:\n  address: invalid-one\n  address: invalid-two\n")
+				writeConfigTestFile(t, filepath.Join(dropins, "20-valid.yml"), "server:\n  address: '::1'\n")
 			},
-			wantRadius: 40,
-			wantFQDN:   "",
-			wantFile:   "10-invalid.yml:3: server.max_radius_miles",
+			wantAddress: "::1",
+			wantPort:    "8080",
+			wantFile:    "10-invalid.yml:3: server.address",
 		},
 	}
 	for _, test := range tests {
@@ -80,16 +80,16 @@ func TestLoadFileDuplicateScalarConfigValueUsesDefault(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.Server.MaxRadiusMiles != test.wantRadius {
-				t.Fatalf("duplicate value = %v, want %v", cfg.Server.MaxRadiusMiles, test.wantRadius)
+			if cfg.Server.Address != test.wantAddress {
+				t.Fatalf("duplicate value = %q, want %q", cfg.Server.Address, test.wantAddress)
 			}
-			if cfg.Server.FQDN != test.wantFQDN {
-				t.Fatalf("valid sibling FQDN = %q, want %q", cfg.Server.FQDN, test.wantFQDN)
+			if cfg.Server.Port != test.wantPort {
+				t.Fatalf("valid sibling port = %q, want %q", cfg.Server.Port, test.wantPort)
 			}
 			if got := strings.Count(output.String(), test.wantFile); got != 1 {
 				t.Fatalf("duplicate warning count for %q = %d, want 1: %s", test.wantFile, got, output.String())
 			}
-			if got := strings.Count(output.String(), "server.max_radius_miles"); got != 1 {
+			if got := strings.Count(output.String(), "server.address"); got != 1 {
 				t.Fatalf("all warnings for the invalid duplicate = %d, want 1: %s", got, output.String())
 			}
 		})
@@ -109,9 +109,9 @@ func TestLoadFileNullValueWarningsAreLimitedToConfiguredKeys(t *testing.T) {
 		},
 		{
 			name:       "explicit null resets with provenance",
-			contents:   "server:\n  port: '8080'\n  branding:\n    content:\n      header:\n        body: null\n",
+			contents:   "server:\n  port: '8080'\nbranding:\n  content:\n    header:\n      body: null\n",
 			wantWarn:   true,
-			wantOrigin: "server.yml:6: server.branding.content.header.body",
+			wantOrigin: "server.yml:7: branding.content.header.body",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -135,7 +135,7 @@ func TestLoadFileNullValueWarningsAreLimitedToConfiguredKeys(t *testing.T) {
 				t.Fatal(err)
 			}
 			warning := output.String()
-			containsNullWarning := strings.Contains(warning, "server.branding.content.header.body")
+			containsNullWarning := strings.Contains(warning, "branding.content.header.body")
 			if containsNullWarning != test.wantWarn {
 				t.Fatalf("explicit-null warning=%t, want %t: %s", containsNullWarning, test.wantWarn, warning)
 			}
@@ -148,6 +148,15 @@ func TestLoadFileNullValueWarningsAreLimitedToConfiguredKeys(t *testing.T) {
 
 func writeConfigTestFile(t *testing.T, path, contents string) {
 	t.Helper()
+	if filepath.Base(path) == "server.yml" && !strings.Contains(contents, "template_version:") {
+		marker := "  template_version: \"" + TemplateVersion + "\"\n"
+		if serverIndex := strings.Index(contents, "server:\n"); serverIndex >= 0 {
+			insertionPoint := serverIndex + len("server:\n")
+			contents = contents[:insertionPoint] + marker + contents[insertionPoint:]
+		} else {
+			contents = "server:\n" + marker + contents
+		}
+	}
 	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}

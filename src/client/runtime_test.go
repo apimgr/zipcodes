@@ -229,8 +229,8 @@ func TestClientEnvironmentUsesClosedAllowlist(t *testing.T) {
 	if configuration.Server.Timeout != "45s" || configuration.Output.Format != "json" || configuration.Output.Color != "never" {
 		t.Fatalf("listed environment variables were ignored: %#v", configuration)
 	}
-	if configuration.Lang != "auto" || !configuration.Cache.Enabled || configuration.Output.Emoji != nil || configuration.Server.Retry != 3 {
-		t.Fatalf("unlisted environment variables were applied: %#v", configuration)
+	if configuredClientLanguage(configuration) != "auto" || !configuration.Cache.Enabled || configuration.Output.Emoji == nil || !*configuration.Output.Emoji || configuration.Server.Retry != 3 {
+		t.Fatalf("listed and unlisted environment variables were applied incorrectly: %#v", configuration)
 	}
 }
 

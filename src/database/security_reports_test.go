@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/apimgr/zipcodes/src/common/templateversion"
 )
 
 func TestSecurityReportOperatorQueriesAndDisclosure(t *testing.T) {
@@ -80,6 +82,14 @@ func TestSecurityReportLanguageMigrationDefaultsLegacyRowsToEnglish(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := legacy.Exec(`CREATE TABLE dataset_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)`); err != nil {
+		_ = legacy.Close()
+		t.Fatal(err)
+	}
+	if _, err := legacy.Exec(`INSERT INTO dataset_metadata(key,value) VALUES('server.template_version',?)`, templateversion.Current); err != nil {
+		_ = legacy.Close()
+		t.Fatal(err)
+	}
 	_, err = legacy.Exec(`CREATE TABLE security_reports (
 		tracking_id TEXT PRIMARY KEY, id_window INTEGER NOT NULL, severity TEXT NOT NULL,
 		component TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'received', body_enc BLOB NOT NULL,
@@ -109,6 +119,71 @@ func TestSecurityReportLanguageMigrationDefaultsLegacyRowsToEnglish(t *testing.T
 	report, err := db.GetSecurityReport(context.Background(), "sec_0123456789abcdef")
 	if err != nil || report.ResearcherLanguage != "en" {
 		t.Fatalf("migrated legacy report language = %q, err=%v", report.ResearcherLanguage, err)
+	}
+}
+
+func TestSecurityReportIDWindowBackfillsFromUTCWithinSchemaUpdate(t *testing.T) {
+	db, err := Initialize(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	if _, err := db.conn.ExecContext(ctx, `DROP TABLE security_reports`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.conn.ExecContext(ctx, `CREATE TABLE security_reports (
+		tracking_id TEXT PRIMARY KEY, severity TEXT NOT NULL, component TEXT NOT NULL,
+		status TEXT NOT NULL DEFAULT 'received', body_enc BLOB NOT NULL, body_alg TEXT NOT NULL,
+		contact_enc BLOB, researcher_language TEXT NOT NULL DEFAULT 'en', credit_pref TEXT NOT NULL DEFAULT 'no',
+		credit_name TEXT, researcher_comment TEXT NOT NULL DEFAULT '', disclosure_date TEXT,
+		cve_requested INTEGER NOT NULL DEFAULT 0, token_hash TEXT NOT NULL, token_last_used TEXT,
+		created_at TEXT NOT NULL, updated_at TEXT NOT NULL, closed_at TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	createdAt := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := db.conn.ExecContext(ctx, `INSERT INTO security_reports(tracking_id,severity,component,body_enc,body_alg,token_hash,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`,
+		"sec_0123456789abcdef", "high", "server", []byte("ciphertext"), "aes-256-gcm", strings.Repeat("a", 64), createdAt.Format(time.RFC3339Nano), createdAt.Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.createSchema(); err != nil {
+		t.Fatalf("add and backfill id_window: %v", err)
+	}
+	var got int64
+	if err := db.conn.QueryRowContext(ctx, `SELECT id_window FROM security_reports WHERE tracking_id=?`, "sec_0123456789abcdef").Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	want := createdAt.Unix() / 172800
+	if got != want {
+		t.Fatalf("id_window = %d, want %d", got, want)
+	}
+}
+
+func TestSecurityReportIDWindowDoesNotGuessUnparseableCreationTime(t *testing.T) {
+	db, err := Initialize(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	if _, err := db.conn.ExecContext(ctx, `DROP TABLE security_reports`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.conn.ExecContext(ctx, `CREATE TABLE security_reports (tracking_id TEXT PRIMARY KEY, created_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.conn.ExecContext(ctx, `INSERT INTO security_reports(tracking_id,created_at) VALUES('sec_invalid','not-a-time')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.createSchema(); err == nil || !strings.Contains(err.Error(), "sec_invalid") {
+		t.Fatalf("unparseable report creation time error = %v", err)
+	}
+	var idWindowColumns int
+	if err := db.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('security_reports') WHERE name='id_window'`).Scan(&idWindowColumns); err != nil {
+		t.Fatal(err)
+	}
+	if idWindowColumns != 0 {
+		t.Fatalf("failed schema update left %d id_window columns", idWindowColumns)
 	}
 }
 

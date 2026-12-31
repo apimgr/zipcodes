@@ -18,6 +18,7 @@ import (
 	"github.com/apimgr/zipcodes/src/logging"
 	"github.com/apimgr/zipcodes/src/paths"
 	"github.com/apimgr/zipcodes/src/scheduler"
+	projectsecurity "github.com/apimgr/zipcodes/src/security"
 	updatepkg "github.com/apimgr/zipcodes/src/update"
 )
 
@@ -191,6 +192,163 @@ func TestResolveRuntimeAppPathRejectsSymlinkLoop(t *testing.T) {
 	}
 	if _, err := resolveRuntimeAppPath(first); err == nil {
 		t.Fatal("symlink loop resolved without an error")
+	}
+}
+
+func TestResolveRuntimeAppDirectoryChecksTargetTypeAndAllowsMissingTarget(t *testing.T) {
+	root := t.TempDir()
+	filePath := filepath.Join(root, "not-a-directory")
+	if err := os.WriteFile(filePath, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveRuntimeAppDirectory(filePath); err == nil || !strings.Contains(err.Error(), "not a directory") {
+		t.Fatalf("regular-file directory path error = %v, want a wrong-type error", err)
+	}
+
+	missingPath := filepath.Join(root, "missing")
+	resolved, err := resolveRuntimeAppDirectory(missingPath)
+	if err != nil || resolved != missingPath {
+		t.Fatalf("missing directory target = (%q, %v), want %q and nil", resolved, err, missingPath)
+	}
+
+	target := filepath.Join(root, "external", "logs")
+	link := filepath.Join(root, "logs")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	resolved, err = resolveRuntimeAppDirectory(link)
+	if err != nil || resolved != target {
+		t.Fatalf("dangling directory link = (%q, %v), want target %q and nil", resolved, err, target)
+	}
+}
+
+func TestRuntimePGPSecurityDirectoryStaysPinnedAfterSymlinkRetarget(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	link := filepath.Join(configDir, "security")
+	firstTarget := filepath.Join(root, "first-security")
+	secondTarget := filepath.Join(root, "second-security")
+	for _, directory := range []string{configDir, firstTarget, secondTarget} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(firstTarget, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	resolved, err := resolveProjectPGPSecurityDir(configDir)
+	if err != nil || resolved != firstTarget {
+		t.Fatalf("resolved PGP security directory = (%q, %v), want %q", resolved, err, firstTarget)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secondTarget, link); err != nil {
+		t.Fatal(err)
+	}
+	release, err := projectsecurity.LockProjectPGP(resolved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if _, err := os.Stat(filepath.Join(firstTarget, ".pgp.lock")); err != nil {
+		t.Fatalf("PGP lock did not stay on the startup-resolved target: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(secondTarget, ".pgp.lock")); !os.IsNotExist(err) {
+		t.Fatalf("PGP lock followed the retargeted directory link: err=%v", err)
+	}
+}
+
+func TestEnsureOptionalRuntimeDirectoryDegradesOnFailure(t *testing.T) {
+	root := t.TempDir()
+	parentFile := filepath.Join(root, "not-a-directory")
+	if err := os.WriteFile(parentFile, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var warnings []string
+	logf := func(format string, args ...any) {
+		warnings = append(warnings, fmt.Sprintf(format, args...))
+	}
+	if ensureOptionalRuntimeDirectory(filepath.Join(parentFile, "cache"), "cache", nil, logf) {
+		t.Fatal("unavailable optional directory was marked ready")
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "optional cache directory") {
+		t.Fatalf("warnings = %v, want one optional-cache warning", warnings)
+	}
+
+	readyPath := filepath.Join(root, "logs")
+	if !ensureOptionalRuntimeDirectory(readyPath, "log", nil, logf) {
+		t.Fatal("usable optional log directory was marked unavailable")
+	}
+	if info, err := os.Stat(readyPath); err != nil || !info.IsDir() {
+		t.Fatalf("optional log directory = (%v, %v), want created directory", info, err)
+	}
+}
+
+func TestResolveMaintenanceAppDirectoriesUsesSymlinkTargets(t *testing.T) {
+	root := t.TempDir()
+	configTarget := filepath.Join(root, "external", "config")
+	dataTarget := filepath.Join(root, "external", "data")
+	if err := os.MkdirAll(configTarget, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dataTarget, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configLink := filepath.Join(root, "config")
+	dataLink := filepath.Join(root, "data")
+	if err := os.Symlink(configTarget, configLink); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := os.Symlink(dataTarget, dataLink); err != nil {
+		t.Fatal(err)
+	}
+
+	gotConfig, gotData, err := resolveMaintenanceAppDirectories(configLink, dataLink)
+	if err != nil {
+		t.Fatalf("resolve maintenance directories: %v", err)
+	}
+	if gotConfig != configTarget || gotData != dataTarget {
+		t.Fatalf("resolved maintenance directories = (%q, %q), want (%q, %q)", gotConfig, gotData, configTarget, dataTarget)
+	}
+	for _, link := range []string{configLink, dataLink} {
+		info, err := os.Lstat(link)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("maintenance path %s was changed: info=%v err=%v", link, info, err)
+		}
+	}
+}
+
+func TestLoadMaintenanceConfigPreservesServerFileSymlink(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	targetDir := filepath.Join(root, "external")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(targetDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(targetDir, "server.yml")
+	writeCurrentConfigFixture(t, target, "server:\n  port: \"64755\"\n")
+	link := filepath.Join(configDir, "server.yml")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	cfg, err := loadMaintenanceConfig(configDir)
+	if err != nil {
+		t.Fatalf("load symlinked maintenance config: %v", err)
+	}
+	if cfg.Server.Port != "64755" {
+		t.Fatalf("loaded linked server.port = %q, want 64755", cfg.Server.Port)
+	}
+	info, err := os.Lstat(link)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("server.yml link was replaced: info=%v err=%v", info, err)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("server.yml target disappeared: %v", err)
 	}
 }
 

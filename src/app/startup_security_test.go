@@ -9,13 +9,12 @@ import (
 func TestSecureStartupPathsEnforcesPrivateModes(t *testing.T) {
 	configDir := t.TempDir()
 	dataDir := t.TempDir()
-	yamlDir := filepath.Join(configDir, "yaml.d")
 	serverDir := filepath.Join(configDir, "server.d")
-	if err := os.MkdirAll(yamlDir, 0o755); err != nil {
+	if err := os.MkdirAll(serverDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{
-		filepath.Join(configDir, "server.yml"), filepath.Join(configDir, "secrets.yml"), filepath.Join(yamlDir, "security.yaml"),
+		filepath.Join(configDir, "server.yml"), filepath.Join(configDir, "secrets.yml"), filepath.Join(serverDir, "security.yaml"),
 		filepath.Join(dataDir, "assets", "logo.png"), filepath.Join(configDir, "ssl", "private.key"), filepath.Join(dataDir, "security", "report.db"),
 	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

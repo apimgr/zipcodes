@@ -2,14 +2,25 @@ package app
 
 import (
 	"fmt"
+	"log"
 
 	"github.com/apimgr/zipcodes/src/config"
 	"github.com/apimgr/zipcodes/src/database"
 )
 
-func prepareStartupDatabase(configPath string, db *database.DB) error {
-	if err := config.MigrateLegacyAppSecrets(configPath, db); err != nil {
+func prepareStartupDatabase(configPath string, configTemplateReset bool, configTemplateResetRecorded string, db *database.DB) error {
+	recorded, reset, err := db.EnsureTemplateVersion(config.TemplateVersion, configTemplateReset)
+	if err != nil {
 		return err
+	}
+	if reset {
+		if configTemplateReset {
+			recorded = configTemplateResetRecorded
+		}
+		if recorded == "" {
+			recorded = "missing"
+		}
+		log.Printf("WARN database template reset: recorded version %s is older than required version %s", recorded, config.TemplateVersion)
 	}
 	if _, err := db.InitializeProjectSecrets(); err != nil {
 		return err
@@ -17,8 +28,8 @@ func prepareStartupDatabase(configPath string, db *database.DB) error {
 	return nil
 }
 
-func finishStartupDatabase(configPath string, db *database.DB, zipcodeData []byte, auditGenerated func(*database.DB) error) error {
-	if err := prepareStartupDatabase(configPath, db); err != nil {
+func finishStartupDatabase(configPath string, configTemplateReset bool, configTemplateResetRecorded string, db *database.DB, zipcodeData []byte, auditGenerated func(*database.DB) error) error {
+	if err := prepareStartupDatabase(configPath, configTemplateReset, configTemplateResetRecorded, db); err != nil {
 		return err
 	}
 	if err := auditGenerated(db); err != nil {

@@ -723,7 +723,7 @@ func collectFiles(ctx context.Context, options Options) (map[string][]byte, erro
 	}
 	files["app_secrets.json"] = append(encodedSecrets, '\n')
 	options.fileMtimes["app_secrets.json"] = 0
-	dropInDir := projectpaths.ResolveConfigDropInDir(options.ConfigDir, false)
+	dropInDir := projectpaths.ResolveConfigDropInDir(options.ConfigDir)
 	configEntries := []struct{ source, archive string }{
 		{filepath.Base(dropInDir), "server.d"}, {"secrets.yml", "secrets.yml"}, {"template", "template"},
 	}
@@ -1628,8 +1628,6 @@ func mapRestoreTargets(files map[string][]byte, options RestoreOptions) (map[str
 			resolveTarget = true
 		case strings.HasPrefix(name, "server.d/"):
 			target = filepath.Join(options.ConfigDir, filepath.FromSlash(name))
-		case strings.HasPrefix(name, "yaml.d/"):
-			target = filepath.Join(options.ConfigDir, "server.d", filepath.FromSlash(strings.TrimPrefix(name, "yaml.d/")))
 		case strings.HasPrefix(name, "assets/"):
 			assetsDirectory, err := projectpaths.ResolveAppFileTarget(filepath.Join(options.DataDir, "assets"))
 			if err != nil {

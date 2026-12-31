@@ -197,6 +197,28 @@ func TestPreferenceSyncPageLocalizesVisibleControls(t *testing.T) {
 	}
 }
 
+func TestPreferenceSyncExportCaptionsAreNotFormLabels(t *testing.T) {
+	server, _ := newTestServer(t)
+	request := httptest.NewRequest(http.MethodGet, "/server/preferences/sync", nil)
+	request.Header.Set("Accept", "text/html")
+	response := httptest.NewRecorder()
+	server.Router().ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("sync page status = %d, want %d", response.Code, http.StatusOK)
+	}
+	body := response.Body.String()
+	for _, invalid := range []string{`<label for="sync-url">`, `<label for="sync-code">`} {
+		if strings.Contains(body, invalid) {
+			t.Errorf("export caption uses a form label for non-control content: %q", invalid)
+		}
+	}
+	for _, expected := range []string{`<p class="form-group-label">Preference URL</p>`, `<p class="form-group-label">Preference code</p>`} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("sync page is missing non-control export caption %q", expected)
+		}
+	}
+}
+
 func TestPreferenceSyncImportCannotGrantConsent(t *testing.T) {
 	server, _ := newTestServer(t)
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/server/preferences/sync/import?theme=light&consent_form=invalid&consent_preferences=true&ccpa_opt_out=true", nil)

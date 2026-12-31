@@ -10,13 +10,13 @@ import (
 
 	"github.com/apimgr/zipcodes/src/common/i18n"
 	"github.com/apimgr/zipcodes/src/config"
-	"github.com/apimgr/zipcodes/src/notifications"
+	"github.com/apimgr/zipcodes/src/notification"
 	updatepkg "github.com/apimgr/zipcodes/src/update"
 )
 
 var updateNotificationState struct {
 	sync.Mutex
-	manager *notifications.Manager
+	manager *notification.Manager
 	cfg     *config.ServerConfig
 	dataDir string
 	pending []updatepkg.Event
@@ -35,7 +35,7 @@ func BeginUpdateNotificationQueue() {
 
 // ConfigureUpdateNotifications installs the runtime delivery target and drains
 // startup events in their original order.
-func ConfigureUpdateNotifications(manager *notifications.Manager, cfg *config.ServerConfig, dataDir string) {
+func ConfigureUpdateNotifications(manager *notification.Manager, cfg *config.ServerConfig, dataDir string) {
 	updateNotificationState.Lock()
 	updateNotificationState.manager = manager
 	updateNotificationState.cfg = cfg
@@ -76,11 +76,11 @@ func acknowledgeUpdateInstalledEvent(dataDir string) {
 	}
 }
 
-func deliverUpdateNotification(event updatepkg.Event, manager *notifications.Manager, cfg *config.ServerConfig) {
+func deliverUpdateNotification(event updatepkg.Event, manager *notification.Manager, cfg *config.ServerConfig) {
 	deliverUpdateNotificationContext(context.Background(), event, manager, cfg)
 }
 
-func deliverUpdateNotificationContext(ctx context.Context, event updatepkg.Event, manager *notifications.Manager, cfg *config.ServerConfig) {
+func deliverUpdateNotificationContext(ctx context.Context, event updatepkg.Event, manager *notification.Manager, cfg *config.ServerConfig) {
 	if cfg == nil {
 		return
 	}
@@ -94,7 +94,7 @@ func deliverUpdateNotificationContext(ctx context.Context, event updatepkg.Event
 		"current_version":  RuntimeVersion,
 		"new_version":      version,
 		"previous_version": event.PreviousVersion,
-		"failure_stage":    event.FailureStage,
+		"stage":            event.FailureStage,
 		"channel":          strings.TrimSpace(cfg.Server.Update.Branch),
 		"reason":           updateNotificationReason(event.Reason, cfg),
 	}

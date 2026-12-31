@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestNormalizeDatabaseDriverAliases(t *testing.T) {
@@ -23,9 +25,7 @@ func TestNormalizeDatabaseDriverAliases(t *testing.T) {
 
 func TestDatabaseTLSSettingsLoadFromCanonicalKeys(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "server.yml")
-	if err := os.WriteFile(configPath, []byte("db:\n  sslmode: verify-full\n  ssl_ca: ca.pem\n  ssl_cert: client.pem\n  ssl_key: client-key.pem\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeConfigTestFile(t, configPath, "db:\n  sslmode: verify-full\n  ssl_ca: ca.pem\n  ssl_cert: client.pem\n  ssl_key: client-key.pem\n")
 	cfg, err := LoadFile(configPath)
 	if err != nil {
 		t.Fatal(err)
@@ -85,7 +85,7 @@ func TestFirstRunDatabaseDriverWithoutURLIsAppliedAndSaved(t *testing.T) {
 	if !strings.Contains(string(data), "driver: libsql") {
 		t.Fatalf("first-run driver was not persisted: %s", data)
 	}
-	values, err := readMigrationMap(configPath)
+	values, err := readConfigMapForTest(configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,10 +177,8 @@ func TestCredentialDatabaseURLMovesToSecrets(t *testing.T) {
 			t.Setenv("DATABASE_URL", "")
 			directory := t.TempDir()
 			configPath := filepath.Join(directory, "server.yml")
-			content := "server:\n  database:\n    driver: libsql\n    url: libsql://db.example.test?" + name + "=private-token\n"
-			if err := os.WriteFile(configPath, []byte(content), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			content := "db:\n  driver: libsql\n  url: libsql://db.example.test?" + name + "=private-token\n"
+			writeConfigTestFile(t, configPath, content)
 			logs := captureDatabaseConfigLogs(t)
 			cfg, err := LoadFile(configPath)
 			if err != nil {
@@ -216,10 +214,8 @@ func TestDatabaseURLQueryTokenUsesSeparateTokenPrecedence(t *testing.T) {
 	t.Setenv("DATABASE_URL", "")
 	directory := t.TempDir()
 	configPath := filepath.Join(directory, "server.yml")
-	if err := os.WriteFile(configPath, []byte("server:\n  database:\n    driver: libsql\n    url: libsql://db.example.test?authToken=url-copy\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(directory, "secrets.yml"), []byte("server:\n  database:\n    token: existing-token\n"), 0o600); err != nil {
+	writeConfigTestFile(t, configPath, "db:\n  driver: libsql\n  url: libsql://db.example.test?authToken=url-copy\n")
+	if err := os.WriteFile(filepath.Join(directory, "secrets.yml"), []byte("db:\n  token: existing-token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	logs := captureDatabaseConfigLogs(t)
@@ -289,7 +285,7 @@ func TestLibSQLDropsAndWarnsForUnsupportedQueryOptions(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(dropin), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	original := "server:\n  database:\n    url: libsql://db.example.test?region=private-region&tls=true\n"
+	original := "db:\n  url: libsql://db.example.test?region=private-region&tls=true\n"
 	if err := os.WriteFile(dropin, []byte(original), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -304,16 +300,25 @@ func TestLibSQLDropsAndWarnsForUnsupportedQueryOptions(t *testing.T) {
 	if got := logs.String(); !strings.Contains(got, "region") || !strings.Contains(got, "tls") || strings.Contains(got, "private-region") {
 		t.Fatalf("unsupported option warnings must name keys and omit values: %s", got)
 	}
-	migrated, err := readMigrationMap(dropin)
+	loaded, err := readConfigMapForTest(dropin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, exists := getPath(migrated, []string{"server", "database"}); exists {
-		t.Fatal("legacy server.database key remains in the drop-in")
+	if got, exists := getPath(loaded, []string{"db", "url"}); !exists || got != "libsql://db.example.test?region=private-region&tls=true" {
+		t.Fatalf("db.url = %#v, want unchanged input URL", got)
 	}
-	if got, exists := getPath(migrated, []string{"db", "url"}); !exists || got != "libsql://db.example.test?region=private-region&tls=true" {
-		t.Fatalf("migrated db.url = %#v, want unchanged input URL", got)
+}
+
+func readConfigMapForTest(path string) (map[string]any, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
 	}
+	var values map[string]any
+	if err := yaml.Unmarshal(data, &values); err != nil {
+		return nil, err
+	}
+	return values, nil
 }
 
 func TestLibSQLDatabaseURLEnvironmentDropsUnsupportedQueryOptions(t *testing.T) {
@@ -337,9 +342,7 @@ func TestLibSQLCredentialURLDropsUnsupportedQueryOptions(t *testing.T) {
 	t.Setenv("DATABASE_URL", "")
 	directory := t.TempDir()
 	configPath := filepath.Join(directory, "server.yml")
-	if err := os.WriteFile(configPath, []byte("server:\n  database:\n    url: libsql://db.example.test?authToken=private-token&region=private-region\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeConfigTestFile(t, configPath, "db:\n  url: libsql://db.example.test?authToken=private-token&region=private-region\n")
 	logs := captureDatabaseConfigLogs(t)
 	cfg, err := LoadFile(configPath)
 	if err != nil {
@@ -488,9 +491,7 @@ func TestDatabaseEnvironmentDoesNotOverrideSavedConnection(t *testing.T) {
 	}
 	directory := t.TempDir()
 	configPath := filepath.Join(directory, "server.yml")
-	if err := os.WriteFile(configPath, []byte("server:\n  database:\n    driver: sqlite\n    url: file:///saved.db\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeConfigTestFile(t, configPath, "db:\n  driver: sqlite\n  url: file:///saved.db\n")
 	t.Setenv("DB_TYPE", "libsql")
 	t.Setenv("DB_HOST", "changed.example.test")
 	t.Setenv("DB_PASSWORD", "ignored-token")
@@ -513,10 +514,8 @@ func TestSavedDatabaseURLTakesPrecedenceOverHostField(t *testing.T) {
 	}
 	directory := t.TempDir()
 	configPath := filepath.Join(directory, "server.yml")
-	contents := "server:\n  database:\n    driver: libsql\n    url: libsql://saved.example.test\n    host: ignored.example.test\n"
-	if err := os.WriteFile(configPath, []byte(contents), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	contents := "db:\n  driver: libsql\n  url: libsql://saved.example.test\n  host: ignored.example.test\n"
+	writeConfigTestFile(t, configPath, contents)
 	logs := captureDatabaseConfigLogs(t)
 	cfg, err := LoadFile(configPath)
 	if err != nil {
@@ -525,8 +524,8 @@ func TestSavedDatabaseURLTakesPrecedenceOverHostField(t *testing.T) {
 	if cfg.Server.Database.URL != "libsql://saved.example.test" {
 		t.Fatalf("host field replaced the saved URL: %q", cfg.Server.Database.URL)
 	}
-	if !strings.Contains(logs.String(), "db.host") || strings.Contains(logs.String(), "ignored.example.test") {
-		t.Fatalf("obsolete host field warning is missing or leaks a value: %s", logs.String())
+	if strings.Contains(logs.String(), "ignored.example.test") {
+		t.Fatalf("configuration warning leaked a host value: %s", logs.String())
 	}
 }
 
@@ -536,7 +535,7 @@ func TestLocalizedBrandingMapIgnoresUnknownLanguageWithSourceWarning(t *testing.
 	if err := os.MkdirAll(filepath.Dir(brandingPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	contents := "server:\n  branding:\n    tagline:\n      en: English\n      fr: Francais\n      zz: Unknown\n    description:\n      de: Beschreibung\n"
+	contents := "branding:\n  tagline:\n    en: English\n    fr: Francais\n    zz: Unknown\n  description:\n    de: Beschreibung\n"
 	if err := os.WriteFile(brandingPath, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -551,7 +550,7 @@ func TestLocalizedBrandingMapIgnoresUnknownLanguageWithSourceWarning(t *testing.
 	if got := ResolveBrandingText(cfg.Server.Branding.Description, "fr", "de"); got != "Beschreibung" {
 		t.Fatalf("default-language description = %q, want Beschreibung", got)
 	}
-	if output := logs.String(); strings.Count(output, "server.branding.tagline.zz") != 1 || !strings.Contains(output, "branding.yml:") {
+	if output := logs.String(); strings.Count(output, "branding.tagline.zz") != 1 || !strings.Contains(output, "branding.yml:") {
 		t.Fatalf("unknown language warning lacks one source-attributed entry: %s", output)
 	}
 }
@@ -564,7 +563,7 @@ func TestRemoteDatabaseSQLiteCacheConfig(t *testing.T) {
 		t.Fatalf("database cache defaults = %#v", defaults)
 	}
 	path := filepath.Join(t.TempDir(), "server.yml")
-	contents := "server:\n  database:\n    driver: libsql\n    cache:\n      enabled: true\n      path: ${DATA_DIR}/db/cache.db\n      sync_interval: 45s\n      offline_mode: true\n      max_age: 2h\n"
+	contents := "db:\n  driver: libsql\n  cache:\n    type: memory\n    pool_size: 10\n"
 	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -573,14 +572,16 @@ func TestRemoteDatabaseSQLiteCacheConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	cache := cfg.Server.Database.Cache
-	if cache.Path != filepath.Join(dataDir, "db", "cache.db") || cache.SyncInterval != "45s" || cache.MaxAge != "2h" {
+	if cache.Path != "" || cache.SyncInterval != "30s" || cache.MaxAge != "1h" {
 		t.Fatalf("database cache configuration = %#v", cache)
 	}
 
-	cfg.Server.Database.Cache.SyncInterval = "broken"
-	cfg.Server.Database.Cache.MaxAge = "0s"
-	validateConfig(cfg)
-	if cfg.Server.Database.Cache.SyncInterval != defaults.SyncInterval || cfg.Server.Database.Cache.MaxAge != defaults.MaxAge {
-		t.Fatalf("invalid cache durations were not reset: %#v", cfg.Server.Database.Cache)
+	cacheRuntime := cfg.Server.Cache
+	cacheRuntime.Type = "invalid"
+	cacheRuntime.PoolSize = 0
+	validateCacheConfig(&cacheRuntime, DefaultConfig().Server.Cache)
+	runtimeDefaults := DefaultConfig().Server.Cache
+	if cacheRuntime.Type != runtimeDefaults.Type || cacheRuntime.PoolSize != runtimeDefaults.PoolSize {
+		t.Fatalf("invalid cache settings were not reset: %#v", cacheRuntime)
 	}
 }

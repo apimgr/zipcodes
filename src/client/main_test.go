@@ -23,6 +23,7 @@ import (
 	"github.com/apimgr/zipcodes/src/common/display"
 	"github.com/apimgr/zipcodes/src/common/i18n"
 	shellcmd "github.com/apimgr/zipcodes/src/shell"
+	"gopkg.in/yaml.v3"
 )
 
 func TestClientWindowTitlesUseSelectedLanguage(t *testing.T) {
@@ -261,14 +262,21 @@ func TestRunLookupAndSaveServer(t *testing.T) {
 	}
 	for _, setting := range []string{
 		"api_version: v1", "timeout: 30s", "retry: 3", "retry_delay: 1s",
-		"defaults:\n    limit: 20",
+		"lang: auto", "log:",
 		"pager: auto", "quiet: false", "verbose: false", "enabled: true",
 		"theme: dark", "mouse: true", "unicode: true", "level: warn",
 		"rotate: weekly,50MB", "keep: none", "ttl: 5m", "max_size: 100MB",
 	} {
 		if !strings.Contains(string(configData), setting) {
-			t.Errorf("generated config does not include %q", setting)
+			t.Errorf("generated config does not include %q:\n%s", setting, configData)
 		}
+	}
+	var savedConfig cliConfig
+	if err := yaml.Unmarshal(configData, &savedConfig); err != nil {
+		t.Fatalf("parse generated config: %v", err)
+	}
+	if limit, err := configuredSearchLimit(savedConfig.Defaults["limit"]); err != nil || limit != defaultSearchLimit {
+		t.Fatalf("generated default search limit = %d, %v; want %d", limit, err, defaultSearchLimit)
 	}
 	if strings.Contains(string(configData), "\ntheme:\n") || !strings.Contains(string(configData), "\n    theme: dark") {
 		t.Errorf("generated config must store the terminal theme only as tui.theme:\n%s", configData)
@@ -431,15 +439,36 @@ func TestLoadCLIConfigUsesSharedBooleanParser(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(configDir, "cli.yml")
-	if err := os.WriteFile(path, []byte("lang: it\ndebug: totally\nupdate:\n  auto: non\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("defaults:\n  lang: it\ndebug: totally\nupdate:\n  auto: non\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, _, err := loadConfigFor("")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Lang != "it" || !cfg.Debug || cfg.Update.Auto {
-		t.Fatalf("CLI settings = lang:%q debug:%t auto:%t", cfg.Lang, cfg.Debug, cfg.Update.Auto)
+	if configuredClientLanguage(cfg) != "it" || !cfg.Debug || cfg.Update.Auto {
+		t.Fatalf("CLI settings = lang:%q debug:%t auto:%t", configuredClientLanguage(cfg), cfg.Debug, cfg.Update.Auto)
+	}
+}
+
+func TestCLIConfigUsesCanonicalLogKeys(t *testing.T) {
+	configRoot := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configRoot)
+	configDir := filepath.Join(configRoot, internalOrg, projectName)
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(configDir, "cli.yml")
+	contents := "defaults:\n  lang: fr\nlog:\n  level: debug\n  file: client.json\n  rotate: daily,10MB\n  keep: 3\n"
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := loadConfigFor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if configuredClientLanguage(cfg) != "fr" || cfg.Logging.Level != "debug" || cfg.Logging.File != "client.json" || cfg.Logging.Rotate != "daily,10MB" || cfg.Logging.Keep != "3" {
+		t.Fatalf("canonical CLI config was not applied: lang=%q log=%#v", configuredClientLanguage(cfg), cfg.Logging)
 	}
 }
 
@@ -1153,6 +1182,26 @@ func TestLineTUIQuitPromptUsesSelectedLanguage(t *testing.T) {
 	}
 }
 
+func TestLineTUIWritesLookupErrorsToStderr(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer api.Close()
+
+	var output, errorOutput strings.Builder
+	preferences := clientPreferences{language: "es", colorMode: "off", mouse: false, unicode: true}
+	if err := runLineTUIWithWriters(api.Client(), api.URL, "v1", strings.NewReader("90210\nq\n"), &output, &errorOutput, "dark", "", preferences); err != nil {
+		t.Fatalf("runLineTUIWithWriters() error = %v", err)
+	}
+	wantError := i18n.T("es", "client.messages.server_http_status", map[string]any{"status": http.StatusNotFound})
+	if strings.Contains(output.String(), wantError) {
+		t.Fatalf("lookup error was written to result output: %q", output.String())
+	}
+	if !strings.Contains(errorOutput.String(), wantError) {
+		t.Fatalf("lookup error output = %q, want stderr to contain %q", errorOutput.String(), wantError)
+	}
+}
+
 func TestRunAutomaticallySelectsTUIAndRunsSetup(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	var discoveryRequests atomic.Int32
@@ -1215,6 +1264,22 @@ func TestCLIHelpUsesRequestedLanguage(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "Utilisation :") || !strings.Contains(stdout.String(), "URL de base du serveur") || !strings.Contains(stdout.String(), "Rechercher un code ZIP") || !strings.Contains(stdout.String(), "lecteurs d’écran") {
 		t.Fatalf("French CLI help is missing translated text: %s", stdout.String())
+	}
+}
+
+func TestBootstrapHelpLanguageDoesNotLoadConfig(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "cli.yml")
+	if err := os.WriteFile(configPath, []byte("defaults:\n  lang: es\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LC_ALL", "fr_FR.UTF-8")
+	t.Setenv("LANG", "de_DE.UTF-8")
+
+	if got := resolveCLIHelpLanguage([]string{"--config", configPath, "lookup", "--help"}); got != "fr" {
+		t.Fatalf("bootstrap help language with config = %q, want French from LC_ALL", got)
+	}
+	if got := resolveCLIHelpLanguage([]string{"--config", configPath, "--lang", "it", "--help"}); got != "it" {
+		t.Fatalf("bootstrap help language with explicit flag = %q, want Italian", got)
 	}
 }
 

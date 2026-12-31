@@ -2,8 +2,6 @@ package database
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -186,7 +184,7 @@ func TestRateLimitSnapshotFlushAndReopenPreservesIdentityGroup(t *testing.T) {
 	}
 }
 
-func TestLegacyRateLimitEventsMigrateAdditively(t *testing.T) {
+func TestUnsupportedRateLimitSchemaIsNotConverted(t *testing.T) {
 	db, err := Initialize(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -199,32 +197,15 @@ func TestLegacyRateLimitEventsMigrateAdditively(t *testing.T) {
 	if _, err := db.conn.ExecContext(ctx, `CREATE TABLE rate_limits (client_key TEXT NOT NULL, class TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now().Truncate(time.Minute)
-	identity := "ip:192.0.2.5"
-	legacyDigest := sha256.Sum256([]byte("192.0.2.5"))
-	if _, err := db.conn.ExecContext(ctx, `INSERT INTO rate_limits(client_key, class, created_at, expires_at) VALUES(?, ?, ?, ?)`, hex.EncodeToString(legacyDigest[:]), "read", now.UnixNano(), now.Add(time.Minute).UnixNano()); err != nil {
+	if _, err := db.conn.ExecContext(ctx, `INSERT INTO rate_limits(client_key, class, created_at, expires_at) VALUES('identity','read',1,2)`); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.createSchema(); err != nil {
-		t.Fatal(err)
-	}
-	if db.rateLimitTable() != "rate_limit_counters" {
-		t.Fatalf("legacy schema selected counter table %q", db.rateLimitTable())
-	}
-	if retry, err := db.ConsumeRateLimit(identity, "read", 2, time.Minute, now); err != nil || retry != 0 {
-		t.Fatalf("migrated request wait=%s err=%v", retry, err)
-	}
-	key, err := db.RateLimitKey(identity, "read")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var count int64
-	if err := db.conn.QueryRowContext(ctx, `SELECT count FROM rate_limit_counters WHERE key = ?`, key).Scan(&count); err != nil || count != 2 {
-		t.Fatalf("migrated weighted count=%d err=%v", count, err)
+	if err := db.createSchema(); err == nil {
+		t.Fatal("unsupported rate-limit schema was converted")
 	}
 	var legacyRows int
-	if err := db.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM rate_limits WHERE client_key = ?`, hex.EncodeToString(legacyDigest[:])).Scan(&legacyRows); err != nil || legacyRows != 1 {
-		t.Fatalf("legacy rows after additive migration=%d err=%v", legacyRows, err)
+	if err := db.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM rate_limits WHERE client_key='identity'`).Scan(&legacyRows); err != nil || legacyRows != 1 {
+		t.Fatalf("legacy rate-limit rows=%d err=%v", legacyRows, err)
 	}
 }
 

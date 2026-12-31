@@ -23,7 +23,7 @@ import (
 	"github.com/apimgr/zipcodes/src/common/i18n"
 	"github.com/apimgr/zipcodes/src/config"
 	"github.com/apimgr/zipcodes/src/database"
-	"github.com/apimgr/zipcodes/src/notifications"
+	"github.com/apimgr/zipcodes/src/notification"
 	"github.com/apimgr/zipcodes/src/paths"
 	"github.com/apimgr/zipcodes/src/scheduler"
 	projectsecurity "github.com/apimgr/zipcodes/src/security"
@@ -417,7 +417,7 @@ func handleBackupMaintenance(command string, arguments []string, configDir, data
 				return seedDB.SeedRemoteDatabaseFromSQLite(ctx, seedPath)
 			},
 			RestoreAppSecrets: func(secrets map[string]string) error {
-				if !shouldRestoreBackupAppSecrets(remoteDatabase, false) {
+				if !shouldRestoreBackupAppSecrets(remoteDatabase, remoteWasEmpty, false) {
 					return nil
 				}
 				restoredDB, _, err := openMaintenanceDatabase(cfg, dataDir)
@@ -430,14 +430,14 @@ func handleBackupMaintenance(command string, arguments []string, configDir, data
 					if err != nil {
 						return fmt.Errorf("check remote application secrets before restore: %w", err)
 					}
-					if !shouldRestoreBackupAppSecrets(true, len(current) > 0) {
+					if !shouldRestoreBackupAppSecrets(true, remoteWasEmpty, len(current) > 0) {
 						return nil
 					}
 				}
 				return restoredDB.ReplaceAppSecrets(secrets)
 			},
 			RemoteKeyMaterialCheck: func(ctx context.Context, archiveFiles map[string][]byte, archivedSecrets map[string]string) (bool, string, error) {
-				if !remoteDatabase || remoteWasEmpty {
+				if !remoteDatabase {
 					return true, "", nil
 				}
 				liveDB, _, err := openMaintenanceDatabase(cfg, dataDir)
@@ -532,8 +532,8 @@ func validateBackupArguments(command string, arguments []string, language string
 	return nil
 }
 
-func shouldRestoreBackupAppSecrets(remoteDatabase, hasCurrentSecrets bool) bool {
-	return !remoteDatabase || !hasCurrentSecrets
+func shouldRestoreBackupAppSecrets(remoteDatabase, remoteWasEmpty, hasCurrentSecrets bool) bool {
+	return !remoteDatabase || remoteWasEmpty && !hasCurrentSecrets
 }
 
 func compareRemoteRestoreKeyMaterial(archiveFiles map[string][]byte, archiveSecrets, liveSecrets map[string]string, liveDB *database.DB, liveSecurityDir string) (bool, string, error) {
@@ -1020,7 +1020,7 @@ func complianceEnabled(compliance config.ComplianceConfig) bool {
 	return compliance.GDPR || compliance.CCPA || compliance.HIPAA || compliance.SOC2 || compliance.PCIDSS || compliance.ISO27001 || compliance.FedRAMP || compliance.LGPD || compliance.PIPEDA || compliance.APPI || compliance.PDPA
 }
 
-func registerBackupTasks(taskScheduler *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, configDir, dataDir, backupDir, dbPath string, notificationManager *notifications.Manager) {
+func registerBackupTasks(taskScheduler *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, configDir, dataDir, backupDir, dbPath string, notificationManager *notification.Manager) {
 	notify := func(ctx context.Context, current *config.ServerConfig, template string, values map[string]string, timeout time.Duration) {
 		SendOperatorNotificationContext(ctx, notificationManager, current, template, values, timeout)
 	}
@@ -1363,7 +1363,7 @@ func localizedBackupOperationError(language string, cause error) error {
 	}
 }
 
-func RegisterBackupTasks(taskScheduler *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, configDir, dataDir, backupDir, dbPath string, manager *notifications.Manager) {
+func RegisterBackupTasks(taskScheduler *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, configDir, dataDir, backupDir, dbPath string, manager *notification.Manager) {
 	registerBackupTasks(taskScheduler, db, cfg, configDir, dataDir, backupDir, dbPath, manager)
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -324,8 +325,12 @@ func TestUpdateFileHelpersAndInstallerFailurePaths(t *testing.T) {
 	if err := verifyFile(path, "bad"); err == nil {
 		t.Fatal("invalid checksum length was accepted")
 	}
-	if got := mustHashFile(path); got != hex.EncodeToString(checksum[:]) {
+	got, err := hashFile(path)
+	if err != nil || got != hex.EncodeToString(checksum[:]) {
 		t.Fatalf("file hash = %q", got)
+	}
+	if _, err := hashFile(filepath.Join(directory, "missing-binary")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing staged file hash error = %v, want not-exist", err)
 	}
 
 	current := filepath.Join(directory, "running-binary")
@@ -350,7 +355,8 @@ func TestUpdateFileHelpersAndInstallerFailurePaths(t *testing.T) {
 	if updated, err := installer.ApplyStaged(); err != nil || updated {
 		t.Fatalf("missing staged update result = %t, err=%v", updated, err)
 	}
-	if err := os.MkdirAll(installer.directory(), 0o700); err != nil {
+	stageDir := mustStagingPath(t, installer, "")
+	if err := os.MkdirAll(stageDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := installer.MarkFailure("2.0.0"); err != nil {
@@ -509,7 +515,7 @@ func TestInstallerStagesVerifiedRelease(t *testing.T) {
 
 func TestInstallerClearsIncompleteStaging(t *testing.T) {
 	installer := Installer{DataDir: t.TempDir(), CurrentVersion: "1.0.0"}
-	stageDir := installer.directory()
+	stageDir := mustStagingPath(t, installer, "")
 	if err := os.MkdirAll(stageDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -552,7 +558,7 @@ func TestInstallerRejectsAndClearsInvalidStagedUpdates(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			installer := Installer{DataDir: t.TempDir(), CurrentVersion: "1.0.0", HTTPClient: installerVerificationClient(test.version, test.checksum, test.hasChecksumAsset)}
-			stageDir := installer.directory()
+			stageDir := mustStagingPath(t, installer, "")
 			if err := os.MkdirAll(stageDir, 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -650,6 +656,72 @@ func TestInstalledUpdateEventPersistsAcrossRestartUntilAcknowledged(t *testing.T
 	}
 }
 
+func TestUpdateFileHelpersDoNotWriteThroughNestedSymlinks(t *testing.T) {
+	if os.PathSeparator == '\\' {
+		t.Skip("symlink creation requires privileges on Windows")
+	}
+	directory := t.TempDir()
+	target := filepath.Join(directory, "target")
+	link := filepath.Join(directory, "staged")
+	if err := os.WriteFile(target, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivate(link, []byte("replacement")); err == nil {
+		t.Fatal("private update write replaced a staging symlink")
+	}
+	if err := removeStagedFile(link); err == nil {
+		t.Fatal("staged cleanup removed a staging symlink")
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "original" {
+		t.Fatalf("nested symlink target changed to %q: %v", data, err)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("nested staging link changed: info=%v err=%v", info, err)
+	}
+}
+
+func TestFirstNoticePreservesUpdateDirectoryLinkAndRejectsNestedFileLink(t *testing.T) {
+	if os.PathSeparator == '\\' {
+		t.Skip("symlink creation requires privileges on Windows")
+	}
+	dataDir := t.TempDir()
+	targetDir := t.TempDir()
+	updateLink := filepath.Join(dataDir, "update")
+	if err := os.Symlink(targetDir, updateLink); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	installer := Installer{DataDir: dataDir}
+	if notified, err := installer.FirstNotice("v2.0.0"); err != nil || !notified {
+		t.Fatalf("first notice = %t, %v", notified, err)
+	}
+	if notified, err := installer.FirstNotice("v2.0.0"); err != nil || notified {
+		t.Fatalf("repeated notice = %t, %v", notified, err)
+	}
+	marker := filepath.Join(targetDir, "notified-version")
+	markerTarget := filepath.Join(dataDir, "external-notice")
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(markerTarget, []byte("original\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(markerTarget, marker); err != nil {
+		t.Fatal(err)
+	}
+	if notified, err := installer.FirstNotice("v2.1.0"); err == nil || notified {
+		t.Fatalf("nested marker symlink notice = %t, %v", notified, err)
+	}
+	if data, err := os.ReadFile(markerTarget); err != nil || string(data) != "original\n" {
+		t.Fatalf("nested marker target changed to %q: %v", data, err)
+	}
+	if info, err := os.Lstat(updateLink); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("update directory link changed: info=%v err=%v", info, err)
+	}
+}
+
 func TestInstalledUpdateEventRemovesMarkerWhenNewBinaryDidNotStart(t *testing.T) {
 	installer := Installer{DataDir: t.TempDir(), CurrentVersion: "v1.2.2"}
 	if err := installer.writeInstalledEventVersion("v1.2.1", "v1.2.3"); err != nil {
@@ -658,17 +730,60 @@ func TestInstalledUpdateEventRemovesMarkerWhenNewBinaryDidNotStart(t *testing.T)
 	if found, err := installer.EmitPendingInstalledEvent(); err != nil || found {
 		t.Fatalf("stale installed event = %t, %v", found, err)
 	}
-	if _, err := os.Stat(installer.installedEventPath()); !os.IsNotExist(err) {
+	path, err := installer.installedEventPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("stale installed event marker remains: %v", err)
 	}
 }
 
 func TestInstalledUpdateEventRejectsMalformedMarker(t *testing.T) {
 	installer := Installer{DataDir: t.TempDir()}
-	if err := os.WriteFile(installer.installedEventPath(), []byte("bad version\n"), 0o600); err != nil {
+	path, err := installer.installedEventPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("bad version\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if found, err := installer.EmitPendingInstalledEvent(); err == nil || found {
 		t.Fatalf("malformed installed event = %t, %v", found, err)
+	}
+}
+
+func TestInstalledUpdateEventUsesResolvedDataFileLink(t *testing.T) {
+	if os.PathSeparator == '\\' {
+		t.Skip("symlink creation requires privileges on Windows")
+	}
+	dataDir := t.TempDir()
+	targetDir := t.TempDir()
+	target := filepath.Join(targetDir, "installed-event")
+	link := filepath.Join(dataDir, "update-installed-event")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	installer := Installer{DataDir: dataDir, CurrentVersion: "v2.0.0"}
+	if err := installer.writeInstalledEventVersion("v1.0.0", "v2.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(link)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("installed event link was replaced: info=%v err=%v", info, err)
+	}
+	previous, version, found, err := installer.PendingInstalledEventVersions()
+	if err != nil || !found || previous != "v1.0.0" || version != "v2.0.0" {
+		t.Fatalf("installed event through link = %q %q %t %v", previous, version, found, err)
+	}
+	if err := installer.AcknowledgeInstalledEvent(); err != nil {
+		t.Fatal(err)
+	}
+	info, err = os.Lstat(link)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("acknowledgment replaced installed event link: info=%v err=%v", info, err)
+	}
+	if _, err := os.Lstat(target); !os.IsNotExist(err) {
+		t.Fatalf("acknowledged target remains: %v", err)
 	}
 }

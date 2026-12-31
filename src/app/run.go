@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/apimgr/zipcodes/src/config"
+	"github.com/apimgr/zipcodes/src/logging"
 	updatepkg "github.com/apimgr/zipcodes/src/update"
 )
 
@@ -100,13 +101,51 @@ func Run(ctx context.Context, cfg config.ServerConfig) error {
 	if err := updatepkg.MarkWindowsServerProcess(); err != nil {
 		return err
 	}
-	if handled, err := updatepkg.RunWindowsReplacementHelper(); handled {
+	if handled, err := updatepkg.RunWindowsReplacementHelperWithAudit(func(action, previous, attempted, failureStage, reason string) error {
+		if strings.TrimSpace(options.LogsDir) == "" {
+			return errors.New("windows update audit log directory is unavailable")
+		}
+		runConfig := RunConfig{
+			Version: options.Version, CommitID: options.CommitID, BuildEpoch: options.BuildEpoch,
+			BuildDate: options.BuildDate, ModeOverride: options.Mode,
+			DebugFlagProvided: options.DebugProvided, DebugFlagValue: options.Debug,
+		}
+		manager, err := configureLogging(options.LogsDir, &cfg, runConfig, options.ConfigDir)
+		if err != nil {
+			return err
+		}
+		details := map[string]any{
+			"previous_version": previous, "attempted_version": attempted,
+			"new_version":  attempted,
+			"operation_id": windowsUpdateOperationID(action, attempted),
+		}
+		if failureStage != "" {
+			details["failure_stage"] = failureStage
+		}
+		if reason != "" {
+			details["reason"] = reason
+		}
+		success := action != "update.rollback_failed"
+		_, auditErr := manager.WriteAuditRequiredWithID(logging.AuditEvent{
+			Event: action, Category: "update", ActorType: "system", TargetType: "release",
+			TargetID: attempted, Source: "update", Details: details, Success: success,
+		})
+		closeErr := manager.Close()
+		return errors.Join(auditErr, closeErr)
+	}); handled {
 		return err
 	}
 	if handled, err := runAsWindowsService(ctx, cfg); handled {
 		return err
 	}
 	return runDirect(ctx, cfg)
+}
+
+func windowsUpdateOperationID(action, version string) string {
+	if action == "update.installed" {
+		return "update-installed:" + version
+	}
+	return "windows-" + strings.ReplaceAll(action, ".", "-") + ":" + version
 }
 
 func runDirect(ctx context.Context, cfg config.ServerConfig) error {

@@ -2,12 +2,9 @@ package database
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"fmt"
 	"math"
-	"strings"
 	"time"
 )
 
@@ -45,38 +42,6 @@ func (db *DB) GetRateLimitSnapshot(key string) (RateLimitCounter, bool, error) {
 		}
 	}
 	return counter, err == nil, err
-}
-
-func (db *DB) migrateRateLimitSchema(ctx context.Context) error {
-	rows, err := db.conn.QueryContext(ctx, `PRAGMA table_info(rate_limits)`)
-	if err != nil {
-		return err
-	}
-	columns := make(map[string]bool)
-	for rows.Next() {
-		var cid, notNull, primary int
-		var name, typ string
-		var defaultValue any
-		if err := rows.Scan(&cid, &name, &typ, &notNull, &defaultValue, &primary); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		columns[name] = true
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if len(columns) == 0 {
-		return nil
-	}
-	if columns["key"] && columns["prev_count"] && columns["window_start"] && columns["updated_at"] {
-		db.rateTable = "rate_limits"
-		return nil
-	}
-	// Preserve event rows from the earlier schema and move live counters to an additive table.
-	db.rateTable = "rate_limit_counters"
-	_, err = db.conn.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS rate_limit_counters (key TEXT PRIMARY KEY, identity_key TEXT NOT NULL DEFAULT '', count INTEGER NOT NULL DEFAULT 1, prev_count INTEGER NOT NULL DEFAULT 0, window_start INTEGER NOT NULL DEFAULT (strftime('%s', 'now')), updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')), bucket_tokens REAL NOT NULL DEFAULT -1, bucket_updated_at INTEGER NOT NULL DEFAULT 0)`)
-	return err
 }
 
 func (db *DB) ensureRateLimitBucketColumns(ctx context.Context) error {
@@ -198,9 +163,6 @@ func (db *DB) ConsumeRateLimitTokenBucket(identity, class string, capacity int, 
 }
 
 func (db *DB) rateLimitTable() string {
-	if db.rateTable == "rate_limit_counters" {
-		return db.rateTable
-	}
 	return "rate_limits"
 }
 
@@ -238,13 +200,6 @@ func (db *DB) consumeWeightedRateLimit(identity, class string, limit int, window
 		}
 		if err == sql.ErrNoRows {
 			count, previous, storedStart = 0, 0, currentStart
-			if db.rateTable == "rate_limit_counters" {
-				count, previous, err = db.legacyRateLimitCounts(ctx, tx, identity, class, currentStart, windowSeconds)
-				if err != nil {
-					return err
-				}
-				storedStart = currentStart
-			}
 		} else if currentStart > storedStart {
 			if currentStart-storedStart >= windowSeconds*2 {
 				previous = 0
@@ -372,36 +327,6 @@ func (db *DB) touchRateLimitIdentity(ctx context.Context, tx *instrumentedTx, id
 	return nil
 }
 
-func (db *DB) legacyRateLimitCounts(ctx context.Context, tx *instrumentedTx, identity, class string, currentStart, windowSeconds int64) (int64, int64, error) {
-	if !strings.HasPrefix(identity, "ip:") {
-		return 0, 0, nil
-	}
-	legacyDigest := sha256.Sum256([]byte(strings.TrimPrefix(identity, "ip:")))
-	start := time.Unix(currentStart-windowSeconds, 0).UnixNano()
-	end := time.Unix(currentStart+windowSeconds, 0).UnixNano()
-	rows, err := tx.QueryContext(ctx, `SELECT created_at FROM rate_limits WHERE client_key = ? AND class = ? AND created_at >= ? AND created_at < ?`, hex.EncodeToString(legacyDigest[:]), class, start, end)
-	if err != nil {
-		return 0, 0, err
-	}
-	defer func() { _ = rows.Close() }()
-	var current, previous int64
-	for rows.Next() {
-		var createdAt int64
-		if err := rows.Scan(&createdAt); err != nil {
-			return 0, 0, err
-		}
-		start := createdAt / int64(time.Second)
-		start = start / windowSeconds * windowSeconds
-		switch start {
-		case currentStart:
-			current++
-		case currentStart - windowSeconds:
-			previous++
-		}
-	}
-	return current, previous, rows.Err()
-}
-
 func weightedRateLimitRetry(now, windowStart, windowSeconds, previous, count, limit int64, inclusive bool) time.Duration {
 	var wait int64
 	if previous > 0 && count <= limit {
@@ -441,10 +366,6 @@ func (db *DB) cleanupRateLimitCounters(ctx context.Context) error {
 		return err
 	}
 	if _, err := db.conn.ExecContext(ctx, `DELETE FROM rate_limit_identity_evictions WHERE evicted_at < ?`, cutoffTime.UnixMilli()); err != nil {
-		return err
-	}
-	if db.rateTable == "rate_limit_counters" {
-		_, err := db.conn.ExecContext(ctx, `DELETE FROM rate_limits WHERE expires_at <= ?`, time.Now().UnixNano())
 		return err
 	}
 	return nil

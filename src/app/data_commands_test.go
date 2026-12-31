@@ -135,10 +135,8 @@ func TestHandleDataMaintenanceExportsOwnerAndAuditsLifecycle(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	serverConfig := fmt.Sprintf("server:\n  database:\n    driver: sqlite\n    url: %q\n  logs:\n    audit:\n      enabled: true\n      events: {}\n", databasePath)
-	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte(serverConfig), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	serverConfig := fmt.Sprintf("db:\n  driver: sqlite\n  url: %q\nlogging:\n  audit_log:\n    enabled: true\n    events: {}\n", databasePath)
+	writeCurrentConfigFixture(t, filepath.Join(configDir, "server.yml"), serverConfig)
 	outputPath := filepath.Join(root, "owner.json")
 	if err := HandleDataMaintenance([]string{"export", "--owner", "own_export_cli", "--output", outputPath}, configDir, dataDir, logsDir, "en"); err != nil {
 		t.Fatalf("HandleDataMaintenance() error = %v", err)

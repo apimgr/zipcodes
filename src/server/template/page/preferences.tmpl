@@ -1,4 +1,6 @@
 {{define "content" -}}
+{{if .GPCNotice}}<p class="alert alert-info" role="status">{{t .Lang "web.privacy.signal.gpc_notice"}}</p>{{end}}
+{{if .DNTNotice}}<p class="alert alert-info" role="status">{{t .Lang "web.privacy.signal.dnt_notice"}}</p>{{end}}
 <form class="stack" method="post" action="{{path .BaseURL "/server/preferences"}}">
   <input type="hidden" name="csrf_token" value="{{.CSRF}}">
   <section class="section-card" aria-labelledby="preferences-appearance">

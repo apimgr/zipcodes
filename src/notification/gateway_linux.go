@@ -1,6 +1,6 @@
 //go:build linux
 
-package notifications
+package notification
 
 import (
 	"encoding/hex"

@@ -1,11 +1,60 @@
 package app
 
 import (
+	"bytes"
+	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 )
+
+func TestResolvedPrivateSymlinkTargetsReceiveStartupRepair(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission repair is verified through mode bits")
+	}
+	root := t.TempDir()
+	target := filepath.Join(root, "external-private")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(target, "secret")
+	if err := os.WriteFile(file, []byte("private"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "private-link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+
+	managed, err := appendResolvedPrivateTargets(nil, []string{link})
+	if err != nil {
+		t.Fatalf("appendResolvedPrivateTargets() error = %v", err)
+	}
+	if len(managed) != 1 || managed[0].path != target || !managed[0].private {
+		t.Fatalf("managed private target = %#v, want %s marked private", managed, target)
+	}
+	if err := repairStartupPaths(managed, os.Getuid(), os.Getgid(), false); err != nil {
+		t.Fatalf("repairStartupPaths() error = %v", err)
+	}
+	for path, want := range map[string]os.FileMode{target: 0o700, file: 0o600} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Errorf("%s mode = %04o, want %04o", path, got, want)
+		}
+	}
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("startup replaced private directory symlink")
+	}
+}
 
 func TestRepairStartupPathsAppliesRecursiveModesWithoutFollowingNestedLinks(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -139,6 +188,105 @@ func TestRepairStartupPathsUsesUserModesRecursively(t *testing.T) {
 		if got := info.Mode().Perm(); got != want {
 			t.Errorf("mode for %s = %04o, want %04o", path, got, want)
 		}
+	}
+}
+
+func TestRepairStartupPathsRemovesSpecialPermissionBits(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission bits are not available on Windows")
+	}
+	root := t.TempDir()
+	file := filepath.Join(root, "setuid-file")
+	if err := os.WriteFile(file, []byte("value"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root, 0o700|os.ModeSetgid|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file, 0o600|os.ModeSetuid); err != nil {
+		t.Fatal(err)
+	}
+	if err := repairStartupPaths([]startupRepairPath{{path: root}}, os.Getuid(), os.Getgid(), false); err != nil {
+		t.Fatalf("repairStartupPaths() error = %v", err)
+	}
+	for path, want := range map[string]os.FileMode{root: 0o700, file: 0o600} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := startupModeBits(info.Mode()); got != want {
+			t.Errorf("mode for %s = %04o, want %04o", path, got, want)
+		}
+	}
+}
+
+func TestRepairStartupPathsWarnsAndContinuesWhenOwnershipCannotChange(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() != 0 {
+		t.Skip("ownership repair failure simulation requires Unix root")
+	}
+	root := t.TempDir()
+	file := filepath.Join(root, "settings.yml")
+	if err := os.WriteFile(file, []byte("value: true\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(file, os.Getuid()+1, os.Getgid()); err != nil {
+		t.Skipf("cannot set test ownership: %v", err)
+	}
+	oldChown := startupChown
+	startupChown = func(*os.File, int, int) error { return errors.New("read-only target") }
+	t.Cleanup(func() { startupChown = oldChown })
+	var output bytes.Buffer
+	oldOutput := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(oldOutput) })
+
+	if err := repairStartupPaths([]startupRepairPath{{path: root}}, os.Getuid(), os.Getgid(), true); err != nil {
+		t.Fatalf("unrepairable ownership stopped startup: %v", err)
+	}
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o644 {
+		t.Fatalf("file mode = %04o, want 0644", info.Mode().Perm())
+	}
+	if !bytes.Contains(output.Bytes(), []byte("WARN could not repair startup path ownership "+file)) {
+		t.Fatalf("ownership warning missing from %q", output.String())
+	}
+}
+
+func TestRepairStartupEntryRejectsPathSwapBeforeChangingReplacement(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "managed.log")
+	if err := os.WriteFile(path, []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldOpen := startupOpen
+	startupOpen = func(openPath string) (*os.File, error) {
+		if openPath == path {
+			if err := os.Rename(path, path+".original"); err != nil {
+				return nil, err
+			}
+			if err := os.WriteFile(path, []byte("replacement"), 0o644); err != nil {
+				return nil, err
+			}
+		}
+		return os.Open(openPath)
+	}
+	t.Cleanup(func() { startupOpen = oldOpen })
+	if err := repairStartupEntry(path, info, os.Getuid(), os.Getgid(), false, true, false); err == nil {
+		t.Fatal("path swap was not rejected")
+	}
+	replacement, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replacement.Mode().Perm() != 0o644 {
+		t.Fatalf("replacement mode = %04o, want unchanged 0644", replacement.Mode().Perm())
 	}
 }
 

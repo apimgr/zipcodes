@@ -1,6 +1,6 @@
 //go:build !linux && !windows
 
-package notifications
+package notification
 
 import (
 	"net/netip"

@@ -529,16 +529,7 @@ CONTAINER
                 }
             }
             steps {
-                withCredentials([
-                    string(credentialsId: 'zipcodes-test-libsql-url', variable: 'ZIPCODES_TEST_LIBSQL_URL'),
-                    string(credentialsId: 'zipcodes-test-libsql-token', variable: 'ZIPCODES_TEST_LIBSQL_TOKEN'),
-                    string(credentialsId: 'zipcodes-test-postgres-url', variable: 'ZIPCODES_TEST_POSTGRES_URL'),
-                    string(credentialsId: 'zipcodes-test-mysql-url', variable: 'ZIPCODES_TEST_MYSQL_URL'),
-                    string(credentialsId: 'zipcodes-test-mariadb-url', variable: 'ZIPCODES_TEST_MARIADB_URL'),
-                    string(credentialsId: 'zipcodes-test-mssql-url', variable: 'ZIPCODES_TEST_MSSQL_URL')
-                ]) {
-                    sh './tests/database_compatibility.sh'
-                }
+                sh './tests/database_compatibility.sh'
             }
         }
 

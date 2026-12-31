@@ -1,4 +1,4 @@
-package notifications
+package notification
 
 import (
 	"bufio"
@@ -49,7 +49,7 @@ func TestSMTPDeliveryWritesOnlyProtocolOutcome(t *testing.T) {
 		t.Fatal(err)
 	}
 	transport := &testTransport{}
-	manager := New(Config{SMTP: SMTPConfig{Host: "relay.example.test", Port: 25}, Sender: Sender{Email: "sender@example.test"}, TemplateDir: templateDir}, nil)
+	manager := New(Config{SMTP: SMTPConfig{Host: "relay.example.test", Port: 25}, Sender: Sender{Email: "sender@example.test"}, TemplateDir: templateDir, FQDN: "api.example.test"}, nil)
 	manager.transport = transport
 	if status := manager.Reload(context.Background(), manager.cfg); !status.Enabled {
 		t.Fatalf("SMTP status = %#v", status)
@@ -86,7 +86,7 @@ func TestManagerReloadNotifyAndSMTPDefaults(t *testing.T) {
 		t.Fatalf("initial status = %#v", got)
 	}
 
-	status := manager.Reload(context.Background(), Config{SMTP: SMTPConfig{Host: "127.0.0.1", Port: 70000, TLS: "invalid"}, Sender: Sender{Email: "sender@example.test"}})
+	status := manager.Reload(context.Background(), Config{SMTP: SMTPConfig{Host: "127.0.0.1", Port: 70000, TLS: "invalid"}, Sender: Sender{Email: "sender@example.test"}, FQDN: "api.example.test"})
 	if !status.Enabled || !status.Configured || status.Port != 587 || status.Host != "127.0.0.1" || transport.checkErr != nil {
 		t.Fatalf("reloaded SMTP status = %#v", status)
 	}
@@ -121,14 +121,14 @@ func TestManagerReloadNotifyAndSMTPDefaults(t *testing.T) {
 	}
 
 	transport.checkErr = errors.New("relay offline")
-	status = manager.Reload(context.Background(), Config{SMTP: SMTPConfig{Host: "smtp.example.test", Port: 25}})
+	status = manager.Reload(context.Background(), Config{SMTP: SMTPConfig{Host: "smtp.example.test", Port: 25}, Sender: Sender{Email: "sender@example.test"}, FQDN: "api.example.test"})
 	if status.Enabled || !status.Configured || status.Reason == "" {
 		t.Fatalf("failed relay status = %#v", status)
 	}
 	if err := manager.Notify(context.Background(), "notice", "reader@example.test", nil); err == nil {
 		t.Fatal("notification was sent while SMTP was unavailable")
 	}
-	status = manager.Reload(context.Background(), Config{Candidates: []Candidate{{Host: "127.0.0.1", Ports: []int{1}}}})
+	status = manager.Reload(context.Background(), Config{Candidates: []Candidate{{Host: "127.0.0.1", Ports: []int{1}}}, Sender: Sender{Email: "sender@example.test"}, FQDN: "api.example.test"})
 	if status.Enabled || status.Configured || status.Reason == "" {
 		t.Fatalf("unconfigured relay status = %#v", status)
 	}

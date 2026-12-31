@@ -3,15 +3,16 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/apimgr/zipcodes/src/common/i18n"
 	"github.com/apimgr/zipcodes/src/config"
 	"github.com/apimgr/zipcodes/src/database"
+	"github.com/apimgr/zipcodes/src/logging"
 )
 
 func TestAbuseThresholdSaturatesWithoutOverflow(t *testing.T) {
@@ -220,6 +221,18 @@ func TestNormalizedClassLimitUsesFixedSixtySecondWindow(t *testing.T) {
 }
 
 func TestTokenAbuseCountsRejectedRequestsAcrossIPsWithoutBlockingThem(t *testing.T) {
+	logDir := t.TempDir()
+	manager, err := logging.Configure(logDir, logging.Config{Files: map[string]logging.FileConfig{
+		"audit": {Filename: "audit.log", Format: "json", Enabled: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			t.Errorf("close logging manager: %v", err)
+		}
+	})
 	srv, db := newTestServer(t, func(cfg *config.ServerConfig) {
 		cfg.Server.RateLimit.Read = config.RateLimitRule{Requests: 1, Window: 60}
 		cfg.Server.RateLimit.GlobalBurst = 0
@@ -261,11 +274,31 @@ func TestTokenAbuseCountsRejectedRequestsAcrossIPsWithoutBlockingThem(t *testing
 	if otherClassResponse.Code != http.StatusTooManyRequests || alertCount != 1 {
 		t.Fatalf("cross-class abuse response = %d, alerts=%d; want 429 and one token-wide alert", otherClassResponse.Code, alertCount)
 	}
+	restartedMiddleware := rateLimitMiddlewareWithAlert(db, nil, func(string, string) {
+		alertCount++
+	})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	restartedRequest := httptest.NewRequest(http.MethodGet, "http://example.test/api/v1/zipcodes/90210", nil)
+	restartedRequest.RemoteAddr = "203.0.113.21:1234"
+	restartedRequest.Header.Set("Authorization", "Bearer "+rawToken)
+	restartedResponse := httptest.NewRecorder()
+	restartedMiddleware.ServeHTTP(restartedResponse, restartedRequest)
+	if restartedResponse.Code != http.StatusTooManyRequests || alertCount != 1 {
+		t.Fatalf("fresh middleware abuse response = %d, alerts=%d; want 429 and the shared one-hour alert cooldown", restartedResponse.Code, alertCount)
+	}
 	for _, address := range []string{"203.0.113.21", "203.0.113.22"} {
 		blocked, err := db.IsTemporaryIPBlocked(address, time.Now())
 		if err != nil || blocked {
 			t.Fatalf("token abuse blocked shared source IP %s: blocked=%t err=%v", address, blocked, err)
 		}
+	}
+	auditLog, err := os.ReadFile(filepath.Join(logDir, "audit.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(auditLog), `"event":"abuse.api_abuse"`); got != 1 {
+		t.Fatalf("API abuse audit event count = %d, want one abuse.api_abuse event; audit log: %s", got, auditLog)
 	}
 }
 
@@ -306,18 +339,24 @@ func TestTokenAbuseThrottleIsFifteenMinutesAndTokenScoped(t *testing.T) {
 	}
 }
 
-func TestTokenAbuseAlertIntervalIsOneHour(t *testing.T) {
-	reported := make(map[string]time.Time)
-	var mu sync.Mutex
+func TestTokenAbuseAlertIntervalIsPersistentAndShared(t *testing.T) {
+	_, db := newTestServer(t)
 	now := time.Date(2026, time.December, 26, 12, 0, 0, 0, time.UTC)
-	if !markTokenAbuseReported(reported, &mu, "token-hash:read", now) {
-		t.Fatal("first abuse alert was suppressed")
+	identity := "token:abcdef0123456789"
+	if allowed, err := reserveTokenAbuseReport(db, identity, now); err != nil || !allowed {
+		t.Fatalf("first abuse report reservation = (%t, %v), want (true, nil)", allowed, err)
 	}
-	if markTokenAbuseReported(reported, &mu, "token-hash:read", now.Add(59*time.Minute)) {
-		t.Fatal("abuse alert repeated before one hour")
+	if allowed, err := reserveTokenAbuseReport(db, identity, now.Add(59*time.Minute)); err != nil || allowed {
+		t.Fatalf("second middleware abuse report reservation = (%t, %v), want (false, nil)", allowed, err)
 	}
-	if !markTokenAbuseReported(reported, &mu, "token-hash:read", now.Add(time.Hour)) {
-		t.Fatal("abuse alert remained suppressed after one hour")
+	if allowed, err := reserveTokenAbuseReport(db, identity, now.Add(time.Hour)); err != nil || !allowed {
+		t.Fatalf("expired abuse report reservation = (%t, %v), want (true, nil)", allowed, err)
+	}
+	if allowed, err := reserveTokenAbuseReport(db, "ip:192.0.2.20", now); err == nil || allowed {
+		t.Fatalf("non-token abuse report reservation = (%t, %v), want error", allowed, err)
+	}
+	if allowed, err := reserveTokenAbuseReport(db, "token:abcdef0123456789", now.Add(61*time.Minute)); err != nil || allowed {
+		t.Fatalf("database bucket must not admit a stale earlier timestamp: (%t, %v)", allowed, err)
 	}
 }
 

@@ -25,21 +25,22 @@ const (
 )
 
 var (
-	installRoot             = string(filepath.Separator)
-	detectServiceManager    = DetectServiceManager
-	serviceGOOS             = runtime.GOOS
-	serviceEUID             = os.Geteuid
-	servicePathExists       = pathExists
-	serviceCommandAvailable = commandAvailable
-	serviceCommandRun       = func(name string, args ...string) error { return exec.Command(name, args...).Run() }
-	sysVStopTimeout         = 10 * time.Second
-	sysVStopPollInterval    = 100 * time.Millisecond
-	serviceAccountCommand   = func(name string, args ...string) error { return exec.Command(name, args...).Run() }
-	serviceAccountShell     = lookupServiceAccountShell
-	serviceS6ScanDirectory  = s6ScanDirectory
-	serviceLegacyAccount    = func() (*user.User, error) { return user.Lookup("_" + appName) }
-	serviceLegacyOwnerUID   = fileOwnerUID
-	serviceLegacyChown      = os.Chown
+	installRoot               = string(filepath.Separator)
+	detectServiceManager      = DetectServiceManager
+	serviceGOOS               = runtime.GOOS
+	serviceEUID               = os.Geteuid
+	servicePathExists         = pathExists
+	serviceCommandAvailable   = commandAvailable
+	serviceCommandRun         = func(name string, args ...string) error { return exec.Command(name, args...).Run() }
+	sysVStopTimeout           = 10 * time.Second
+	sysVStopPollInterval      = 100 * time.Millisecond
+	serviceAccountCommand     = func(name string, args ...string) error { return exec.Command(name, args...).Run() }
+	serviceAccountShell       = lookupServiceAccountShell
+	serviceRunitScanDirectory = runitScanDirectory
+	serviceS6ScanDirectory    = s6ScanDirectory
+	serviceLegacyAccount      = func() (*user.User, error) { return user.Lookup("_" + appName) }
+	serviceLegacyOwnerUID     = fileOwnerUID
+	serviceLegacyChown        = os.Chown
 )
 
 var reservedServiceIDs = map[int]struct{}{
@@ -122,6 +123,64 @@ func pathExists(path string) bool {
 func commandAvailable(name string) bool {
 	_, err := exec.LookPath(name)
 	return err == nil
+}
+
+func runitScanDirectory() string {
+	directory := runitScanDirectoryAt("/proc", func(path string) bool {
+		return servicePathExists(rootedPath(path))
+	})
+	if directory == "" {
+		return ""
+	}
+	return rootedPath(directory)
+}
+
+func runitScanDirectoryAt(procRoot string, exists func(string) bool) string {
+	fallback := func() string {
+		for _, directory := range []string{"/var/service", "/etc/service", "/service"} {
+			if exists(directory) {
+				return directory
+			}
+		}
+		return ""
+	}
+
+	entries, err := os.ReadDir(procRoot)
+	if err != nil {
+		return fallback()
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if _, err := strconv.Atoi(entry.Name()); err != nil {
+			continue
+		}
+		processDir := filepath.Join(procRoot, entry.Name())
+		data, err := os.ReadFile(filepath.Join(processDir, "cmdline"))
+		if err != nil {
+			continue
+		}
+		arguments := strings.Split(strings.TrimRight(string(data), "\x00"), "\x00")
+		if len(arguments) == 0 || filepath.Base(arguments[0]) != "runsvdir" {
+			continue
+		}
+		for _, argument := range arguments[1:] {
+			if argument == "" || strings.HasPrefix(argument, "-") {
+				continue
+			}
+			if filepath.IsAbs(argument) {
+				return filepath.Clean(argument)
+			}
+			workingDirectory, err := os.Readlink(filepath.Join(processDir, "cwd"))
+			if err != nil {
+				return fallback()
+			}
+			return filepath.Clean(filepath.Join(workingDirectory, argument))
+		}
+		return fallback()
+	}
+	return fallback()
 }
 
 // s6ScanDirectory returns the scan directory supplied to the running
@@ -257,7 +316,11 @@ func SuggestedStartCommand() (string, bool) {
 	case ServiceSysV, ServiceBSDRC:
 		return prefix + "service " + appName + " start", true
 	case ServiceRunit:
-		return prefix + "sv start " + appName, true
+		path, err := runitServicePath()
+		if err != nil {
+			return "", false
+		}
+		return prefix + "sv start " + quoteCommandArgument(path), true
 	case ServiceS6:
 		directory := serviceS6ScanDirectory()
 		if directory == "" {
@@ -752,10 +815,12 @@ func uninstallServiceManager(languages ...string) error {
 			}
 			return nil
 		}
+		if err := serviceCommandRun("launchctl", "bootout", launchdUserTarget()); err != nil {
+			return fmt.Errorf("stop user LaunchAgent: %w", err)
+		}
 		if err := serviceCommandRun("launchctl", "disable", launchdUserTarget()); err != nil {
 			return fmt.Errorf("disable user LaunchAgent: %w", err)
 		}
-		runCommandBestEffort("launchctl", "bootout", launchdUserTarget())
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove user LaunchAgent: %w", err)
 		}
@@ -1533,7 +1598,11 @@ func refreshInstalledScript(path, generated string, mode os.FileMode, manager st
 
 func refreshInstalledRunit() error {
 	serviceDir := rootedPath(fmt.Sprintf("/etc/sv/%s", appName))
-	linkPath := rootedPath(fmt.Sprintf("/var/service/%s", appName))
+	scanDir := serviceRunitScanDirectory()
+	if scanDir == "" {
+		return fmt.Errorf("could not locate the running runsvdir scan directory")
+	}
+	linkPath := filepath.Join(scanDir, appName)
 	linkInfo, err := os.Lstat(linkPath)
 	if os.IsNotExist(err) {
 		return nil
@@ -1650,8 +1719,9 @@ func uninstallSystemd(languages ...string) error {
 		return fmt.Errorf("failed to remove service file: %w", err)
 	}
 
-	// Reload systemd
-	runCommandBestEffort("systemctl", "daemon-reload")
+	if err := serviceCommandRun("systemctl", "daemon-reload"); err != nil {
+		return fmt.Errorf("reload systemd configuration after uninstall: %w", err)
+	}
 
 	printServiceMessage(language, "service_systemd_uninstall_success", map[string]any{"service_path": servicePath})
 	return nil
@@ -1716,7 +1786,11 @@ func installRunit(languages ...string) error {
 	}
 
 	// Link to the service directory, rejecting a pre-existing link to another target.
-	linkPath := rootedPath(fmt.Sprintf("/var/service/%s", appName))
+	scanDir := serviceRunitScanDirectory()
+	if scanDir == "" {
+		return fmt.Errorf("could not locate the running runsvdir scan directory")
+	}
+	linkPath := filepath.Join(scanDir, appName)
 	if err := os.MkdirAll(filepath.Dir(linkPath), 0o755); err != nil {
 		return fmt.Errorf("failed to create service link directory: %w", err)
 	}
@@ -1747,10 +1821,15 @@ func runitServiceContents() (string, string) {
 func uninstallRunit(languages ...string) error {
 	language := serviceLanguage(languages)
 	svDir := rootedPath(fmt.Sprintf("/etc/sv/%s", appName))
-	linkPath := rootedPath(fmt.Sprintf("/var/service/%s", appName))
+	scanDir := serviceRunitScanDirectory()
+	if scanDir == "" {
+		return fmt.Errorf("could not locate the running runsvdir scan directory")
+	}
+	linkPath := filepath.Join(scanDir, appName)
 
-	// Stop service before removing its runit files.
-	runCommandBestEffort("sv", "stop", appName)
+	if err := serviceCommandRun("sv", "stop", linkPath); err != nil {
+		return fmt.Errorf("stop runit service: %w", err)
+	}
 
 	// Remove the service link and directory if they exist.
 	if err := os.Remove(linkPath); err != nil && !os.IsNotExist(err) {
@@ -1910,16 +1989,66 @@ func grantWindowsServiceDirectoryAccess() error {
 // uninstallWindows removes Windows service
 func uninstallWindows(languages ...string) error {
 	language := serviceLanguage(languages)
-	// Stop service
-	runCommandBestEffort("sc.exe", "stop", appName)
+	if err := stopWindowsServiceForUninstall(); err != nil {
+		return err
+	}
 
-	// Delete service
-	if err := exec.Command("sc.exe", "delete", appName).Run(); err != nil {
+	if err := serviceCommandRun("sc.exe", "delete", appName); err != nil {
 		return fmt.Errorf("failed to delete Windows service: %w", err)
 	}
 
 	printServiceMessage(language, "service_windows_uninstall_success", map[string]any{"name": appName})
 	return nil
+}
+
+func stopWindowsServiceForUninstall() error {
+	state, err := windowsServiceState()
+	if err != nil {
+		return fmt.Errorf("check Windows service state: %w", err)
+	}
+	if state == "STOPPED" {
+		return nil
+	}
+	if state != "STOP_PENDING" {
+		if err := serviceCommandRun("sc.exe", "stop", appName); err != nil {
+			state, queryErr := windowsServiceState()
+			if queryErr != nil || state != "STOPPED" && state != "STOP_PENDING" {
+				return fmt.Errorf("stop Windows service: %w", err)
+			}
+		}
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		state, err = windowsServiceState()
+		if err != nil {
+			return fmt.Errorf("verify Windows service stopped: %w", err)
+		}
+		if state == "STOPPED" {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return fmt.Errorf("windows service %s remained active after stop", appName)
+}
+
+func windowsServiceState() (string, error) {
+	output, err := serviceStatusOutput("sc.exe", "query", appName)
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(string(output), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 4 && strings.EqualFold(fields[0], "STATE") {
+			state := strings.ToUpper(fields[len(fields)-1])
+			switch state {
+			case "STOPPED", "START_PENDING", "STOP_PENDING", "RUNNING", "CONTINUE_PENDING", "PAUSE_PENDING", "PAUSED":
+				return state, nil
+			default:
+				return "", fmt.Errorf("unrecognized Windows service state %q", state)
+			}
+		}
+	}
+	return "", fmt.Errorf("windows service query did not contain a state")
 }
 
 // installBSDRC creates BSD rc.d script
@@ -1984,8 +2113,9 @@ func uninstallBSDRC(languages ...string) error {
 	language := serviceLanguage(languages)
 	rcPath := rootedPath(fmt.Sprintf("/usr/local/etc/rc.d/%s", appName))
 
-	// Stop service
-	runCommandBestEffort("service", appName, "stop")
+	if err := serviceCommandRun("service", appName, "stop"); err != nil {
+		return fmt.Errorf("stop BSD service: %w", err)
+	}
 	if serviceCommandAvailable("sysrc") {
 		if err := serviceCommandRun("sysrc", "-x", appName+"_enable"); err != nil {
 			return fmt.Errorf("disable BSD service: %w", err)
@@ -2059,7 +2189,11 @@ func Start() error {
 	case ServiceSysV:
 		return exec.Command("service", appName, "start").Run()
 	case ServiceRunit:
-		return exec.Command("sv", "start", appName).Run()
+		path, err := runitServicePath()
+		if err != nil {
+			return err
+		}
+		return exec.Command("sv", "start", path).Run()
 	case ServiceS6:
 		return s6ServiceCommand("-u")
 	case ServiceLaunchd:
@@ -2092,7 +2226,11 @@ func Stop() error {
 	case ServiceSysV:
 		return exec.Command("service", appName, "stop").Run()
 	case ServiceRunit:
-		return exec.Command("sv", "stop", appName).Run()
+		path, err := runitServicePath()
+		if err != nil {
+			return err
+		}
+		return exec.Command("sv", "stop", path).Run()
 	case ServiceS6:
 		return s6ServiceCommand("-d")
 	case ServiceLaunchd:
@@ -2125,7 +2263,11 @@ func Restart() error {
 	case ServiceSysV:
 		return exec.Command("service", appName, "restart").Run()
 	case ServiceRunit:
-		return exec.Command("sv", "restart", appName).Run()
+		path, err := runitServicePath()
+		if err != nil {
+			return err
+		}
+		return exec.Command("sv", "restart", path).Run()
 	case ServiceS6:
 		return s6ServiceCommand("-r")
 	case ServiceLaunchd:
@@ -2158,7 +2300,11 @@ func Reload() error {
 	case ServiceSysV:
 		return Restart()
 	case ServiceRunit:
-		return exec.Command("sv", "hup", appName).Run()
+		path, err := runitServicePath()
+		if err != nil {
+			return err
+		}
+		return exec.Command("sv", "hup", path).Run()
 	case ServiceS6:
 		return s6ServiceCommand("-h")
 	default:
@@ -2213,10 +2359,14 @@ func Disable() error {
 		}
 		return fmt.Errorf("no supported SysV enablement tool is available")
 	case ServiceRunit:
-		if err := exec.Command("sv", "stop", appName).Run(); err != nil {
+		path, err := runitServicePath()
+		if err != nil {
 			return err
 		}
-		return removeRunitLink()
+		if err := exec.Command("sv", "stop", path).Run(); err != nil {
+			return err
+		}
+		return removeRunitLink(path)
 	case ServiceS6:
 		if err := s6ServiceCommand("-d"); err != nil {
 			return err
@@ -2242,12 +2392,19 @@ func Disable() error {
 	}
 }
 
-func removeRunitLink() error {
-	link := rootedPath(fmt.Sprintf("/var/service/%s", appName))
+func removeRunitLink(link string) error {
 	if err := os.Remove(link); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("remove runit service link: %w", err)
 	}
 	return nil
+}
+
+func runitServicePath() (string, error) {
+	scanDir := serviceRunitScanDirectory()
+	if scanDir == "" {
+		return "", fmt.Errorf("could not locate the running runsvdir scan directory")
+	}
+	return filepath.Join(scanDir, appName), nil
 }
 
 func removeS6Link() error {
@@ -2290,7 +2447,11 @@ func Status() error {
 	case ServiceSysV:
 		command = exec.Command("service", appName, "status")
 	case ServiceRunit:
-		command = exec.Command("sv", "status", appName)
+		path, err := runitServicePath()
+		if err != nil {
+			return err
+		}
+		command = exec.Command("sv", "status", path)
 	case ServiceS6:
 		scanDir := serviceS6ScanDirectory()
 		if scanDir == "" {

@@ -126,7 +126,7 @@ func (s *Server) handleTorValidate(w http.ResponseWriter, r *http.Request) {
 	issues := make([]map[string]string, 0)
 	checked := overlay.TorConfig{
 		Binary: cfg.Binary, StartupTimeout: 60, BootstrapTimeout: 180,
-		UseNetwork: cfg.UseNetwork, MaxCircuits: 32, CircuitTimeout: 60,
+		UseNetwork: cfg.Outbound, MaxCircuits: 32, CircuitTimeout: 60,
 		SafeLogging: true, MaxStreamsPerCircuit: 100,
 		CloseCircuitOnStreamLimit: true, BandwidthRate: "1 MB",
 		BandwidthBurst: "2 MB", MaxMonthlyBandwidth: "100 GB",

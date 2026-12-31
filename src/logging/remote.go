@@ -711,6 +711,7 @@ type syslogSink struct {
 	config    SyslogConfig
 	transport string
 	address   string
+	unixSocket bool
 	appName   string
 	facility  int
 	tlsConfig *tls.Config
@@ -728,21 +729,30 @@ func newSyslogSink(cfg SyslogConfig, remote RemoteConfig, manager *Manager) (*sy
 	if address == "" {
 		return nil, errors.New("syslog address is required")
 	}
-	if _, _, err := net.SplitHostPort(address); err != nil {
-		host := strings.Trim(address, "[]")
-		port := "514"
-		if transport == "tls" {
-			port = "6514"
+	unixSocket := strings.HasPrefix(address, "/")
+	var host string
+	if unixSocket {
+		if transport == "tls" || !validUnixSyslogPath(address) {
+			return nil, errors.New("invalid syslog Unix socket address")
 		}
-		address = net.JoinHostPort(host, port)
-	}
-	host, port, err := net.SplitHostPort(address)
-	if err != nil || host == "" {
-		return nil, errors.New("invalid syslog address")
-	}
-	portNumber, err := strconv.Atoi(port)
-	if err != nil || portNumber < 1 || portNumber > 65535 {
-		return nil, errors.New("invalid syslog port")
+	} else {
+		if _, _, err := net.SplitHostPort(address); err != nil {
+			host = strings.Trim(address, "[]")
+			port := "514"
+			if transport == "tls" {
+				port = "6514"
+			}
+			address = net.JoinHostPort(host, port)
+		}
+		parsedHost, port, err := net.SplitHostPort(address)
+		host = parsedHost
+		if err != nil || host == "" {
+			return nil, errors.New("invalid syslog address")
+		}
+		portNumber, err := strconv.Atoi(port)
+		if err != nil || portNumber < 1 || portNumber > 65535 {
+			return nil, errors.New("invalid syslog port")
+		}
 	}
 	facility, ok := syslogFacility(strings.ToLower(strings.TrimSpace(cfg.Facility)))
 	if !ok {
@@ -793,7 +803,7 @@ func newSyslogSink(cfg SyslogConfig, remote RemoteConfig, manager *Manager) (*sy
 	}
 	base := newQueuedSink("syslog", capacity, manager, remote.OnDrop)
 	base.debug = cfg.ForwardDebug
-	sink := &syslogSink{queuedSink: base, config: cfg, transport: transport, address: address, appName: appName, facility: facility, tlsConfig: tlsConfig}
+	sink := &syslogSink{queuedSink: base, config: cfg, transport: transport, address: address, unixSocket: unixSocket, appName: appName, facility: facility, tlsConfig: tlsConfig}
 	go base.run(sink.send, 4, 150*time.Millisecond)
 	return sink, nil
 }
@@ -813,9 +823,17 @@ func (s *syslogSink) send(event remoteEvent) (sendErr error) {
 	var err error
 	switch s.transport {
 	case "udp":
-		connection, err = dialer.DialContext(ctx, "udp", s.address)
+		network := "udp"
+		if s.unixSocket {
+			network = "unixgram"
+		}
+		connection, err = dialer.DialContext(ctx, network, s.address)
 	case "tcp":
-		connection, err = dialer.DialContext(ctx, "tcp", s.address)
+		network := "tcp"
+		if s.unixSocket {
+			network = "unix"
+		}
+		connection, err = dialer.DialContext(ctx, network, s.address)
 	case "tls":
 		connection, err = tls.DialWithDialer(&dialer, "tcp", s.address, s.tlsConfig)
 	}
@@ -837,6 +855,18 @@ func (s *syslogSink) send(event remoteEvent) (sendErr error) {
 		return transientRemoteError{cause: err}
 	}
 	return nil
+}
+
+func validUnixSyslogPath(path string) bool {
+	if !filepath.IsAbs(path) {
+		return false
+	}
+	for _, character := range path {
+		if character < 0x20 || character == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 type transientRemoteError struct {
@@ -935,7 +965,7 @@ func validSyslogToken(value string) bool {
 }
 
 func syslogFacility(value string) (int, bool) {
-	values := map[string]int{"kern": 0, "user": 1, "mail": 2, "daemon": 3, "auth": 4, "syslog": 5, "lpr": 6, "news": 7, "uucp": 8, "clock": 9, "authpriv": 10, "ftp": 11, "ntp": 12, "audit": 13, "alert": 14, "clock2": 15, "local0": 16, "local1": 17, "local2": 18, "local3": 19, "local4": 20, "local5": 21, "local6": 22, "local7": 23}
+	values := map[string]int{"kern": 0, "user": 1, "mail": 2, "daemon": 3, "auth": 4, "syslog": 5, "lpr": 6, "news": 7, "uucp": 8, "clock": 9, "cron": 9, "authpriv": 10, "ftp": 11, "ntp": 12, "audit": 13, "alert": 14, "clock2": 15, "local0": 16, "local1": 17, "local2": 18, "local3": 19, "local4": 20, "local5": 21, "local6": 22, "local7": 23}
 	if value == "" {
 		value = "user"
 	}

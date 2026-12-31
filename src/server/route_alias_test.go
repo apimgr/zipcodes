@@ -15,8 +15,8 @@ import (
 func TestUnversionedAliasesPreserveCanonicalResponse(t *testing.T) {
 	server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
 		cfg.Server.Metrics.Auth.AllowUnauthenticated = true
-		cfg.Server.Metrics.Root.Enabled = true
-		cfg.Server.Healthz.Root.Enabled = true
+		cfg.Metrics.RootAlias = true
+		cfg.Server.Healthz.RootAlias = true
 	})
 	_, token, _, err := server.issueOwner()
 	if err != nil {

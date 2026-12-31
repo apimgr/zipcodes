@@ -160,6 +160,7 @@ func (model SetupModel) View() string {
 	serverStyle := lipgloss.NewStyle()
 	tokenStyle := lipgloss.NewStyle()
 	saveStyle := model.styles.Muted
+	defaultStyle := model.styles.Muted
 	switch model.focus {
 	case 0:
 		serverStyle = model.styles.Selected
@@ -168,7 +169,7 @@ func (model SetupModel) View() string {
 	case 2:
 		saveStyle = model.styles.Selected
 	case 3:
-		saveStyle = model.styles.Selected
+		defaultStyle = model.styles.Selected
 	}
 	serverLabel := i18n.T(model.language, "client.setup.server", nil)
 	tokenLabel := i18n.T(model.language, "client.setup.token", nil)
@@ -186,7 +187,7 @@ func (model SetupModel) View() string {
 		defaultCheck = "[x]"
 	}
 	defaultLabel := defaultCheck + " " + i18n.T(model.language, "client.setup.set_default", nil)
-	content += saveStyle.Render(defaultLabel) + "\n"
+	content += defaultStyle.Render(defaultLabel) + "\n"
 	if model.message != "" {
 		content += "\n" + model.message + "\n"
 	}

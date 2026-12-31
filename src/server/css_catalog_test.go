@@ -9,9 +9,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -25,19 +27,19 @@ var copyButtonMarkup = regexp.MustCompile(`(?s)<button\b[^>]*class="[^"]*\bcopy-
 
 func dynamicClassDiagnostic(locations []string, message string) string {
 	if len(locations) == 0 {
-		return "unknown source: " + message
+		return "unknown source [dynamic-template-class]: " + message
 	}
-	return strings.Join(locations, ", ") + ": " + message
+	return strings.Join(locations, ", ") + " [dynamic-template-class] " + message
 }
 
 func cssCatalogParseError(name string, source []byte, offset int, err error) error {
-	return fmt.Errorf("%s:%d CSS parse error: %w", name, sourceLine(source, offset), err)
+	return fmt.Errorf("%s:%d [css-parse] CSS parse error: %w", name, sourceLine(source, offset), err)
 }
 
 func TestCSSCatalogParseErrorsIncludeSourceLocation(t *testing.T) {
 	source := []byte(".valid {\n  color: var(--color-text)\n}\ninvalid { color: ; }")
 	diagnostic := cssCatalogParseError("static/css/components.css", source, len(source), errors.New("unexpected token"))
-	want := "static/css/components.css:4 CSS parse error: unexpected token"
+	want := "static/css/components.css:4 [css-parse] CSS parse error: unexpected token"
 	if diagnostic.Error() != want {
 		t.Fatalf("CSS catalog parse diagnostic = %q, want %q", diagnostic, want)
 	}
@@ -127,8 +129,8 @@ func stripCSSComments(source []byte) []byte {
 
 func TestDynamicClassDiagnosticIncludesSourceLocation(t *testing.T) {
 	diagnostic := dynamicClassDiagnostic([]string{"template/page/public.tmpl:18"}, "no project stylesheet rule styles dynamic class .feature-enabled")
-	if !strings.HasPrefix(diagnostic, "template/page/public.tmpl:18:") {
-		t.Fatalf("dynamic class diagnostic = %q, want a file and source line", diagnostic)
+	if !strings.HasPrefix(diagnostic, "template/page/public.tmpl:18 [dynamic-template-class]") {
+		t.Fatalf("dynamic class diagnostic = %q, want a file, source line, and rule", diagnostic)
 	}
 }
 
@@ -242,7 +244,7 @@ func TestProjectJavaScriptAvoidsMarkupInjectionSinks(t *testing.T) {
 			return err
 		}
 		if match := forbidden.Find(data); match != nil {
-			return fmt.Errorf("%s:%d uses forbidden JavaScript markup sink %q", name, sourceLine(data, bytes.Index(data, match)), match)
+			return fmt.Errorf("%s:%d [javascript-markup-sink] uses forbidden markup sink %q", name, sourceLine(data, bytes.Index(data, match)), match)
 		}
 		return nil
 	}); err != nil {
@@ -287,23 +289,23 @@ func TestProjectJavaScriptFilesStayWithinDocumentedBudgets(t *testing.T) {
 			if strings.HasPrefix(name, "static/js/pages/") || strings.HasPrefix(name, "static/js/components/") {
 				limit = 300
 				if strings.Count(strings.TrimPrefix(name, "static/js/"), "/") != 1 {
-					return fmt.Errorf("%s is nested below the one-level scoped JavaScript directory", name)
+					return fmt.Errorf("%s:1 [javascript-file-location] is nested below the one-level scoped JavaScript directory", name)
 				}
 			} else {
-				return fmt.Errorf("%s is outside the JavaScript files allowed by AI.md", name)
+				return fmt.Errorf("%s:1 [javascript-file-allowlist] is outside the JavaScript files allowed by AI.md", name)
 			}
 		}
 		if limit == 0 {
-			return fmt.Errorf("%s has no documented JavaScript budget", name)
+			return fmt.Errorf("%s:1 [javascript-budget] has no documented file budget", name)
 		}
 		lines := javascriptCodeLineCount(string(data))
 		if lines > limit {
-			return fmt.Errorf("%s:%d exceeds AI.md's JavaScript file budget: %d non-blank, non-comment lines, maximum %d", name, javascriptCodeLineAtCount(string(data), limit+1), lines, limit)
+			return fmt.Errorf("%s:%d [javascript-budget] exceeds AI.md's file budget: %d non-blank, non-comment lines, maximum %d", name, javascriptCodeLineAtCount(string(data), limit+1), lines, limit)
 		}
 		if sharedLimit > 0 && lines > sharedLimit {
 			features, err := javascriptProjectFeatureSections(string(data))
 			if err != nil {
-				return fmt.Errorf("%s: %w", name, err)
+				return fmt.Errorf("%s:%d [javascript-feature-markers] %w", name, javascriptProjectFeatureErrorLine(err), err)
 			}
 			idea, err := os.ReadFile(filepath.Join(projectRoot(t), "IDEA.md"))
 			if err != nil {
@@ -312,18 +314,19 @@ func TestProjectJavaScriptFilesStayWithinDocumentedBudgets(t *testing.T) {
 			sharedLines := lines
 			for feature, section := range features {
 				featureLines := javascriptCodeLineCount(section)
+				featureLine := javascriptProjectFeatureLine(string(data), feature)
 				sharedLines -= featureLines
 				if featureLines == 0 {
-					t.Errorf("%s project feature %q contains no JavaScript", name, feature)
+					t.Errorf("%s:%d [javascript-feature-budget] project feature %q contains no JavaScript", name, featureLine, feature)
 				}
 				if !strings.Contains(string(idea), feature) || !strings.Contains(string(idea), "`static/js/app.js`") {
-					t.Errorf("%s project feature %q has no matching IDEA.md JavaScript feature row", name, feature)
+					t.Errorf("%s:%d [javascript-feature-inventory] project feature %q has no matching IDEA.md JavaScript feature row", name, featureLine, feature)
 				}
 			}
 			if sharedLines <= sharedLimit {
 				return nil
 			}
-			return fmt.Errorf("%s:%d exceeds AI.md's shared app.js budget: %d shared-feature lines, maximum %d", name, javascriptCodeLineAtCount(string(data), sharedLimit+1), sharedLines, sharedLimit)
+			return fmt.Errorf("%s:%d [javascript-shared-budget] exceeds AI.md's shared app.js budget: %d shared-feature lines, maximum %d", name, javascriptCodeLineAtCount(string(data), sharedLimit+1), sharedLines, sharedLimit)
 		}
 		return nil
 	}); err != nil {
@@ -331,33 +334,61 @@ func TestProjectJavaScriptFilesStayWithinDocumentedBudgets(t *testing.T) {
 	}
 }
 
+func javascriptProjectFeatureLine(source, feature string) int {
+	wanted := "// Project feature: " + feature
+	for lineNumber, line := range strings.Split(source, "\n") {
+		if strings.TrimSpace(line) == wanted {
+			return lineNumber + 1
+		}
+	}
+	return 1
+}
+
+func javascriptProjectFeatureErrorLine(err error) int {
+	if err == nil {
+		return 1
+	}
+	match := regexp.MustCompile(`\bline ([0-9]+)\b`).FindStringSubmatch(err.Error())
+	if len(match) != 2 {
+		return 1
+	}
+	line, parseErr := strconv.Atoi(match[1])
+	if parseErr != nil || line < 1 {
+		return 1
+	}
+	return line
+}
+
 func javascriptProjectFeatureSections(source string) (map[string]string, error) {
 	sections := make(map[string]string)
 	var feature string
+	featureStartLine := 0
 	var section strings.Builder
 	for lineNumber, line := range strings.Split(source, "\n") {
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "// Project feature: ") {
+		if strings.HasPrefix(trimmed, "// Project feature:") {
 			if feature != "" {
 				return nil, fmt.Errorf("nested project feature section at line %d", lineNumber+1)
 			}
-			feature = strings.TrimSpace(strings.TrimPrefix(trimmed, "// Project feature: "))
+			feature = strings.TrimSpace(strings.TrimPrefix(trimmed, "// Project feature:"))
 			if feature == "" {
 				return nil, fmt.Errorf("unnamed project feature section at line %d", lineNumber+1)
 			}
 			if _, exists := sections[feature]; exists {
-				return nil, fmt.Errorf("duplicate project feature section %q", feature)
+				return nil, fmt.Errorf("duplicate project feature section %q at line %d", feature, lineNumber+1)
 			}
+			featureStartLine = lineNumber + 1
 			section.Reset()
 			continue
 		}
-		if strings.HasPrefix(trimmed, "// End project feature: ") {
-			endFeature := strings.TrimSpace(strings.TrimPrefix(trimmed, "// End project feature: "))
+		if strings.HasPrefix(trimmed, "// End project feature:") {
+			endFeature := strings.TrimSpace(strings.TrimPrefix(trimmed, "// End project feature:"))
 			if feature == "" || endFeature != feature {
 				return nil, fmt.Errorf("unmatched project feature end marker %q at line %d", endFeature, lineNumber+1)
 			}
 			sections[feature] = section.String()
 			feature = ""
+			featureStartLine = 0
 			section.Reset()
 			continue
 		}
@@ -367,9 +398,35 @@ func javascriptProjectFeatureSections(source string) (map[string]string, error) 
 		}
 	}
 	if feature != "" {
-		return nil, fmt.Errorf("project feature section %q has no end marker", feature)
+		return nil, fmt.Errorf("project feature section %q opened at line %d has no end marker", feature, featureStartLine)
 	}
 	return sections, nil
+}
+
+func TestJavaScriptProjectFeatureSectionErrorsIncludeSourceLine(t *testing.T) {
+	tests := []struct {
+		name   string
+		source string
+		want   string
+		line   int
+	}{
+		{name: "nested", source: "// Project feature: search\n// Project feature: nested", want: "nested project feature section at line 2", line: 2},
+		{name: "unnamed", source: "// Project feature: ", want: "unnamed project feature section at line 1", line: 1},
+		{name: "duplicate", source: "// Project feature: search\n// End project feature: search\n\n// Project feature: search", want: `duplicate project feature section "search" at line 4`, line: 4},
+		{name: "unmatched", source: "// End project feature: search", want: `unmatched project feature end marker "search" at line 1`, line: 1},
+		{name: "unterminated", source: "// Project feature: search\nconst search = true;", want: `project feature section "search" opened at line 1 has no end marker`, line: 1},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := javascriptProjectFeatureSections(test.source)
+			if err == nil || err.Error() != test.want {
+				t.Fatalf("javascriptProjectFeatureSections error = %v, want %q", err, test.want)
+			}
+			if line := javascriptProjectFeatureErrorLine(err); line != test.line {
+				t.Fatalf("javascriptProjectFeatureErrorLine = %d, want %d", line, test.line)
+			}
+		})
+	}
 }
 
 func javascriptCodeLineCount(source string) int {
@@ -434,7 +491,7 @@ func TestProjectStylesheetFilesUseDocumentedNames(t *testing.T) {
 			return nil
 		}
 		if !allowed[name] {
-			return fmt.Errorf("project stylesheet %s:1 is outside the documented file list", name)
+			return fmt.Errorf("%s:1 [stylesheet-file] is outside the documented file list", name)
 		}
 		return nil
 	}); err != nil {
@@ -465,7 +522,7 @@ func TestTemplatesKeepStylingAndScriptsOutOfHTML(t *testing.T) {
 			"style element":        styleElement,
 		} {
 			if match := pattern.FindIndex(data); match != nil {
-				return fmt.Errorf("%s:%d contains forbidden %s %q", name, sourceLine(data, match[0]), label, data[match[0]:match[1]])
+				return fmt.Errorf("%s:%d [template-inline-content] contains forbidden %s %q", name, sourceLine(data, match[0]), label, data[match[0]:match[1]])
 			}
 		}
 		for _, indices := range scriptElement.FindAllSubmatchIndex(data, -1) {
@@ -475,7 +532,7 @@ func TestTemplatesKeepStylingAndScriptsOutOfHTML(t *testing.T) {
 				continue
 			}
 			if !jsonScriptType.MatchString(attributes) {
-				return fmt.Errorf("%s:%d contains executable inline script markup", name, sourceLine(data, indices[0]))
+				return fmt.Errorf("%s:%d [template-inline-script] contains executable inline script markup", name, sourceLine(data, indices[0]))
 			}
 		}
 		return nil
@@ -665,7 +722,7 @@ func TestEmbeddedStylesheetClassesUseDocumentedCatalog(t *testing.T) {
 	sort.Strings(classNames)
 	for _, className := range classNames {
 		sort.Strings(unknown[className])
-		t.Errorf("stylesheet class .%s is absent from the shared AI.md catalog and IDEA.md UI component table: %s", className, strings.Join(unknown[className], "; "))
+		t.Errorf("%s [class-catalog] stylesheet class .%s is absent from the shared AI.md catalog and IDEA.md UI component table", strings.Join(unknown[className], "; "), className)
 	}
 }
 
@@ -726,7 +783,7 @@ func TestTemplateClassesHaveProjectStyles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for className, templates := range missing {
-		t.Errorf("template class .%s has no project stylesheet rule (%s)", className, strings.Join(templates, ", "))
+		t.Errorf("%s [template-class-rule] template class .%s has no project stylesheet rule", strings.Join(templates, ", "), className)
 	}
 }
 
@@ -787,11 +844,11 @@ func TestTemplateButtonsAvoidUndocumentedColorAndFeatureClasses(t *testing.T) {
 				hasButton = hasButton || className == "btn" || strings.HasPrefix(className, "btn-") && !strings.HasSuffix(className, "-")
 				hasFeature = hasFeature || strings.HasPrefix(className, "feature-")
 				if forbiddenColors[className] {
-					return fmt.Errorf("%s:%d uses forbidden button color class .%s", name, line, className)
+					return fmt.Errorf("%s:%d [button-color-class] uses forbidden button color class .%s", name, line, className)
 				}
 			}
 			if hasButton && hasFeature {
-				return fmt.Errorf("%s:%d puts a feature state class on a button", name, line)
+				return fmt.Errorf("%s:%d [button-feature-class] puts a feature state class on a button", name, line)
 			}
 		}
 		return nil
@@ -852,11 +909,311 @@ func TestEmbeddedStylesheetCustomPropertiesUseCSSContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	for property, files := range unknown {
-		t.Errorf("%s uses custom property %s outside the CSS contract", strings.Join(files, ", "), property)
+		t.Errorf("%s [custom-property-catalog] uses custom property %s outside the CSS contract", strings.Join(files, ", "), property)
 	}
 	projectProperties := documentedCSSCustomProperties("", string(idea))
 	for property, locations := range unusedCSSComponentProperties(definitions, references, projectProperties) {
-		t.Errorf("%s defines component or project property %s without using it", strings.Join(locations, ", "), property)
+		t.Errorf("%s [unused-custom-property] defines component or project property %s without using it", strings.Join(locations, ", "), property)
+	}
+	scaleTokens, err := cssReferenceScaleTokens(string(ai))
+	if err != nil {
+		t.Fatal(err)
+	}
+	common, err := staticFiles.ReadFile("static/css/common.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenDefinitions := cssCustomPropertyDefinitionsInLayer(common, "tokens")
+	for _, property := range missingCSSReferenceScaleTokens(scaleTokens, tokenDefinitions) {
+		t.Errorf("static/css/common.css:1 [reference-scale-token] is missing required CSS Variable Reference scale token %s in the tokens layer", property)
+	}
+}
+
+func cssReferenceScaleTokens(ai string) (map[string]int, error) {
+	const marker = "## CSS Variable Reference"
+	start := strings.Index(ai, marker)
+	if start < 0 {
+		return nil, fmt.Errorf("AI.md is missing %q", marker)
+	}
+	sectionEnd := strings.Index(ai[start+len(marker):], "\n## ")
+	if sectionEnd >= 0 {
+		sectionEnd += start + len(marker)
+	} else {
+		sectionEnd = len(ai)
+	}
+	section := ai[start:sectionEnd]
+	codeStart := strings.Index(section, "```css")
+	if codeStart < 0 {
+		return nil, fmt.Errorf("AI.md CSS Variable Reference is missing its CSS code block")
+	}
+	codeStart = strings.IndexByte(section[codeStart:], '\n') + codeStart + 1
+	codeEnd := strings.Index(section[codeStart:], "```")
+	if codeEnd < 0 {
+		return nil, fmt.Errorf("AI.md CSS Variable Reference CSS code block is not closed")
+	}
+	codeEnd += codeStart
+	code := section[codeStart:codeEnd]
+	prefixes := []string{"--font-size-", "--line-height-", "--font-weight-", "--space-", "--radius-", "--shadow-", "--z-", "--transition-"}
+	definition := regexp.MustCompile(`(?m)^\s*(--[a-z][a-z0-9-]*)\s*:`)
+	result := make(map[string]int)
+	for _, match := range definition.FindAllStringSubmatchIndex(code, -1) {
+		name := code[match[2]:match[3]]
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(name, prefix) {
+				result[name] = sourceLine([]byte(ai), start+codeStart+match[0])
+				break
+			}
+		}
+	}
+	if len(result) == 0 {
+		return nil, fmt.Errorf("AI.md CSS Variable Reference has no scale-token definitions")
+	}
+	return result, nil
+}
+
+func cssCustomPropertyDefinitionsInLayer(source []byte, wantedLayer string) map[string]int {
+	parser := css.NewParser(parse.NewInput(bytes.NewReader(source)), false)
+	layer := ""
+	layerStack := make([]string, 0, 4)
+	definitions := make(map[string]int)
+	for {
+		grammar, _, value := parser.Next()
+		if grammar == css.ErrorGrammar {
+			break
+		}
+		switch grammar {
+		case css.BeginAtRuleGrammar:
+			layerStack = append(layerStack, layer)
+			atRule := strings.ToLower(strings.TrimSpace(string(value) + cssTokensString(parser.Values())))
+			if strings.HasPrefix(atRule, "@layer ") {
+				layer = strings.TrimSpace(strings.TrimPrefix(atRule, "@layer "))
+			}
+		case css.EndAtRuleGrammar:
+			if len(layerStack) > 0 {
+				layer = layerStack[len(layerStack)-1]
+				layerStack = layerStack[:len(layerStack)-1]
+			}
+		case css.CustomPropertyGrammar:
+			if layer == wantedLayer {
+				definitions[strings.TrimSpace(string(value))] = sourceLine(source, parser.Offset())
+			}
+		}
+	}
+	return definitions
+}
+
+func missingCSSReferenceScaleTokens(required, definitions map[string]int) []string {
+	missing := make([]string, 0)
+	for name := range required {
+		if definitions[name] == 0 {
+			missing = append(missing, name)
+		}
+	}
+	sort.Strings(missing)
+	return missing
+}
+
+func TestMissingCSSReferenceScaleTokens(t *testing.T) {
+	required := map[string]int{"--font-size-xs": 1, "--space-24": 2, "--transition-fast": 3}
+	definitions := map[string]int{"--font-size-xs": 10, "--transition-fast": 20}
+	if got := missingCSSReferenceScaleTokens(required, definitions); !reflect.DeepEqual(got, []string{"--space-24"}) {
+		t.Fatalf("missingCSSReferenceScaleTokens() = %v, want [--space-24]", got)
+	}
+}
+
+func TestVendoredAssetsHaveManifestRows(t *testing.T) {
+	entries, err := staticFiles.ReadDir("static/vendor")
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := staticFiles.ReadFile("static/vendor/VENDOR.md")
+	if err != nil {
+		t.Fatalf("static/vendor/VENDOR.md:1 [vendor-manifest] required when vendored assets exist: %v", err)
+	}
+	rows := parseVendorManifestPages(string(manifest))
+	for _, entry := range entries {
+		if entry.Name() == "VENDOR.md" {
+			continue
+		}
+		if !entry.IsDir() {
+			t.Errorf("static/vendor/VENDOR.md:1 [vendor-layout] %s must be inside a named vendor directory", entry.Name())
+			continue
+		}
+		row, ok := rows[entry.Name()]
+		if !ok {
+			t.Errorf("static/vendor/VENDOR.md:1 [vendor-manifest] missing name, version, license, and page row for %s", entry.Name())
+			continue
+		}
+		if row.version == "" || row.license == "" || row.page == "" {
+			t.Errorf("static/vendor/VENDOR.md:%d [vendor-manifest] %s row requires version, license, and loading page fields", row.line, entry.Name())
+		}
+		assetCount := 0
+		if err := fs.WalkDir(staticFiles, "static/vendor/"+entry.Name(), func(name string, asset fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if !asset.IsDir() {
+				assetCount++
+			}
+			return nil
+		}); err != nil {
+			t.Errorf("static/vendor/VENDOR.md:%d [vendor-assets] cannot inspect %s: %v", row.line, entry.Name(), err)
+		}
+		if assetCount == 0 {
+			t.Errorf("static/vendor/VENDOR.md:%d [vendor-assets] %s directory has no assets", row.line, entry.Name())
+		}
+	}
+}
+
+func TestVendoredAssetsLoadOnlyOnTheirManifestPage(t *testing.T) {
+	manifest, manifestErr := staticFiles.ReadFile("static/vendor/VENDOR.md")
+	if manifestErr != nil && !errors.Is(manifestErr, fs.ErrNotExist) {
+		t.Fatal(manifestErr)
+	}
+	rows := parseVendorManifestPages(string(manifest))
+	loads := make(map[string]map[string]int)
+	assetReference := regexp.MustCompile(`/static/vendor/([a-zA-Z0-9._/-]+)`)
+	if err := fs.WalkDir(webTemplateFiles, "template", func(name string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		data, err := webTemplateFiles.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		for _, match := range assetReference.FindAllSubmatchIndex(data, -1) {
+			line := sourceLine(data, match[0])
+			asset := path.Clean("static/vendor/" + string(data[match[2]:match[3]]))
+			if asset != "static/vendor" && !strings.HasPrefix(asset, "static/vendor/") {
+				return errors.New(cssRuleDiagnostic(name, data, match[0], "vendor-reference", fmt.Sprintf("asset escapes static/vendor: %s", asset)))
+			}
+			if _, err := staticFiles.ReadFile(asset); err != nil {
+				return errors.New(cssRuleDiagnostic(name, data, match[0], "vendor-reference", fmt.Sprintf("missing vendor asset %s: %v", asset, err)))
+			}
+			vendor := strings.Split(strings.TrimPrefix(asset, "static/vendor/"), "/")[0]
+			row, ok := rows[vendor]
+			if !ok {
+				return errors.New(cssRuleDiagnostic(name, data, match[0], "vendor-manifest", fmt.Sprintf("vendor %s has no static/vendor/VENDOR.md row", vendor)))
+			}
+			if row.version == "" || row.license == "" || row.page == "" {
+				return fmt.Errorf("static/vendor/VENDOR.md:%d [vendor-manifest] %s row requires version, license, and loading page fields", row.line, vendor)
+			}
+			if !vendorPageMatchesTemplate(row.page, name) {
+				return fmt.Errorf("static/vendor/VENDOR.md:%d [vendor-page] declares page %q for %s, but %s:%d loads it", row.line, row.page, vendor, name, line)
+			}
+			if loads[vendor] == nil {
+				loads[vendor] = make(map[string]int)
+			}
+			loads[vendor][name] = line
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for vendor, pages := range loads {
+		if len(pages) != 1 {
+			names := make([]string, 0, len(pages))
+			for name := range pages {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			locations := make([]string, 0, len(names))
+			for _, name := range names {
+				locations = append(locations, fmt.Sprintf("%s:%d", name, pages[name]))
+			}
+			t.Errorf("%s [vendor-page] vendor %s loads from multiple templates %s; declare and load it on one page only", locations[0], vendor, strings.Join(locations, ", "))
+		}
+	}
+}
+
+type vendorManifestPage struct {
+	version string
+	license string
+	page    string
+	line    int
+}
+
+func parseVendorManifestPages(manifest string) map[string]vendorManifestPage {
+	pages := make(map[string]vendorManifestPage)
+	for lineNumber, line := range strings.Split(manifest, "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "|") {
+			continue
+		}
+		cells := strings.Split(strings.Trim(strings.TrimSpace(line), "|"), "|")
+		if len(cells) < 4 {
+			continue
+		}
+		name := strings.Trim(strings.TrimSpace(cells[0]), "`")
+		if name == "" || strings.EqualFold(name, "name") || strings.HasPrefix(name, "-") {
+			continue
+		}
+		pages[name] = vendorManifestPage{version: strings.TrimSpace(cells[1]), license: strings.TrimSpace(cells[2]), page: strings.TrimSpace(cells[3]), line: lineNumber + 1}
+	}
+	return pages
+}
+
+func cssRuleDiagnostic(name string, source []byte, offset int, rule, message string) string {
+	return fmt.Sprintf("%s:%d [%s] %s", name, sourceLine(source, offset), rule, message)
+}
+
+func TestVendorDiagnosticsIncludeSourceLinesAndRules(t *testing.T) {
+	template := []byte("<head>\n<script src=\"/static/vendor/chart/missing.js\"></script>\n</head>")
+	match := regexp.MustCompile(`/static/vendor/([a-zA-Z0-9._/-]+)`).FindSubmatchIndex(template)
+	if len(match) != 4 {
+		t.Fatal("vendor fixture did not contain its asset reference")
+	}
+	diagnostic := cssRuleDiagnostic("template/page/chart.tmpl", template, match[0], "vendor-reference", "missing vendor asset")
+	if diagnostic != "template/page/chart.tmpl:2 [vendor-reference] missing vendor asset" {
+		t.Fatalf("vendor asset diagnostic = %q", diagnostic)
+	}
+
+	rows := parseVendorManifestPages("| Name | Version | License | Page |\n|------|---------|---------|------|\n| `chart` | 1.0 | MIT | /server/docs/chart |\n")
+	row, ok := rows["chart"]
+	if !ok || row.line != 3 || row.page != "/server/docs/chart" {
+		t.Fatalf("vendor manifest row = %#v, present %t", row, ok)
+	}
+	manifestDiagnostic := fmt.Sprintf("static/vendor/VENDOR.md:%d [vendor-page] page does not match", row.line)
+	if manifestDiagnostic != "static/vendor/VENDOR.md:3 [vendor-page] page does not match" {
+		t.Fatalf("vendor manifest diagnostic = %q", manifestDiagnostic)
+	}
+}
+
+func vendorPageMatchesTemplate(page, templateName string) bool {
+	if !strings.HasPrefix(templateName, "template/page/") || !strings.HasSuffix(templateName, ".tmpl") {
+		return false
+	}
+	stem := strings.TrimSuffix(path.Base(templateName), ".tmpl")
+	declared := strings.TrimSpace(page)
+	if declared == templateName || declared == stem {
+		return true
+	}
+	if strings.HasPrefix(declared, "/") {
+		routePage := path.Base(strings.TrimSuffix(declared, "/"))
+		return routePage == stem || strings.HasSuffix(stem, "_"+routePage)
+	}
+	return false
+}
+
+func TestVendorPageMatchesTemplate(t *testing.T) {
+	for _, test := range []struct {
+		page     string
+		template string
+		want     bool
+	}{
+		{page: "docs_swagger", template: "template/page/docs_swagger.tmpl", want: true},
+		{page: "/server/docs/swagger", template: "template/page/docs_swagger.tmpl", want: true},
+		{page: "/server/docs/graphql", template: "template/page/docs_swagger.tmpl", want: false},
+		{page: "docs_swagger", template: "template/partial/scripts.tmpl", want: false},
+	} {
+		if got := vendorPageMatchesTemplate(test.page, test.template); got != test.want {
+			t.Errorf("vendorPageMatchesTemplate(%q, %q) = %t, want %t", test.page, test.template, got, test.want)
+		}
 	}
 }
 
@@ -1175,7 +1532,7 @@ func TestDynamicTemplateClassExpressionsAreExplicitlyReviewed(t *testing.T) {
 			line := sourceLine(data, attribute[0])
 			for _, action := range templateAction.FindAll(data[attribute[2]:attribute[3]], -1) {
 				if !allowedActions[string(action)] {
-					return fmt.Errorf("%s:%d has unreviewed dynamic class expression %s", name, line, action)
+					return fmt.Errorf("%s:%d [dynamic-class-expression] has unreviewed expression %s", name, line, action)
 				}
 			}
 		}
@@ -1213,7 +1570,8 @@ func TestEmbeddedStylesheetsUseDocumentedCustomProperties(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		for _, match := range propertyName.FindAllStringSubmatchIndex(string(data), -1) {
+		inventory := stripCSSComments(data)
+		for _, match := range propertyName.FindAllStringSubmatchIndex(string(inventory), -1) {
 			line := sourceLine(data, match[0])
 			property := string(data[match[2]:match[3]])
 			if !allowed[property] {
@@ -1225,7 +1583,7 @@ func TestEmbeddedStylesheetsUseDocumentedCustomProperties(t *testing.T) {
 		t.Fatal(err)
 	}
 	for property, files := range unknown {
-		t.Errorf("%s uses stylesheet custom property %s outside the AI.md and IDEA.md contract", strings.Join(files, ", "), property)
+		t.Errorf("%s [custom-property-catalog] uses stylesheet custom property %s outside the AI.md and IDEA.md contract", strings.Join(files, ", "), property)
 	}
 }
 
@@ -1337,5 +1695,5 @@ func addCSSProjectComponents(allowed map[string]bool, idea string) {
 }
 
 func exemptCatalogStylesheet(stylesheet string) bool {
-	return strings.HasPrefix(stylesheet, "static/css/vendor/") || path.Base(stylesheet) == "swagger-theme.css" || path.Base(stylesheet) == "graphql-theme.css"
+	return path.Base(stylesheet) == "swagger-theme.css" || path.Base(stylesheet) == "graphql-theme.css"
 }

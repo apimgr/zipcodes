@@ -22,7 +22,7 @@ type analyticsTracker struct {
 }
 
 func analyticsAllowed(r *http.Request, cfg *config.ServerConfig) bool {
-	if r == nil || cfg == nil || !cfg.Server.Privacy.Cookies.Analytics.Enabled || !readCookieConsent(r).Analytics || isOverlayHost(r) {
+	if r == nil || cfg == nil || !cfg.Server.Privacy.Cookies.Analytics.Enabled || !readCookieConsent(r).Analytics || privacySignalsForRequest(r).OptOut() || isOverlayHost(r) {
 		return false
 	}
 	return cfg.Server.Tracking.Type != "" && cfg.Server.Tracking.Type != "none"

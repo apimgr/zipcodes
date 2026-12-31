@@ -91,7 +91,11 @@ func serviceRunning(manager ServiceType) bool {
 	case ServiceSysV:
 		name, args = "service", []string{appName, "status"}
 	case ServiceRunit:
-		name, args = "sv", []string{"status", rootedPath(filepath.Join("var/service", appName))}
+		path, err := runitServicePath()
+		if err != nil {
+			return false
+		}
+		name, args = "sv", []string{"status", path}
 	case ServiceS6:
 		scanDir := serviceS6ScanDirectory()
 		if scanDir == "" {
@@ -154,7 +158,8 @@ func serviceAutoStartEnabled(manager ServiceType) bool {
 		}
 		return false
 	case ServiceRunit:
-		return servicePathExists(rootedPath(filepath.Join("/var/service", appName)))
+		path, err := runitServicePath()
+		return err == nil && servicePathExists(path)
 	case ServiceS6:
 		scanDir := serviceS6ScanDirectory()
 		return scanDir != "" && servicePathExists(filepath.Join(scanDir, appName))

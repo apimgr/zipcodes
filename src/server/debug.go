@@ -15,7 +15,7 @@ import (
 	"strings"
 
 	"github.com/apimgr/zipcodes/src/config"
-	"github.com/apimgr/zipcodes/src/routes"
+	"github.com/apimgr/zipcodes/src/route"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -27,7 +27,7 @@ func (s *Server) registerDebugRoutes() {
 	if !s.debugEnabled {
 		return
 	}
-	definitions := []routes.Definition{
+	definitions := []route.Definition{
 		{Method: http.MethodGet, Path: "/debug/pprof", Handler: http.HandlerFunc(pprof.Index)},
 		{Method: http.MethodGet, Path: "/debug/pprof/cmdline", Handler: http.HandlerFunc(s.handleDebugPprofCmdline)},
 		{Method: http.MethodGet, Path: "/debug/pprof/profile", Handler: http.HandlerFunc(pprof.Profile)},
@@ -122,7 +122,6 @@ func (s *Server) handleDebugConfig(w http.ResponseWriter, _ *http.Request) {
 	}
 	copy := *current
 	copy.Secrets = config.SecretsConfig{}
-	copy.Data.CVE.APIKey = ""
 	encoded, err := json.Marshal(copy)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "Configuration could not be serialized")

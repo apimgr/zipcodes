@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	projectpaths "github.com/apimgr/zipcodes/src/paths"
 )
 
 const UpdateAttemptEnvironment = "ZIPCODES_UPDATE_ATTEMPT"
@@ -48,44 +51,107 @@ type WindowsHelperFailure struct {
 	Reason       string `json:"reason"`
 }
 
-func (i Installer) pendingHintPath() string {
-	return filepath.Join(i.DataDir, "update-pending")
+type WindowsRollbackNotice struct {
+	PreviousVersion  string `json:"previous_version"`
+	AttemptedVersion string `json:"attempted_version"`
+	FailureStage     string `json:"failure_stage"`
+	Reason           string `json:"reason"`
+}
+
+func (i Installer) pendingHintPath() (string, error) {
+	return i.dataFilePath("update-pending")
+}
+
+func (i Installer) dataFilePath(name string) (string, error) {
+	dataDir, err := i.dataDirectory()
+	if err != nil {
+		return "", fmt.Errorf("resolve update data directory %s: %w", i.DataDir, err)
+	}
+	path := filepath.Join(dataDir, name)
+	resolved, err := projectpaths.ResolveAppFileTarget(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve update data file %s: %w", path, err)
+	}
+	if filepath.Clean(path) != filepath.Clean(resolved) {
+		log.Printf("INFO: resolved app path %s -> %s", path, resolved)
+	}
+	return resolved, nil
+}
+
+func (i Installer) stagingPath(name string) (string, error) {
+	directory, err := i.directory()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(directory, name), nil
 }
 
 func (i Installer) ensureUpdateDirectory(create bool) (string, error) {
-	if err := os.MkdirAll(i.DataDir, 0o700); err != nil {
+	var err error
+	i, err = i.ResolvePaths()
+	if err != nil {
+		return "", err
+	}
+	dataDir, err := i.dataDirectory()
+	if err != nil {
+		return "", fmt.Errorf("resolve update data directory %s: %w", i.DataDir, err)
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return "", fmt.Errorf("prepare update data directory: %w", err)
 	}
-	dataInfo, err := os.Lstat(i.DataDir)
+	dataInfo, err := os.Lstat(dataDir)
 	if err != nil || !dataInfo.IsDir() || dataInfo.Mode()&os.ModeSymlink != 0 {
 		return "", errors.New("update data path is not a real directory")
 	}
-	dataOwner, err := ownerOfPath(i.DataDir)
+	dataOwner, err := ownerOfPath(dataDir)
 	if err != nil {
 		return "", fmt.Errorf("inspect update data directory owner: %w", err)
 	}
-	directory := i.directory()
+	linkPath := filepath.Join(dataDir, "update")
 	if create {
-		if err := os.Mkdir(directory, 0o700); err != nil && !os.IsExist(err) {
+		if err := os.Mkdir(linkPath, 0o700); err != nil && !os.IsExist(err) {
 			return "", fmt.Errorf("create update staging directory: %w", err)
 		}
 	}
+	directory := i.resolvedUpdateDir
 	info, err := os.Lstat(directory)
+	if os.IsNotExist(err) && create {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			return "", fmt.Errorf("create update staging target %s: %w", directory, err)
+		}
+		info, err = os.Lstat(directory)
+	}
 	if err != nil {
 		return "", fmt.Errorf("inspect update staging directory: %w", err)
 	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !stagingDirectoryModeIsPrivate(info) {
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return "", errors.New("update staging directory is not private and real")
 	}
 	owner, err := ownerOfPath(directory)
 	if err != nil || owner != dataOwner {
 		return "", errors.New("update staging directory has an unexpected owner")
 	}
+	if !stagingDirectoryModeIsPrivate(info) {
+		if !create {
+			return "", errors.New("update staging directory is not private and real")
+		}
+		if err := os.Chmod(directory, 0o700); err != nil {
+			return "", fmt.Errorf("secure update staging directory: %w", err)
+		}
+		info, err = os.Lstat(directory)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !stagingDirectoryModeIsPrivate(info) {
+			return "", errors.New("update staging directory is not private and real")
+		}
+	}
 	return dataOwner, nil
 }
 
 func (i Installer) PendingHintExists() (bool, error) {
-	_, err := os.Lstat(i.pendingHintPath())
+	path, err := i.pendingHintPath()
+	if err != nil {
+		return false, err
+	}
+	_, err = os.Lstat(path)
 	if err == nil {
 		return true, nil
 	}
@@ -103,7 +169,7 @@ func (i Installer) PendingStateExists() (bool, error) {
 	if err != nil {
 		return false, nil
 	}
-	target, err := classifyInstallTarget(current, i.ConfigDir, i.StartedElevated)
+	target, err := classifyPendingInstallTarget(current, i.ConfigDir, i.StartedElevated)
 	if err != nil {
 		return false, nil
 	}
@@ -122,7 +188,11 @@ func (i Installer) PendingStateExists() (bool, error) {
 }
 
 func (i Installer) rejectStageWhilePending() error {
-	if _, err := os.Lstat(i.pendingHintPath()); err == nil {
+	hintPath, err := i.pendingHintPath()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(hintPath); err == nil {
 		return errors.New("an update is already pending readiness")
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("inspect pending update state: %w", err)
@@ -134,7 +204,7 @@ func (i Installer) rejectStageWhilePending() error {
 	if err != nil {
 		return err
 	}
-	target, err := classifyInstallTarget(current, i.ConfigDir, i.StartedElevated)
+	target, err := classifyPendingInstallTarget(current, i.ConfigDir, i.StartedElevated)
 	if err != nil {
 		return err
 	}
@@ -162,11 +232,15 @@ func (i Installer) writePendingUpdate(files *rollbackFiles, current, attemptedVe
 	if err != nil {
 		return fmt.Errorf("encode pending update metadata: %w", err)
 	}
-	if err := writePrivate(i.pendingHintPath(), []byte(attemptedVersion+"\n")); err != nil {
+	hintPath, err := i.pendingHintPath()
+	if err != nil {
+		return err
+	}
+	if err := writePrivate(hintPath, []byte(attemptedVersion+"\n")); err != nil {
 		return fmt.Errorf("write pending update hint: %w", err)
 	}
 	if err := writePrivate(files.pending, append(data, '\n')); err != nil {
-		_ = os.Remove(i.pendingHintPath())
+		_ = os.Remove(hintPath)
 		return fmt.Errorf("write protected pending update metadata: %w", err)
 	}
 	return nil
@@ -187,12 +261,35 @@ func (i Installer) PendingAttemptVersion() (string, error) {
 	return record.AttemptedVersion, nil
 }
 
+func (i Installer) PendingVersions() (string, string, bool, error) {
+	var err error
+	i, err = i.ResolvePaths()
+	if err != nil {
+		return "", "", false, err
+	}
+	current, files, target, err := i.pendingPaths()
+	if err != nil {
+		return "", "", false, err
+	}
+	record, err := readPendingUpdate(files.pending, target.owner, files)
+	if os.IsNotExist(err) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	if filepath.Clean(record.InstallPath) != current {
+		return "", "", false, errors.New("pending update metadata names a different installation")
+	}
+	return record.PreviousVersion, record.AttemptedVersion, true, nil
+}
+
 func (i Installer) pendingPaths() (string, *rollbackFiles, installTarget, error) {
 	current, err := i.currentBinaryPath()
 	if err != nil {
 		return "", nil, installTarget{}, err
 	}
-	target, err := classifyInstallTarget(current, i.ConfigDir, i.StartedElevated)
+	target, err := classifyPendingInstallTarget(current, i.ConfigDir, i.StartedElevated)
 	if err != nil {
 		return "", nil, installTarget{}, err
 	}
@@ -233,6 +330,11 @@ func (i Installer) SetPendingAttempt(attempt string) error {
 	if !validUpdateVersion(attempt) || attempt != i.CurrentVersion {
 		return errors.New("update attempt does not match the pending version")
 	}
+	var err error
+	i, err = i.ResolvePaths()
+	if err != nil {
+		return err
+	}
 	current, files, target, err := i.pendingPaths()
 	if err != nil {
 		return err
@@ -248,8 +350,14 @@ func (i Installer) SetPendingAttempt(attempt string) error {
 	if err != nil {
 		return fmt.Errorf("validate update attempt directory: %w", err)
 	}
-	marker := i.attemptMarkerPath(attempt)
-	consumedMarker := i.consumedAttemptMarkerPath(attempt)
+	marker, err := i.stagingPath(attempt + ".attempt")
+	if err != nil {
+		return err
+	}
+	consumedMarker, err := i.stagingPath(attempt + ".attempt.consumed")
+	if err != nil {
+		return err
+	}
 	for _, path := range []string{marker, consumedMarker} {
 		if err := removeOwnedAttemptMarker(path, directoryOwner); err != nil {
 			return err
@@ -258,13 +366,18 @@ func (i Installer) SetPendingAttempt(attempt string) error {
 	if err := writePrivate(marker, []byte(attempt+"\n")); err != nil {
 		return fmt.Errorf("write service-owned update attempt marker: %w", err)
 	}
-	if err := setFileOwnerToDirectoryOwner(marker, i.directory()); err != nil {
-		_ = os.Remove(marker)
+	updateDir, err := i.directory()
+	if err != nil {
+		_ = removeStagedFile(marker)
+		return err
+	}
+	if err := setFileOwnerToDirectoryOwner(marker, updateDir); err != nil {
+		_ = removeStagedFile(marker)
 		return fmt.Errorf("make update attempt marker service-owned: %w", err)
 	}
 	record.Attempt = attempt
 	if err := writePendingUpdateRecord(files.pending, record); err != nil {
-		_ = os.Remove(marker)
+		_ = removeStagedFile(marker)
 		return err
 	}
 	return nil
@@ -275,6 +388,11 @@ func (i Installer) SetWindowsPendingAttempt(attempt string) error {
 }
 
 func (i Installer) ConsumePendingAttempt() (bool, error) {
+	var err error
+	i, err = i.ResolvePaths()
+	if err != nil {
+		return false, err
+	}
 	current, files, target, err := i.pendingPaths()
 	if err != nil {
 		return false, err
@@ -290,20 +408,30 @@ func (i Installer) ConsumePendingAttempt() (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("validate update attempt directory: %w", err)
 	}
-	marker := i.attemptMarkerPath(record.AttemptedVersion)
-	consumedMarker := i.consumedAttemptMarkerPath(record.AttemptedVersion)
+	marker, err := i.stagingPath(record.AttemptedVersion + ".attempt")
+	if err != nil {
+		return false, err
+	}
+	consumedMarker, err := i.stagingPath(record.AttemptedVersion + ".attempt.consumed")
+	if err != nil {
+		return false, err
+	}
 	if _, err := os.Lstat(consumedMarker); err == nil {
 		return false, nil
 	} else if !os.IsNotExist(err) {
 		return false, fmt.Errorf("inspect consumed update attempt marker: %w", err)
 	}
-	if err := verifyOwnedPrivateFile(marker, directoryOwner); err != nil {
+	markerFile, err := openOwnedStagingFile(marker, directoryOwner)
+	if err != nil {
 		if os.IsNotExist(err) {
 			return false, nil
 		}
 		return false, fmt.Errorf("validate update attempt marker: %w", err)
 	}
-	data, err := os.ReadFile(marker)
+	data, err := io.ReadAll(io.LimitReader(markerFile, 129))
+	if closeErr := markerFile.Close(); err == nil {
+		err = closeErr
+	}
 	if err != nil {
 		return false, fmt.Errorf("read update attempt marker: %w", err)
 	}
@@ -316,7 +444,11 @@ func (i Installer) ConsumePendingAttempt() (bool, error) {
 		}
 		return false, fmt.Errorf("atomically consume update attempt marker: %w", err)
 	}
-	if err := syncDirectory(i.directory()); err != nil {
+	updateDir, err := i.directory()
+	if err != nil {
+		return false, err
+	}
+	if err := syncDirectory(updateDir); err != nil {
 		return false, fmt.Errorf("sync consumed update attempt marker: %w", err)
 	}
 	return true, nil
@@ -326,14 +458,6 @@ func (i Installer) ConsumeWindowsPendingAttempt() (bool, error) {
 	return i.ConsumePendingAttempt()
 }
 
-func (i Installer) attemptMarkerPath(version string) string {
-	return filepath.Join(i.directory(), version+".attempt")
-}
-
-func (i Installer) consumedAttemptMarkerPath(version string) string {
-	return i.attemptMarkerPath(version) + ".consumed"
-}
-
 func removeOwnedAttemptMarker(path, owner string) error {
 	if err := verifyOwnedPrivateFile(path, owner); err != nil {
 		if os.IsNotExist(err) {
@@ -341,7 +465,7 @@ func removeOwnedAttemptMarker(path, owner string) error {
 		}
 		return fmt.Errorf("validate stale Windows update attempt marker: %w", err)
 	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	if err := removeStagedFile(path); err != nil {
 		return fmt.Errorf("remove stale Windows update attempt marker: %w", err)
 	}
 	return nil
@@ -356,12 +480,21 @@ func writePendingUpdateRecord(path string, record pendingUpdateRecord) error {
 }
 
 func (i Installer) RecoverPendingUpdate(attempt string) (PendingUpdateResult, error) {
+	var err error
+	i, err = i.ResolvePaths()
+	if err != nil {
+		return PendingUpdateResult{}, err
+	}
 	current, files, target, err := i.pendingPaths()
 	if err != nil {
 		return PendingUpdateResult{}, err
 	}
 	if _, err := os.Lstat(files.pending); os.IsNotExist(err) {
-		if _, hintErr := os.Lstat(i.pendingHintPath()); hintErr == nil {
+		hintPath, hintPathErr := i.pendingHintPath()
+		if hintPathErr != nil {
+			return PendingUpdateResult{}, hintPathErr
+		}
+		if _, hintErr := os.Lstat(hintPath); hintErr == nil {
 			return PendingUpdateResult{}, errors.New("pending update hint has no protected record")
 		} else if !os.IsNotExist(hintErr) {
 			return PendingUpdateResult{}, fmt.Errorf("inspect pending update hint: %w", hintErr)
@@ -381,6 +514,9 @@ func (i Installer) RecoverPendingUpdate(attempt string) (PendingUpdateResult, er
 	if record.Phase == "" && i.CurrentVersion == record.AttemptedVersion && attempt == record.AttemptedVersion {
 		result.CandidateActive = true
 		return result, nil
+	}
+	if pendingServiceReadOnly(i.StartedElevated) {
+		return result, errors.New("windows service cannot finalize or roll back a pending update")
 	}
 	if record.Phase == "rollback_in_progress" && i.CurrentVersion == record.PreviousVersion {
 		if err := i.completeRollback(files, record); err != nil {
@@ -442,6 +578,11 @@ func (i Installer) MarkUpdateReadyFromConsumedAttempt(version string) error {
 	if version == "" || version != i.CurrentVersion {
 		return errors.New("update readiness does not match the consumed attempt")
 	}
+	var err error
+	i, err = i.ResolvePaths()
+	if err != nil {
+		return err
+	}
 	current, files, target, err := i.pendingPaths()
 	if err != nil {
 		return err
@@ -457,11 +598,18 @@ func (i Installer) MarkUpdateReadyFromConsumedAttempt(version string) error {
 	if err != nil {
 		return fmt.Errorf("validate consumed update attempt directory: %w", err)
 	}
-	marker := i.consumedAttemptMarkerPath(version)
-	if err := verifyOwnedPrivateFile(marker, directoryOwner); err != nil {
+	marker, err := i.stagingPath(version + ".attempt.consumed")
+	if err != nil {
+		return err
+	}
+	markerFile, err := openOwnedStagingFile(marker, directoryOwner)
+	if err != nil {
 		return fmt.Errorf("validate consumed update attempt marker: %w", err)
 	}
-	data, err := os.ReadFile(marker)
+	data, err := io.ReadAll(io.LimitReader(markerFile, 129))
+	if closeErr := markerFile.Close(); err == nil {
+		err = closeErr
+	}
 	if err != nil {
 		return fmt.Errorf("read consumed update attempt marker: %w", err)
 	}
@@ -475,36 +623,46 @@ func (i Installer) writeUpdateReady(version string) error {
 	if !validUpdateVersion(version) {
 		return errors.New("update readiness version is invalid")
 	}
+	var err error
+	i, err = i.ResolvePaths()
+	if err != nil {
+		return err
+	}
 	if _, err := i.ensureUpdateDirectory(false); err != nil {
 		return fmt.Errorf("validate update readiness directory: %w", err)
 	}
-	return writePrivate(i.readyMarkerPath(version), []byte(version+"\n"))
-}
-
-func (i Installer) readyMarkerPath(version string) string {
-	return filepath.Join(i.directory(), version+".ready")
+	path, err := i.stagingPath(version + ".ready")
+	if err != nil {
+		return err
+	}
+	return writePrivate(path, []byte(version+"\n"))
 }
 
 func (i Installer) updateReady(version string) (bool, error) {
+	var err error
+	i, err = i.ResolvePaths()
+	if err != nil {
+		return false, err
+	}
 	directoryOwner, err := i.ensureUpdateDirectory(false)
 	if err != nil {
 		return false, err
 	}
-	path := i.readyMarkerPath(version)
-	info, err := os.Lstat(path)
+	path, err := i.stagingPath(version + ".ready")
+	if err != nil {
+		return false, err
+	}
+	markerFile, err := openOwnedStagingFile(path, directoryOwner)
 	if os.IsNotExist(err) {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("inspect update readiness marker: %w", err)
-	}
-	if !info.Mode().IsRegular() || !stagingFileModeIsPrivate(info) {
-		return false, errors.New("update readiness marker is not a private regular file")
-	}
-	if err := verifyOwnedPrivateFile(path, directoryOwner); err != nil {
 		return false, fmt.Errorf("validate update readiness marker: %w", err)
 	}
-	data, err := os.ReadFile(path)
+	data, err := io.ReadAll(io.LimitReader(markerFile, 129))
+	if closeErr := markerFile.Close(); err == nil {
+		err = closeErr
+	}
 	if err != nil {
 		return false, fmt.Errorf("read update readiness marker: %w", err)
 	}
@@ -514,6 +672,11 @@ func (i Installer) updateReady(version string) (bool, error) {
 func (i Installer) WaitForUpdateReady(ctx context.Context, version string, interval time.Duration) error {
 	if !validUpdateVersion(version) {
 		return errors.New("update readiness version is invalid")
+	}
+	var err error
+	i, err = i.ResolvePaths()
+	if err != nil {
+		return err
 	}
 	if interval <= 0 {
 		interval = 250 * time.Millisecond
@@ -537,8 +700,33 @@ func (i Installer) WaitForUpdateReady(ctx context.Context, version string, inter
 }
 
 func (i Installer) clearPendingUpdate(files *rollbackFiles, version string, finalized bool) error {
+	var err error
+	i, err = i.ResolvePaths()
+	if err != nil {
+		return err
+	}
 	if _, err := i.ensureUpdateDirectory(false); err != nil {
 		return fmt.Errorf("validate update staging directory before cleanup: %w", err)
+	}
+	hintPath, err := i.pendingHintPath()
+	if err != nil {
+		return err
+	}
+	readyPath, err := i.stagingPath(version + ".ready")
+	if err != nil {
+		return err
+	}
+	attemptPath, err := i.stagingPath(version + ".attempt")
+	if err != nil {
+		return err
+	}
+	consumedPath, err := i.stagingPath(version + ".attempt.consumed")
+	if err != nil {
+		return err
+	}
+	updateDir, err := i.directory()
+	if err != nil {
+		return err
 	}
 	if finalized {
 		if err := os.Remove(files.binary); err != nil && !os.IsNotExist(err) {
@@ -558,38 +746,39 @@ func (i Installer) clearPendingUpdate(files *rollbackFiles, version string, fina
 	if err := os.Remove(files.pending); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("remove pending update metadata: %w", err)
 	}
-	if err := os.Remove(i.pendingHintPath()); err != nil && !os.IsNotExist(err) {
+	if err := os.Remove(hintPath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("remove pending update hint: %w", err)
 	}
-	if err := os.Remove(i.readyMarkerPath(version)); err != nil && !os.IsNotExist(err) {
+	if err := removeStagedFile(readyPath); err != nil {
 		return fmt.Errorf("remove update readiness marker: %w", err)
 	}
-	if err := os.Remove(i.attemptMarkerPath(version)); err != nil && !os.IsNotExist(err) {
+	if err := removeStagedFile(attemptPath); err != nil {
 		return fmt.Errorf("remove Windows update attempt marker: %w", err)
 	}
-	if err := os.Remove(i.consumedAttemptMarkerPath(version)); err != nil && !os.IsNotExist(err) {
+	if err := removeStagedFile(consumedPath); err != nil {
 		return fmt.Errorf("remove consumed Windows update attempt marker: %w", err)
 	}
 	if err := syncDirectory(files.dir); err != nil {
 		return fmt.Errorf("sync update installation directory: %w", err)
 	}
-	if err := syncDirectory(i.directory()); err != nil {
+	if err := syncDirectory(updateDir); err != nil {
 		return fmt.Errorf("sync update staging directory: %w", err)
 	}
 	return syncDirectory(i.DataDir)
 }
 
-func (i Installer) rollbackRecoveryEventPath() string {
-	return filepath.Join(i.DataDir, "update-rollback-event.json")
-}
-
-func (i Installer) windowsHelperFailurePath() string {
-	return filepath.Join(i.directory(), "windows-helper-failure.json")
+func (i Installer) rollbackRecoveryEventPath() (string, error) {
+	return i.dataFilePath("update-rollback-event.json")
 }
 
 func (i Installer) WriteWindowsHelperFailure(record WindowsHelperFailure) error {
 	if !validUpdateVersion(record.Version) || record.FailureStage == "" || record.Reason == "" || len(record.Reason) > 2048 {
 		return errors.New("windows helper failure record is invalid")
+	}
+	var err error
+	i, err = i.ResolvePaths()
+	if err != nil {
+		return err
 	}
 	owner, err := i.ensureUpdateDirectory(false)
 	if err != nil {
@@ -599,7 +788,10 @@ func (i Installer) WriteWindowsHelperFailure(record WindowsHelperFailure) error 
 	if err != nil {
 		return fmt.Errorf("encode Windows helper failure: %w", err)
 	}
-	path := i.windowsHelperFailurePath()
+	path, err := i.stagingPath("windows-helper-failure.json")
+	if err != nil {
+		return err
+	}
 	if err := writePrivate(path, append(data, '\n')); err != nil {
 		return fmt.Errorf("persist Windows helper failure: %w", err)
 	}
@@ -611,7 +803,15 @@ func (i Installer) WriteWindowsHelperFailure(record WindowsHelperFailure) error 
 
 func (i Installer) PendingWindowsHelperFailure() (WindowsHelperFailure, bool, error) {
 	var record WindowsHelperFailure
-	path := i.windowsHelperFailurePath()
+	var err error
+	i, err = i.ResolvePaths()
+	if err != nil {
+		return record, false, err
+	}
+	path, err := i.stagingPath("windows-helper-failure.json")
+	if err != nil {
+		return record, false, err
+	}
 	if _, err := os.Lstat(path); os.IsNotExist(err) {
 		return record, false, nil
 	} else if err != nil {
@@ -621,10 +821,14 @@ func (i Installer) PendingWindowsHelperFailure() (WindowsHelperFailure, bool, er
 	if err != nil {
 		return record, false, err
 	}
-	if err := verifyOwnedPrivateFile(path, owner); err != nil {
+	file, err := openOwnedStagingFile(path, owner)
+	if err != nil {
 		return record, false, fmt.Errorf("validate Windows helper failure: %w", err)
 	}
-	data, err := os.ReadFile(path)
+	data, err := io.ReadAll(io.LimitReader(file, 4097))
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
 	if err != nil {
 		return record, false, fmt.Errorf("read Windows helper failure: %w", err)
 	}
@@ -635,11 +839,107 @@ func (i Installer) PendingWindowsHelperFailure() (WindowsHelperFailure, bool, er
 }
 
 func (i Installer) AcknowledgeWindowsHelperFailure() error {
-	err := os.Remove(i.windowsHelperFailurePath())
-	if os.IsNotExist(err) {
-		return nil
+	path, err := i.stagingPath("windows-helper-failure.json")
+	if err != nil {
+		return err
 	}
-	return err
+	return removeStagedFile(path)
+}
+
+func (i Installer) WriteWindowsRollbackNotice(record WindowsRollbackNotice) error {
+	if !validUpdateVersion(record.PreviousVersion) || !validUpdateVersion(record.AttemptedVersion) || record.PreviousVersion == record.AttemptedVersion || strings.TrimSpace(record.FailureStage) == "" || strings.TrimSpace(record.Reason) == "" || len(record.Reason) > 2048 {
+		return errors.New("windows rollback notice is invalid")
+	}
+	var err error
+	i, err = i.ResolvePaths()
+	if err != nil {
+		return err
+	}
+	directoryOwner, err := i.ensureUpdateDirectory(false)
+	if err != nil {
+		return err
+	}
+	path, err := i.stagingPath(record.AttemptedVersion + ".rolled_back")
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		return fmt.Errorf("encode Windows rollback notice: %w", err)
+	}
+	if err := writePrivate(path, append(data, '\n')); err != nil {
+		return fmt.Errorf("persist Windows rollback notice: %w", err)
+	}
+	if err := setFileOwnerToDirectoryOwner(path, filepath.Dir(path)); err != nil {
+		return fmt.Errorf("make Windows rollback notice service-owned: %w", err)
+	}
+	if directoryOwner == "" {
+		return errors.New("windows rollback notice directory owner is unavailable")
+	}
+	return nil
+}
+
+func (i Installer) PendingWindowsRollbackNotices() ([]WindowsRollbackNotice, error) {
+	records := make([]WindowsRollbackNotice, 0)
+	var err error
+	i, err = i.ResolvePaths()
+	if err != nil {
+		return nil, err
+	}
+	owner, err := i.ensureUpdateDirectory(false)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return records, nil
+		}
+		return nil, err
+	}
+	directory, err := i.directory()
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return nil, fmt.Errorf("list Windows rollback notices: %w", err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".rolled_back") {
+			continue
+		}
+		version := strings.TrimSuffix(name, ".rolled_back")
+		if !validUpdateVersion(version) {
+			return nil, errors.New("windows rollback notice filename is invalid")
+		}
+		path := filepath.Join(directory, name)
+		file, err := openOwnedStagingFile(path, owner)
+		if err != nil {
+			return nil, fmt.Errorf("validate Windows rollback notice: %w", err)
+		}
+		data, err := io.ReadAll(io.LimitReader(file, 4097))
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read Windows rollback notice: %w", err)
+		}
+		var record WindowsRollbackNotice
+		if len(data) > 4096 || json.Unmarshal(data, &record) != nil || !validUpdateVersion(record.PreviousVersion) || record.AttemptedVersion != version || strings.TrimSpace(record.FailureStage) == "" || strings.TrimSpace(record.Reason) == "" || len(record.Reason) > 2048 {
+			return nil, errors.New("windows rollback notice is invalid")
+		}
+		records = append(records, record)
+	}
+	return records, nil
+}
+
+func (i Installer) AcknowledgeWindowsRollbackNotice(version string) error {
+	if !validUpdateVersion(version) {
+		return errors.New("windows rollback notice version is invalid")
+	}
+	path, err := i.stagingPath(version + ".rolled_back")
+	if err != nil {
+		return err
+	}
+	return removeStagedFile(path)
 }
 
 func (i Installer) writeRollbackRecoveryEvent(record rollbackRecoveryRecord) error {
@@ -647,10 +947,18 @@ func (i Installer) writeRollbackRecoveryEvent(record rollbackRecoveryRecord) err
 	if err != nil {
 		return fmt.Errorf("encode rollback event: %w", err)
 	}
-	if err := writePrivate(i.rollbackRecoveryEventPath(), append(data, '\n')); err != nil {
+	path, err := i.rollbackRecoveryEventPath()
+	if err != nil {
+		return err
+	}
+	if err := writePrivate(path, append(data, '\n')); err != nil {
 		return fmt.Errorf("persist rollback event: %w", err)
 	}
-	if err := setFileOwnerToDirectoryOwner(i.rollbackRecoveryEventPath(), i.DataDir); err != nil {
+	dataDir, err := i.dataDirectory()
+	if err != nil {
+		return err
+	}
+	if err := setFileOwnerToDirectoryOwner(path, dataDir); err != nil {
 		return fmt.Errorf("make rollback event available to the service account: %w", err)
 	}
 	return nil
@@ -658,22 +966,24 @@ func (i Installer) writeRollbackRecoveryEvent(record rollbackRecoveryRecord) err
 
 func (i Installer) PendingRollbackEvent() (rollbackRecoveryRecord, bool, error) {
 	var record rollbackRecoveryRecord
-	path := i.rollbackRecoveryEventPath()
-	if _, err := os.Lstat(path); os.IsNotExist(err) {
-		return record, false, nil
-	} else if err != nil {
-		return rollbackRecoveryRecord{}, false, fmt.Errorf("inspect rollback event: %w", err)
+	path, err := i.rollbackRecoveryEventPath()
+	if err != nil {
+		return record, false, err
 	}
-	owner, err := ownerOfPath(i.DataDir)
+	owner, err := ownerOfPath(filepath.Dir(path))
 	if err != nil {
 		return rollbackRecoveryRecord{}, false, fmt.Errorf("inspect rollback event owner: %w", err)
 	}
-	if err := verifyOwnedPrivateFile(path, owner); err != nil {
-		return rollbackRecoveryRecord{}, false, fmt.Errorf("validate rollback event file: %w", err)
-	}
-	data, err := os.ReadFile(path)
+	file, err := openOwnedStagingFile(path, owner)
 	if os.IsNotExist(err) {
 		return record, false, nil
+	}
+	if err != nil {
+		return rollbackRecoveryRecord{}, false, fmt.Errorf("validate rollback event file: %w", err)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, 4097))
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
 	}
 	if err != nil {
 		return record, false, fmt.Errorf("read rollback event: %w", err)
@@ -688,7 +998,11 @@ func (i Installer) PendingRollbackEvent() (rollbackRecoveryRecord, bool, error) 
 }
 
 func (i Installer) AcknowledgeRollbackEvent() error {
-	err := os.Remove(i.rollbackRecoveryEventPath())
+	path, err := i.rollbackRecoveryEventPath()
+	if err != nil {
+		return err
+	}
+	err = os.Remove(path)
 	if os.IsNotExist(err) {
 		return nil
 	}

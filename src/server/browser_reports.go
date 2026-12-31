@@ -115,7 +115,7 @@ func sampleCSPViolations(violations []sanitizedCSPViolation, sampleRate float64,
 }
 
 func browserReportRateLimitIdentity(clientIP string) string {
-	return "browser-report-ip:" + clientIP
+	return "ip:" + clientIP
 }
 
 func validBrowserReportPayload(name string, payload json.RawMessage, mediaType string) bool {

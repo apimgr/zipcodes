@@ -60,6 +60,49 @@ func TestRunNowMarksTaskContextAsManual(t *testing.T) {
 	}
 }
 
+func TestDueOccurrenceWhileTaskIsInFlightIsRecordedOnceAndAdvanced(t *testing.T) {
+	s := New()
+	skipped := make(chan time.Time, 2)
+	s.SetSkippedRunHandlerContext(func(_ context.Context, name string, at time.Time) error {
+		if name != "overlap" {
+			t.Errorf("skipped task name = %q, want overlap", name)
+		}
+		skipped <- at
+		return nil
+	})
+	s.AddTaskScheduleContext("overlap", time.Minute, time.Now().Add(-time.Second), func(after time.Time) time.Time {
+		return after.Add(time.Minute)
+	}, time.Minute, func(context.Context) error {
+		t.Fatal("overlapping occurrence started another task run")
+		return nil
+	})
+	s.mu.Lock()
+	s.inFlight["overlap"] = true
+	firstDue := s.tasks["overlap"].NextRun
+	s.mu.Unlock()
+	s.runDueTasks()
+	select {
+	case got := <-skipped:
+		if !got.Equal(firstDue) {
+			t.Fatalf("skipped occurrence = %s, want %s", got, firstDue)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("overlapping due occurrence was not recorded")
+	}
+	s.runDueTasks()
+	select {
+	case got := <-skipped:
+		t.Fatalf("same occurrence was recorded more than once: %s", got)
+	case <-time.After(20 * time.Millisecond):
+	}
+	s.mu.RLock()
+	next := s.tasks["overlap"].overlapNextRun
+	s.mu.RUnlock()
+	if !next.After(time.Now()) {
+		t.Fatalf("next occurrence was not advanced: %s", next)
+	}
+}
+
 func TestGetTasksReturnsNamesInStableOrder(t *testing.T) {
 	s := New()
 	s.AddTask("zeta", time.Hour, func() error { return nil })

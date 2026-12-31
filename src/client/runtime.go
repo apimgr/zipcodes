@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/apimgr/zipcodes/src/common/i18n"
+	"github.com/apimgr/zipcodes/src/config"
 	"github.com/apimgr/zipcodes/src/logging"
 	"golang.org/x/term"
 )
@@ -203,13 +204,17 @@ func applyClientEnvironment(cfg *cliConfig, languages ...string) error {
 			*value = candidate
 		}
 	}
-	language := resolveClientLanguage("", cfg.Lang)
+	language := resolveClientLanguage("", configuredClientLanguage(cfg))
 	if len(languages) > 0 {
-		language = resolveClientLanguage(languages[0], cfg.Lang)
+		language = resolveClientLanguage(languages[0], configuredClientLanguage(cfg))
 	}
 	copyString("ZIPCODES_SERVER_TIMEOUT", &cfg.Server.Timeout)
 	copyString("ZIPCODES_OUTPUT_FORMAT", &cfg.Output.Format)
 	copyString("ZIPCODES_OUTPUT_COLOR", &cfg.Output.Color)
+	if candidate := strings.TrimSpace(os.Getenv("ZIPCODES_OUTPUT_EMOJI")); candidate != "" {
+		value := config.ParseBoolOrDefault("ZIPCODES_OUTPUT_EMOJI", candidate, cfg.Output.Emoji != nil && *cfg.Output.Emoji)
+		cfg.Output.Emoji = &value
+	}
 	if cfg.Output.Pager != "auto" && cfg.Output.Pager != "always" && cfg.Output.Pager != "never" {
 		return errors.New(i18n.T(language, "client.messages.invalid_pager", nil))
 	}

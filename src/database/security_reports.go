@@ -13,6 +13,108 @@ import (
 	"time"
 )
 
+func (db *DB) ensureSecurityReportIDWindow(ctx context.Context) error {
+	rows, err := db.conn.QueryContext(ctx, `PRAGMA table_info(security_reports)`)
+	if err != nil {
+		return err
+	}
+	hasWindow, required := false, false
+	for rows.Next() {
+		var position, notNull, primary int
+		var name, columnType string
+		var defaultValue any
+		if err := rows.Scan(&position, &name, &columnType, &notNull, &defaultValue, &primary); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if name == "id_window" {
+			hasWindow = true
+			required = notNull != 0
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if hasWindow && required {
+		return nil
+	}
+	return db.conn.Transaction(ctx, migrationDatabaseOperationTimeout, func(tx *instrumentedTx) error {
+		if !hasWindow {
+			if _, err := tx.ExecContext(ctx, `ALTER TABLE security_reports ADD COLUMN id_window BIGINT`); err != nil {
+				return fmt.Errorf("add security_reports.id_window: %w", err)
+			}
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT tracking_id, created_at FROM security_reports WHERE id_window IS NULL`)
+		if err != nil {
+			return fmt.Errorf("read security report creation times for id_window: %w", err)
+		}
+		type pendingWindow struct {
+			trackingID string
+			window     int64
+		}
+		updates := make([]pendingWindow, 0)
+		for rows.Next() {
+			var trackingID string
+			var rawCreatedAt any
+			if err := rows.Scan(&trackingID, &rawCreatedAt); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			createdAt, err := parseSecurityReportCreationTime(rawCreatedAt)
+			if err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("parse security report created_at for %s: %w", trackingID, err)
+			}
+			seconds := createdAt.Unix()
+			window := seconds / 172800
+			if seconds < 0 && seconds%172800 != 0 {
+				window--
+			}
+			updates = append(updates, pendingWindow{trackingID: trackingID, window: window})
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		for _, update := range updates {
+			if _, err := tx.ExecContext(ctx, `UPDATE security_reports SET id_window=? WHERE tracking_id=? AND id_window IS NULL`, update.window, update.trackingID); err != nil {
+				return fmt.Errorf("backfill security_reports.id_window for %s: %w", update.trackingID, err)
+			}
+		}
+		return nil
+	})
+}
+
+func parseSecurityReportCreationTime(value any) (time.Time, error) {
+	if timestamp, ok := value.(time.Time); ok {
+		return timestamp.UTC(), nil
+	}
+	var text string
+	switch typed := value.(type) {
+	case string:
+		text = typed
+	case []byte:
+		text = string(typed)
+	case int64:
+		return time.Unix(typed, 0).UTC(), nil
+	default:
+		return time.Time{}, fmt.Errorf("unsupported timestamp type %T", value)
+	}
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05.999999999", "2006-01-02 15:04:05", "2006-01-02"} {
+		if parsed, err := time.ParseInLocation(layout, text, time.UTC); err == nil {
+			return parsed.UTC(), nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("unsupported UTC timestamp %q", text)
+}
+
 type SecurityStatus struct {
 	Status         string
 	Comment        string

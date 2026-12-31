@@ -127,9 +127,10 @@ jobs:
       - name: Run tests with coverage
         env:
           CONTEXT_REPOSITORY_OWNER: ${{ github.repository_owner }}
+          CTX_INTERNAL_NAME: ${{ env.INTERNAL_NAME }}
         run: |
-          mkdir -p "${TMPDIR:-$HOME/.local/tmp}/${CONTEXT_REPOSITORY_OWNER}/${{ env.INTERNAL_NAME }}/runs"
-          COVDIR=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/${CONTEXT_REPOSITORY_OWNER}/${{ env.INTERNAL_NAME }}/runs/${{ env.INTERNAL_NAME }}-XXXXXX")
+          mkdir -p "${TMPDIR:-$HOME/.local/tmp}/${CONTEXT_REPOSITORY_OWNER}/$CTX_INTERNAL_NAME/runs"
+          COVDIR=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/${CONTEXT_REPOSITORY_OWNER}/$CTX_INTERNAL_NAME/runs/$CTX_INTERNAL_NAME-XXXXXX")
           echo "COVDIR=$COVDIR" >> "$GITHUB_ENV"
           mkdir -p "$COVDIR/data"
           TMPDIR="$COVDIR" go test -cover ./... -args -test.gocoverdir="$COVDIR/data"
@@ -146,16 +147,9 @@ jobs:
   database-compatibility:
     if: github.event_name == 'schedule' && github.event.schedule == '0 6 1 1,4,7,10 *'
     runs-on: ubuntu-26.04
-    env:
-      ZIPCODES_TEST_LIBSQL_URL: ${{ secrets.ZIPCODES_TEST_LIBSQL_URL }}
-      ZIPCODES_TEST_LIBSQL_TOKEN: ${{ secrets.ZIPCODES_TEST_LIBSQL_TOKEN }}
-      ZIPCODES_TEST_POSTGRES_URL: ${{ secrets.ZIPCODES_TEST_POSTGRES_URL }}
-      ZIPCODES_TEST_MYSQL_URL: ${{ secrets.ZIPCODES_TEST_MYSQL_URL }}
-      ZIPCODES_TEST_MARIADB_URL: ${{ secrets.ZIPCODES_TEST_MARIADB_URL }}
-      ZIPCODES_TEST_MSSQL_URL: ${{ secrets.ZIPCODES_TEST_MSSQL_URL }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - name: Run remote database timestamp compatibility suite
+      - name: Run disposable database timestamp compatibility suite
         run: ./tests/database_compatibility.sh
 
   build:

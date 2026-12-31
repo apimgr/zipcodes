@@ -311,7 +311,7 @@ func applyMirrorJournalRow(ctx context.Context, tx *sql.Tx, table string, schema
 
 func (db *instrumentedSQLDB) initializeMirrorJournal(ctx context.Context) error {
 	statements := []string{
-		`CREATE TABLE IF NOT EXISTS mirror_control (id INTEGER PRIMARY KEY CHECK (id = 1), degraded INTEGER NOT NULL DEFAULT 0 CHECK (degraded IN (0, 1)), reconciling INTEGER NOT NULL DEFAULT 0 CHECK (reconciling IN (0, 1)), conflict_count INTEGER NOT NULL DEFAULT 0, replayed_count INTEGER NOT NULL DEFAULT 0, degraded_since TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE IF NOT EXISTS mirror_control (id INTEGER PRIMARY KEY CHECK (id = 1), degraded INTEGER NOT NULL DEFAULT 0 CHECK (degraded IN (0, 1)), dirty INTEGER NOT NULL DEFAULT 0 CHECK (dirty IN (0, 1)), reconciling INTEGER NOT NULL DEFAULT 0 CHECK (reconciling IN (0, 1)), conflict_count INTEGER NOT NULL DEFAULT 0, replayed_count INTEGER NOT NULL DEFAULT 0, degraded_since TEXT NOT NULL DEFAULT '')`,
 		`INSERT INTO mirror_control(id, degraded) VALUES(1, 0) ON CONFLICT(id) DO NOTHING`,
 		`CREATE TABLE IF NOT EXISTS mirror_journal (seq INTEGER PRIMARY KEY AUTOINCREMENT, table_name TEXT NOT NULL, row_key TEXT NOT NULL, op TEXT NOT NULL CHECK (op IN ('insert', 'update', 'delete')), row_data TEXT, base_updated_at TEXT, base_row TEXT, written_at TEXT NOT NULL)`,
 	}
@@ -321,6 +321,7 @@ func (db *instrumentedSQLDB) initializeMirrorJournal(ctx context.Context) error 
 		}
 	}
 	for _, column := range []struct{ name, ddl string }{
+		{"dirty", `ALTER TABLE mirror_control ADD COLUMN dirty INTEGER NOT NULL DEFAULT 0 CHECK (dirty IN (0, 1))`},
 		{"reconciling", `ALTER TABLE mirror_control ADD COLUMN reconciling INTEGER NOT NULL DEFAULT 0 CHECK (reconciling IN (0, 1))`},
 		{"conflict_count", `ALTER TABLE mirror_control ADD COLUMN conflict_count INTEGER NOT NULL DEFAULT 0`},
 		{"replayed_count", `ALTER TABLE mirror_control ADD COLUMN replayed_count INTEGER NOT NULL DEFAULT 0`},
@@ -366,6 +367,31 @@ func (db *instrumentedSQLDB) mirrorControl(ctx context.Context) (degraded bool, 
 		return false, 0, fmt.Errorf("read mirror journal: %w", err)
 	}
 	return degraded, pending, nil
+}
+
+func (db *instrumentedSQLDB) loadMirrorState(ctx context.Context) error {
+	var degraded, dirty int
+	var since string
+	if err := db.cacheWriteDB.QueryRowContext(ctx, `SELECT degraded,dirty,degraded_since FROM mirror_control WHERE id=1`).Scan(&degraded, &dirty, &since); err != nil {
+		return fmt.Errorf("read mirror state: %w", err)
+	}
+	markerDirty, err := mirrorDirtyMarker(db.cacheDirtyMarkerPath)
+	if err != nil {
+		return fmt.Errorf("read database mirror dirty marker: %w", err)
+	}
+	degradedSince, _ := time.Parse(time.RFC3339Nano, since)
+	db.cacheMu.Lock()
+	db.degraded = degraded == 1
+	db.cacheDirty = dirty == 1 || markerDirty
+	if db.cacheDirty {
+		db.cacheDirtyGeneration++
+	}
+	if db.degraded {
+		db.mirrorDegradedSince = degradedSince
+		db.mirrorDegradationPending = &MirrorDegradation{Since: degradedSince, Cause: errors.New("remote database is unreachable")}
+	}
+	db.cacheMu.Unlock()
+	return nil
 }
 
 func (db *instrumentedSQLDB) setMirrorDegraded(ctx context.Context, degraded bool) error {

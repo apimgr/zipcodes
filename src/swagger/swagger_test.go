@@ -16,7 +16,7 @@ func TestServedOpenAPISpecUsesEmbeddedSupersetAndRequestURL(t *testing.T) {
 		return "https://example.test" + path
 	}
 	cfg := config.DefaultConfig()
-	cfg.Server.Healthz.Root.Enabled = true
+	cfg.Server.Healthz.RootAlias = true
 	specification, err := ServedOpenAPISpec(request, "/api/v2", buildURL, true, cfg)
 	if err != nil {
 		t.Fatal(err)

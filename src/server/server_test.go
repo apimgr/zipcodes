@@ -120,7 +120,7 @@ func TestSecurityHeadersMatchConfiguredReportingAndBrowserPolicy(t *testing.T) {
 			t.Errorf("Permissions-Policy missing %q: %s", required, header.Get("Permissions-Policy"))
 		}
 	}
-	if got := header.Get("Reporting-Endpoints"); !strings.Contains(got, `default="https://zipcodes.example.test/api/v1/server/reports/default"`) || !strings.Contains(got, `nel="https://zipcodes.example.test/api/v1/server/reports/nel"`) {
+	if got := header.Get("Reporting-Endpoints"); !strings.Contains(got, `default="https://zipcodes.example.test:8080/api/v1/server/reports/default"`) || !strings.Contains(got, `nel="https://zipcodes.example.test:8080/api/v1/server/reports/nel"`) {
 		t.Errorf("Reporting-Endpoints = %q", got)
 	}
 	if got := header.Get("Report-To"); !strings.Contains(got, `"group":"default"`) || !strings.Contains(got, `"group":"nel"`) {
@@ -143,6 +143,44 @@ func TestSecurityHeadersMatchConfiguredReportingAndBrowserPolicy(t *testing.T) {
 	}
 }
 
+func TestOriginAgentClusterCannotBeDisabledByLegacySetting(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "server.yml")
+	legacy := []byte("web:\n  headers:\n    origin_agent_cluster: false\n")
+	if err := os.WriteFile(configPath, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodGet, "https://zipcodes.example.test/", nil)
+	response := httptest.NewRecorder()
+	ApplySecurityHeaders(response, request, cfg, "v1")
+	if got := response.Header().Get("Origin-Agent-Cluster"); got != "?1" {
+		t.Fatalf("Origin-Agent-Cluster = %q, want unconditional ?1", got)
+	}
+}
+
+func TestReportingEndpointsAndCSPUseTrustedProxyBasePath(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Web.CSP.ReportsEnabled = true
+	request := httptest.NewRequest(http.MethodGet, "https://zipcodes.example.test/tenant/", nil)
+	request.TLS = &tls.ConnectionState{}
+	request.Header.Set("X-Forwarded-Prefix", "/tenant")
+	request = request.WithContext(context.WithValue(request.Context(), trustedPeerKey{}, true))
+	response := httptest.NewRecorder()
+	ApplySecurityHeaders(response, request, cfg, "v1")
+
+	for _, header := range []string{"Reporting-Endpoints", "Report-To"} {
+		if got := response.Header().Get(header); !strings.Contains(got, "/tenant/api/v1/server/reports/default") || !strings.Contains(got, "/tenant/api/v1/server/reports/nel") {
+			t.Errorf("%s did not include the trusted proxy base path: %q", header, got)
+		}
+	}
+	if got := response.Header().Get("Content-Security-Policy"); !strings.Contains(got, "report-uri /tenant/api/v1/server/reports/csp") {
+		t.Errorf("CSP report-uri did not include the trusted proxy base path: %q", got)
+	}
+}
+
 func TestCSPAutoDetectsDOMAINHostsForNavigationDirectives(t *testing.T) {
 	t.Setenv("DOMAIN", "zipcodes.example.test,api.zipcodes.example.test")
 	server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
@@ -159,6 +197,31 @@ func TestCSPAutoDetectsDOMAINHostsForNavigationDirectives(t *testing.T) {
 				t.Errorf("DOMAIN origin %q missing from CSP %s: %s", origin, directive, policy)
 			}
 		}
+	}
+}
+
+func TestCaptchaCSPSourcesAreScopedToContactPage(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.Pages.Contact.Captcha = "hcaptcha"
+
+	for _, test := range []struct {
+		path string
+		want bool
+	}{
+		{path: "/server/contact", want: true},
+		{path: "/server/about", want: false},
+		{path: "/api/v1/server/contact", want: false},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, test.path, nil)
+			response := httptest.NewRecorder()
+			ApplySecurityHeaders(response, request, cfg, "v1")
+			policy := response.Header().Get("Content-Security-Policy")
+			got := strings.Contains(policy, "hcaptcha.com")
+			if got != test.want {
+				t.Fatalf("CSP hCaptcha source presence = %t, want %t: %s", got, test.want, policy)
+			}
+		})
 	}
 }
 
@@ -1771,6 +1834,29 @@ func TestMetricsEndpointsRequireDistinctServiceTokens(t *testing.T) {
 		if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || payload["ok"] != false || payload["error"] != "BAD_REQUEST" || strings.Contains(response.Body.String(), secrets.Prometheus.Token) {
 			t.Fatalf("query-string token error envelope for %s = %#v, decode error = %v", path, payload, err)
 		}
+	}
+}
+
+func TestMetricsRejectQueryTokenWhenUnauthenticatedAccessIsEnabled(t *testing.T) {
+	server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
+		cfg.Server.Metrics.Auth.AllowUnauthenticated = true
+	})
+
+	request := httptest.NewRequest(http.MethodGet, "/server/metrics?token=private-value", nil)
+	response := httptest.NewRecorder()
+	server.Router().ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("query-token response = %d, want %d", response.Code, http.StatusBadRequest)
+	}
+	if strings.Contains(response.Body.String(), "private-value") {
+		t.Fatal("query-token response exposed the rejected token")
+	}
+
+	request = httptest.NewRequest(http.MethodGet, "/server/metrics", nil)
+	response = httptest.NewRecorder()
+	server.Router().ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("firewalled metrics response = %d, want %d", response.Code, http.StatusOK)
 	}
 }
 
@@ -3388,7 +3474,7 @@ func TestHealthDatabaseFailure(t *testing.T) {
 }
 
 func TestHealthReportsShutdownAcrossNegotiatedFormats(t *testing.T) {
-	server, _ := newTestServer(t, func(cfg *config.ServerConfig) { cfg.Server.Healthz.Root.Enabled = true })
+	server, _ := newTestServer(t, func(cfg *config.ServerConfig) { cfg.Server.Healthz.RootAlias = true })
 	server.BeginShutdown()
 	for _, tc := range []struct {
 		name, path, accept, userAgent, contentType, body string
@@ -3444,7 +3530,7 @@ func TestHealthReportsEffectiveModeAndDebugState(t *testing.T) {
 }
 
 func TestHealthRootAliasIsConfigurableAndUsesTheFrontendHandler(t *testing.T) {
-	server, _ := newTestServer(t, func(cfg *config.ServerConfig) { cfg.Server.Healthz.Root.Enabled = true })
+	server, _ := newTestServer(t, func(cfg *config.ServerConfig) { cfg.Server.Healthz.RootAlias = true })
 	for _, path := range []string{"/server/healthz", "/healthz"} {
 		request := httptest.NewRequest(http.MethodGet, path, nil)
 		request.Header.Set("Accept", "application/json")
@@ -3577,6 +3663,47 @@ func TestHealthRefreshCachesFailuresAndHTTPReadsDoNotRunChecks(t *testing.T) {
 		if check.Key == "fixture_probe" && check.Status != "ok" {
 			t.Fatalf("refreshed dataset status = %q, want ok", check.Status)
 		}
+	}
+}
+
+func TestHealthResponseUsesOneSnapshotUntilRefresh(t *testing.T) {
+	server, _ := newTestServer(t)
+	server.RefreshHealth()
+	getHealth := func() []byte {
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
+		request.Header.Set("Accept", "application/json")
+		response := httptest.NewRecorder()
+		server.Router().ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("health response status = %d: %s", response.Code, response.Body.String())
+		}
+		return response.Body.Bytes()
+	}
+	first := getHealth()
+	server.healthStats.mu.Lock()
+	server.healthStats.total += 7
+	server.healthStats.hourly[time.Now().Unix()/3600] += 7
+	server.healthStats.active += 3
+	server.healthStats.mu.Unlock()
+	second := getHealth()
+	var firstResponse, secondResponse healthResponse
+	if err := json.Unmarshal(first, &firstResponse); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(second, &secondResponse); err != nil {
+		t.Fatal(err)
+	}
+	if secondResponse.Stats.ActiveConns != firstResponse.Stats.ActiveConns+3 {
+		t.Fatalf("active connections did not sample per response: first=%d second=%d", firstResponse.Stats.ActiveConns, secondResponse.Stats.ActiveConns)
+	}
+	firstResponse.Stats.ActiveConns = secondResponse.Stats.ActiveConns
+	if !reflect.DeepEqual(firstResponse, secondResponse) {
+		t.Fatalf("health fields other than active connections changed before refresh:\nfirst: %s\nsecond: %s", first, second)
+	}
+	server.RefreshHealth()
+	third := getHealth()
+	if bytes.Equal(first, third) || !bytes.Contains(third, []byte(`"requests_total": 7`)) || !bytes.Contains(third, []byte(`"active_connections": 4`)) {
+		t.Fatalf("health response did not change to the refreshed snapshot: %s", third)
 	}
 }
 
@@ -3827,13 +3954,15 @@ func TestHealthAPITextShowsPendingRestartFlagInCanonicalPosition(t *testing.T) {
 
 func TestHealthStatusPrecedence(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		configure func(*testing.T, *Server)
-		want      string
+		name            string
+		configure       func(*testing.T, *Server)
+		want            string
+		wantCheck       string
+		wantCheckStatus string
 	}{
 		{name: "healthy", want: "healthy"},
-		{name: "noncritical cache error is degraded", want: "degraded", configure: func(_ *testing.T, server *Server) { server.healthData.Cache = "error" }},
-		{name: "unavailable overlay is degraded", want: "degraded", configure: func(_ *testing.T, server *Server) { server.SetTorState(true, "unavailable", "") }},
+		{name: "noncritical cache error is degraded", want: "degraded", wantCheck: "cache", wantCheckStatus: "error", configure: func(_ *testing.T, server *Server) { server.healthData.Cache = "error" }},
+		{name: "unavailable overlay is degraded", want: "degraded", wantCheck: "tor", wantCheckStatus: "degraded", configure: func(_ *testing.T, server *Server) { server.SetTorState(true, "unavailable", "") }},
 		{name: "restart required", want: "restart_required", configure: func(t *testing.T, server *Server) {
 			path := filepath.Join(t.TempDir(), "server.yml")
 			if err := os.WriteFile(path, []byte("server:\n  api_version: v1\n  port: 8080\n"), 0o600); err != nil {
@@ -3848,7 +3977,7 @@ func TestHealthStatusPrecedence(t *testing.T) {
 			}
 			server.SetConfigReloadManager(manager)
 		}},
-		{name: "unhealthy wins over degraded and restart", want: "unhealthy", configure: func(t *testing.T, server *Server) {
+		{name: "unhealthy wins over degraded and restart", want: "unhealthy", wantCheck: "database", wantCheckStatus: "error", configure: func(t *testing.T, server *Server) {
 			server.healthData.Database = "error"
 			server.healthData.Cache = "error"
 			path := filepath.Join(t.TempDir(), "server.yml")
@@ -3866,7 +3995,10 @@ func TestHealthStatusPrecedence(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server, _ := newTestServer(t)
+			server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
+				cfg.Tor.Enabled = false
+				cfg.I2P.Enabled = false
+			})
 			server.healthDataMu.Lock()
 			server.healthData = healthProbeSnapshot{Database: "ok", Cache: "ok", Disk: "ok", Scheduler: "ok", Stats: map[string]interface{}{"total_zipcodes": 90210, "total_states": 50}, Datasets: []healthCheckResult{{Key: "data_zipcodes", Status: "ok", Critical: true}}}
 			server.healthDataMu.Unlock()
@@ -3876,6 +4008,31 @@ func TestHealthStatusPrecedence(t *testing.T) {
 			response, _ := server.computeHealthResponse()
 			if response.Status != tc.want {
 				t.Fatalf("health status = %q, want %q", response.Status, tc.want)
+			}
+			if tc.want == "healthy" {
+				if response.Checks.Database != "ok" || response.Checks.Cache != "ok" || response.Checks.Disk != "ok" || response.Checks.Scheduler != "ok" || response.Checks.Zipcodes != "ok" {
+					t.Fatalf("healthy response has non-ready core checks: %+v", response.Checks)
+				}
+				if response.Features.Tor.Enabled && (response.Features.Tor.Status != "healthy" || response.Checks.Tor != "ok") {
+					t.Fatalf("healthy response has non-ready enabled Tor: feature=%+v check=%q", response.Features.Tor, response.Checks.Tor)
+				}
+				if response.Features.I2P.Enabled && (response.Features.I2P.Status != "healthy" || response.Checks.I2P != "ok") {
+					t.Fatalf("healthy response has non-ready enabled I2P: feature=%+v check=%q", response.Features.I2P, response.Checks.I2P)
+				}
+			}
+			if tc.wantCheck != "" {
+				var got string
+				switch tc.wantCheck {
+				case "cache":
+					got = response.Checks.Cache
+				case "database":
+					got = response.Checks.Database
+				case "tor":
+					got = response.Checks.Tor
+				}
+				if got != tc.wantCheckStatus {
+					t.Fatalf("health check %q = %q, want %q", tc.wantCheck, got, tc.wantCheckStatus)
+				}
 			}
 		})
 	}
@@ -4445,7 +4602,7 @@ func TestPublicOfflineCacheHeadersCarryRenderedVariants(t *testing.T) {
 		t.Fatalf("eligible public page = %d, offline marker %q", response.Code, response.Header().Get("X-Offline-Cache"))
 	}
 	variant := response.Header().Get("X-Offline-Variant")
-	if variant != "light.fr.s1e1p1a0c0g0" {
+	if variant != "light.fr.s1e1p1a0c0g0d0" {
 		t.Fatalf("offline render variants = %#v", response.Header())
 	}
 	if vary := strings.Join(response.Header().Values("Vary"), ","); !strings.Contains(vary, "Cookie") || !strings.Contains(vary, "Accept-Language") {
@@ -4516,8 +4673,8 @@ func TestDocumentationPagesUseConfiguredVersionAndBasePath(t *testing.T) {
 
 func TestAutoDiscoverExposesOnlyOptedInOverlayAddresses(t *testing.T) {
 	server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
-		cfg.Tor.Expose = true
-		cfg.I2P.Expose = true
+		cfg.Tor.PublishAddress = true
+		cfg.I2P.PublishAddress = true
 		cfg.Server.Branding.Title = "Custom public title"
 	})
 	server.SetTorState(true, "healthy", strings.Repeat("a", 56)+".onion")
@@ -4637,7 +4794,7 @@ func TestTorRequestUsesOnionURLsAndSecureCookies(t *testing.T) {
 	t.Setenv("DOMAIN", "")
 	server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
 		cfg.Server.FQDN = "clearnet.example.test"
-		cfg.Tor.Expose = true
+		cfg.Tor.PublishAddress = true
 		cfg.Tor.ContactEmail = "onion@example.test"
 		cfg.Server.Contact.Security.Email = "clearnet@example.test"
 	})
@@ -4777,7 +4934,7 @@ func TestI2PContactResponsesOmitEveryProjectEmail(t *testing.T) {
 func TestRateLimitCannotBeDisabledByConfig(t *testing.T) {
 	srv, db := newTestServer(t)
 	configPath := filepath.Join(srv.configDir, "server.yml")
-	legacyConfig := "server:\n  rate_limit:\n    enabled: false\n    read:\n      requests: 1\n      window: 60\n    global_burst: 0\n"
+	legacyConfig := "server:\n  template_version: \"" + config.TemplateVersion + "\"\nlimit:\n  rate:\n    enabled: false\n    read:\n      requests: 1\n      window: 60\n    global_burst: 0\n"
 	if err := os.WriteFile(configPath, []byte(legacyConfig), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -5093,6 +5250,7 @@ func TestInvalidOperatorTokenFailsClosedAndDegradesHealth(t *testing.T) {
 		cfg.Secrets.Server.Token = "adm_invalid"
 		cfg.Secrets.InvalidToken = true
 		cfg.Secrets.Unavailable = true
+		cfg.Runtime.ConfigurationDegraded = true
 	})
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/server/auth/check", nil)
 	request.Header.Set("Authorization", "Bearer adm_invalid")

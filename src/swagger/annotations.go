@@ -6,14 +6,14 @@ import (
 	"strings"
 
 	"github.com/apimgr/zipcodes/src/config"
-	"github.com/apimgr/zipcodes/src/routes"
+	"github.com/apimgr/zipcodes/src/route"
 )
 
 // addRouterOperations derives the OpenAPI operation set from the registered
 // API routes. Detailed operations above remain authoritative for request and
 // response shapes; this fills in route registrations that would otherwise drift
 // out of the published API contract.
-func addRouterOperations(paths map[string]interface{}, definitions []routes.Definition, request *http.Request, buildURL func(*http.Request, string) string) error {
+func addRouterOperations(paths map[string]interface{}, definitions []route.Definition, request *http.Request, buildURL func(*http.Request, string) string) error {
 	for _, definition := range definitions {
 		method := strings.ToLower(definition.Method)
 		if !isOpenAPIMethod(method) || definition.Internal || definition.Auth == "operator" || definition.Auth == "service" {
@@ -64,7 +64,7 @@ func addRouterOperations(paths map[string]interface{}, definitions []routes.Defi
 	return nil
 }
 
-func completeResponseSchemas(paths map[string]interface{}, definitions []routes.Definition, request *http.Request, buildURL func(*http.Request, string) string) {
+func completeResponseSchemas(paths map[string]interface{}, definitions []route.Definition, request *http.Request, buildURL func(*http.Request, string) string) {
 	for _, definition := range definitions {
 		method := strings.ToLower(definition.Method)
 		path, _, ok := openAPIPathForRoute(definition.Path, request, buildURL)
@@ -110,36 +110,36 @@ func completeTextRouteSchemas(paths map[string]interface{}) {
 		if !strings.HasSuffix(path, ".txt") {
 			continue
 		}
-	item, ok := rawItem.(map[string]interface{})
+		item, ok := rawItem.(map[string]interface{})
 		if !ok {
 			continue
 		}
-	for method, rawOperation := range item {
-		if !isOpenAPIMethod(method) {
-			continue
-		}
-		operation, ok := rawOperation.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		responses, ok := operation["responses"].(map[string]interface{})
-		if !ok {
-			continue
-		}
-		for code, rawResponse := range responses {
-			status, err := strconv.Atoi(code)
-			if err != nil || status == http.StatusNoContent || status == http.StatusNotModified {
+		for method, rawOperation := range item {
+			if !isOpenAPIMethod(method) {
 				continue
 			}
-			response, ok := responseMap(rawResponse)
+			operation, ok := rawOperation.(map[string]interface{})
 			if !ok {
 				continue
 			}
-			response["content"] = map[string]interface{}{"text/plain": map[string]interface{}{"schema": map[string]interface{}{"type": "string"}}}
-			responses[code] = response
+			responses, ok := operation["responses"].(map[string]interface{})
+			if !ok {
+				continue
+			}
+			for code, rawResponse := range responses {
+				status, err := strconv.Atoi(code)
+				if err != nil || status == http.StatusNoContent || status == http.StatusNotModified {
+					continue
+				}
+				response, ok := responseMap(rawResponse)
+				if !ok {
+					continue
+				}
+				response["content"] = map[string]interface{}{"text/plain": map[string]interface{}{"schema": map[string]interface{}{"type": "string"}}}
+				responses[code] = response
+			}
 		}
 	}
-}
 }
 
 func ensureMCPResponses(paths map[string]interface{}) {
@@ -221,7 +221,7 @@ func responseMap(value interface{}) (map[string]interface{}, bool) {
 	}
 }
 
-func defaultResponseRepresentation(path string, status int, definition routes.Definition) (string, map[string]interface{}) {
+func defaultResponseRepresentation(path string, status int, definition route.Definition) (string, map[string]interface{}) {
 	if strings.HasSuffix(path, ".txt") {
 		return "text/plain", map[string]interface{}{"type": "string"}
 	}

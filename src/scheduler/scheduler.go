@@ -23,6 +23,7 @@ type Task struct {
 	Timeout          time.Duration
 	LastRun          time.Time
 	NextRun          time.Time
+	overlapNextRun   time.Time
 	catchUpOrder     time.Time
 	Enabled          bool
 	NextRunFunc      func(time.Time) time.Time
@@ -50,6 +51,7 @@ type Scheduler struct {
 	onErrorContext   func(context.Context, string, error)
 	onStart          func(string, time.Time) error
 	onStartContext   func(context.Context, string, time.Time) error
+	onSkippedContext func(context.Context, string, time.Time) error
 	onFinish         func(string, time.Time, time.Time, error)
 	onStopTimeout    func([]string) error
 	heartbeat        time.Time
@@ -119,6 +121,14 @@ func (s *Scheduler) SetRunStartHandlerContext(handler func(context.Context, stri
 	s.mu.Lock()
 	s.onStartContext = handler
 	s.onStart = nil
+	s.mu.Unlock()
+}
+
+// SetSkippedRunHandlerContext registers persistence for scheduled occurrences
+// skipped because the task was still running.
+func (s *Scheduler) SetSkippedRunHandlerContext(handler func(context.Context, string, time.Time) error) {
+	s.mu.Lock()
+	s.onSkippedContext = handler
 	s.mu.Unlock()
 }
 
@@ -268,6 +278,7 @@ func (s *Scheduler) Start() {
 	for _, task := range s.tasks {
 		if task.Enabled && !s.inFlight[task.Name] && !task.NextRun.After(now) {
 			s.inFlight[task.Name] = true
+			task.overlapNextRun = nextScheduledOccurrence(task, task.NextRun)
 			catchUp = append(catchUp, task)
 		}
 	}
@@ -411,14 +422,32 @@ func (s *Scheduler) runDueTasks() {
 	}
 	now := time.Now()
 	dueTasks := make([]*Task, 0)
+	skipped := make([]skippedOccurrence, 0)
 	for name, task := range s.tasks {
-		if task.Enabled && !s.inFlight[name] && !now.Before(task.NextRun) {
-			s.inFlight[name] = true
-			dueTasks = append(dueTasks, task)
+		if !task.Enabled {
+			continue
 		}
+		if s.inFlight[name] {
+			if task.overlapNextRun.IsZero() {
+				task.overlapNextRun = task.NextRun
+			}
+			for !task.overlapNextRun.After(now) {
+				skipped = append(skipped, skippedOccurrence{name: name, at: task.overlapNextRun})
+				task.overlapNextRun = nextScheduledOccurrence(task, task.overlapNextRun)
+			}
+			continue
+		}
+		if now.Before(task.NextRun) {
+			continue
+		}
+		s.inFlight[name] = true
+		task.overlapNextRun = nextScheduledOccurrence(task, task.NextRun)
+		dueTasks = append(dueTasks, task)
 	}
 	s.workers.Add(len(dueTasks))
+	skippedHandler := s.onSkippedContext
 	s.mu.Unlock()
+	s.recordSkippedOccurrences(skippedHandler, skipped)
 
 	for _, task := range dueTasks {
 		go func(task *Task) {
@@ -437,6 +466,7 @@ func (s *Scheduler) executeTaskMode(task *Task, manual bool) (resultErr error) {
 	s.mu.Lock()
 	if s.stopping {
 		delete(s.inFlight, task.Name)
+		task.overlapNextRun = time.Time{}
 		s.mu.Unlock()
 		return fmt.Errorf("scheduler is stopping")
 	}
@@ -448,6 +478,12 @@ func (s *Scheduler) executeTaskMode(task *Task, manual bool) (resultErr error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	if manual {
 		ctx = context.WithValue(ctx, manualRunContextKey{}, true)
+		if task.overlapNextRun.IsZero() {
+			task.overlapNextRun = task.NextRun
+			if !task.NextRun.After(time.Now()) {
+				task.overlapNextRun = nextScheduledOccurrence(task, task.NextRun)
+			}
+		}
 	}
 	s.activeCancels[task.Name] = cancel
 	startHandler := s.onStart
@@ -468,6 +504,7 @@ func (s *Scheduler) executeTaskMode(task *Task, manual bool) (resultErr error) {
 			delete(s.active, task.Name)
 			delete(s.activeCancels, task.Name)
 			delete(s.inFlight, task.Name)
+			task.overlapNextRun = time.Time{}
 			task.NextRun = time.Now().Add(time.Minute)
 			s.mu.Unlock()
 			log.Printf("ERROR Scheduler: Could not persist running state for task '%s': %v", task.Name, startErr)
@@ -482,6 +519,7 @@ func (s *Scheduler) executeTaskMode(task *Task, manual bool) (resultErr error) {
 			taskErr = fmt.Errorf("scheduled task panicked")
 		}
 		metrics.RecordSchedulerTaskEnd(task.Name, time.Since(started), taskErr)
+		var skipped []skippedOccurrence
 		s.mu.Lock()
 		shutdownTimedOut := s.shutdownTimedOut[task.Name]
 		task.LastRun = time.Now()
@@ -489,6 +527,7 @@ func (s *Scheduler) executeTaskMode(task *Task, manual bool) (resultErr error) {
 		retriesExhausted := !shutdownTimedOut && taskErr != nil && task.RetryOnFail && task.retryCount >= 3
 		notifyFailure := !shutdownTimedOut && taskErr != nil && (!task.RetryOnFail || retriesExhausted)
 		if !shutdownTimedOut {
+			skipped = append(skipped, s.collectSkippedOccurrencesLocked(task, finished)...)
 			task.NextRun = task.nextAfter(task.LastRun, taskErr)
 		}
 		nextRun := task.NextRun
@@ -504,7 +543,9 @@ func (s *Scheduler) executeTaskMode(task *Task, manual bool) (resultErr error) {
 		handler := s.onError
 		contextHandler := s.onErrorContext
 		finishHandler := s.onFinish
+		skippedHandler := s.onSkippedContext
 		s.mu.Unlock()
+		s.recordSkippedOccurrences(skippedHandler, skipped)
 		if finishHandler != nil && !shutdownTimedOut {
 			invokeTaskCallback(task.Name, "finish", func() {
 				finishHandler(task.Name, started, finished, taskErr)
@@ -545,6 +586,56 @@ func (s *Scheduler) executeTaskMode(task *Task, manual bool) (resultErr error) {
 	}
 	log.Printf("DEBUG Scheduler: Task '%s' completed", task.Name)
 	return nil
+}
+
+type skippedOccurrence struct {
+	name string
+	at   time.Time
+}
+
+func nextScheduledOccurrence(task *Task, after time.Time) time.Time {
+	if task.NextRunFunc != nil {
+		if next := task.NextRunFunc(after); next.After(after) {
+			return next
+		}
+	}
+	if task.Interval > 0 {
+		return after.Add(task.Interval)
+	}
+	return after.Add(time.Minute)
+}
+
+func (s *Scheduler) collectSkippedOccurrencesLocked(task *Task, finished time.Time) []skippedOccurrence {
+	var skipped []skippedOccurrence
+	for !task.overlapNextRun.IsZero() && !task.overlapNextRun.After(finished) {
+		skipped = append(skipped, skippedOccurrence{name: task.Name, at: task.overlapNextRun})
+		task.overlapNextRun = nextScheduledOccurrence(task, task.overlapNextRun)
+	}
+	return skipped
+}
+
+func (s *Scheduler) recordSkippedOccurrences(handler func(context.Context, string, time.Time) error, skipped []skippedOccurrence) {
+	for _, occurrence := range skipped {
+		log.Printf("DEBUG Scheduler: Task '%s' occurrence at %s skipped because the previous run was still active", occurrence.name, occurrence.at.UTC().Format(time.RFC3339))
+		if handler == nil {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := invokeSkippedRunHandler(ctx, handler, occurrence.name, occurrence.at)
+		cancel()
+		if err != nil {
+			log.Printf("WARN Scheduler: Could not persist skipped occurrence for task '%s': %v", occurrence.name, err)
+		}
+	}
+}
+
+func invokeSkippedRunHandler(ctx context.Context, handler func(context.Context, string, time.Time) error, name string, at time.Time) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = fmt.Errorf("task '%s' skipped-run callback panicked", name)
+		}
+	}()
+	return handler(ctx, name, at)
 }
 
 func invokeTaskStartHandler(name string, handler func() error) (err error) {

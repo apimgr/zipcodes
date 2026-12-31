@@ -68,12 +68,12 @@ func TestBrowserReportAcceptsAndSanitizesCSPReports(t *testing.T) {
 	}
 }
 
-func TestBrowserReportRateLimitIdentityIsHMACDerived(t *testing.T) {
+func TestBrowserReportRateLimitIdentityUsesCanonicalIP(t *testing.T) {
 	_, db := newTestServer(t)
 	clientIP := "198.51.100.42"
 	identity := browserReportRateLimitIdentity(clientIP)
-	if strings.HasPrefix(identity, "ip:") {
-		t.Fatalf("browser report identity uses the visible network identity namespace: %q", identity)
+	if want := "ip:" + clientIP; identity != want {
+		t.Fatalf("browser report identity = %q, want %q", identity, want)
 	}
 	key, err := db.RateLimitKey(identity, "reports")
 	if err != nil {
@@ -83,8 +83,8 @@ func TestBrowserReportRateLimitIdentityIsHMACDerived(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if key == "" || group == "" || strings.Contains(key, clientIP) || strings.Contains(group, clientIP) {
-		t.Fatalf("browser report rate-limit state exposes its IP: key=%q group=%q", key, group)
+	if key != identity+"|reports" || group != identity {
+		t.Fatalf("browser report rate-limit state = key:%q group:%q; want key:%q group:%q", key, group, identity+"|reports", identity)
 	}
 	sameKey, err := db.RateLimitKey(browserReportRateLimitIdentity(clientIP), "reports")
 	if err != nil {

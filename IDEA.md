@@ -76,6 +76,7 @@ When a recovered remote database mirror is undergoing its final full reconciliat
 - Protect service availability from abusive request volume and unbounded geographic queries.
 - Keep public discovery and documentation free of private configuration and credentials.
 - Do not imply that an instance provides a transport, contact channel, or public overlay address unless that capability is configured and available.
+- Honor `Sec-GPC: 1` by default and honor `DNT: 1` only when its setting is enabled. Either honored signal suppresses optional cookies and behavioral analytics and is shown on privacy/preferences pages; only GPC sets the CCPA sale/sharing opt-out.
 
 ZIP records contain no personal information. The product may process a request's network address for service operation, abuse prevention, and approximate GeoIP lookup. Exact client IP addresses are retained in rate-limit state for up to 48 hours and in automatic-block records until the temporary block expires; allowlisted addresses are excluded from those controls. Tor requests use the exported circuit ID or the `tor` sentinel instead of the local daemon address. Security reporting may contain sensitive researcher contact details and vulnerability information; those reports must remain confidential to maintainers.
 
@@ -95,6 +96,7 @@ No product-specific exception to AI.md. Public ZIP and GeoIP lookups are read-on
 
 | Path | Method | Authentication | GraphQL field | Description |
 |------|--------|----------------|---------------|-------------|
+| `/api/{api_version}/homepage` | GET | None | `homepage` | Return the localized homepage data also rendered by `/`. |
 | `/api/{api_version}/search` | GET | None | `search` | Return the JSON data model used by the `/search` page for text or radius searches. |
 | `/api/{api_version}/zipcodes/{code}` | GET | None | `zipcodesCode` | Look up one five-digit ZIP and return its record. |
 | `/api/{api_version}/zipcodes/search` | GET | None | `zipcodesSearch` | Search ZIP, city, state, or city/state with pagination. |
@@ -113,9 +115,11 @@ No product-specific exception to AI.md. Public ZIP and GeoIP lookups are read-on
 
 | Path | Method | Page or action | Auth | Purpose | Form fields | Paired API route |
 |------|--------|---------------|------|---------|-------------|------------------|
+| `/` | GET | Homepage | None | Render the localized, validated homepage data declared below. | None | `GET /api/{api_version}/homepage` |
 | `/geoip` | GET | GeoIP lookup page | None | Show the request caller's approximate location and look up one entered IPv4 or IPv6 address without storing the result. | `ip` (optional) | `GET /api/{api_version}/geoip` |
 | `/me` | GET | Caller location page | None | Show the request caller's IP and available approximate GeoIP fields. | None | `GET /api/{api_version}/me` |
 | `/search` | GET | ZIP search page | None | Render ZIP search results as HTML from optional `q`, `zip`, `radius`, `lat`, and `lng` query values. JSON uses the same response as its paired API route. | `q`, `zip`, `radius`, `lat`, `lng` (optional query fields) | `GET /api/{api_version}/search` |
+| `/server/well-known` | GET | Well-known resource overview | None | Show implemented `/.well-known` entries, their requirement tier, current availability and response source; preview the exact body served for a selected entry. This page is read-only and does not enumerate tokens or unsupported paths. | `entry` (required for selection), `token` (only for an HTTP-01 challenge preview) | None |
 | `/server/docs/graphql` | POST | GraphQL query form action | CSRF token | Submit the no-JavaScript GraphQL query and render the read-only result. | `query`, `csrf_token` | `POST /api/{api_version}/server/graphql` |
 
 ### UI components
@@ -128,7 +132,7 @@ No product-specific exception to AI.md. Public ZIP and GeoIP lookups are read-on
 | Owner token management | `.token-management-layout`, `.token-list`, `.token-actions`, `.token-primary`, `.token-browser`, `.token-linked`, `.token-create`, `.token-revoke` | Primary, browser, and linked token sections | Raw token is shown only after creation, reveal, or rotation; destructive actions require confirmation. |
 | Theme button | `.theme-button` with the shared `.icon` component | Header theme modes | Sets `--theme-button-icon-fill` and `--theme-button-icon-stroke` so the icon component renders the theme symbol without a cross-component selector. |
 | Preferences actions | `.preferences-actions`, `.preferences-reset` | Destructive reset action | Reset confirmation uses the native popover open state and submits only its Erase action. |
-| Contact honeypot | `.honeypot`, `.honeypot-field` | None | Visually off-screen using `--component-honeypot-offset`, `aria-hidden`, `tabindex="-1"`, enabled for form submission, and excluded from keyboard navigation. |
+| Contact honeypot | `.honeypot`, `.honeypot-field` | None | Visually clipped to a 1px box using `--component-honeypot-offset`, `aria-hidden`, `tabindex="-1"`, enabled for form submission, and excluded from keyboard navigation without creating horizontal overflow. |
 | Visitor feedback | `.flash-message`, `.toast-flash` | `.flash-success`, `.flash-info`, `.flash-warning`, `.flash-error` | One-time redirect feedback uses `.toast-visible` while entering and `.toast-removing` when dismissed; errors use `role="alert"` and other messages use `role="status"`. |
 | Submit loading label | `.submit-loading-text` inside a submitting `.btn` | None | The `is-loading` state shows the translated action label while preserving the button width; its spinner alignment uses `--component-button-loading-icon-offset`; the original child nodes return when the page is restored. |
 | Update banner | `.update-banner` inside `.banner-dock` | None | Hidden until an installed-app update is available; labels are translated by the server. |

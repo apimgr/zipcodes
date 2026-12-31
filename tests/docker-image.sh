@@ -138,6 +138,13 @@ if ! timeout -k 30 "$image_check_timeout" docker run --rm --no-healthcheck --nam
       echo "ERROR: image server did not expose its health route within 60 seconds" >&2
       exit 1
     fi
+    if ! printf "%s" "$health_body" | jq -e ".checks.database == \"ok\" and .checks.cache == \"ok\" and .checks.disk == \"ok\" and .checks.scheduler == \"ok\" and .checks.data_zipcodes == \"ok\"" >/dev/null; then
+      echo "ERROR: image server core health checks are not ready" >&2
+      printf "%s\n" "$health_body" | jq ".status, .degraded_reasons, .checks" >&2
+      exit 1
+    fi
+    tor_skipped=0
+    i2p_skipped=0
     tor_status=$(printf "%s" "$health_body" | jq -er ".features.tor.status")
     attempt=0
     while [ "$tor_status" != healthy ] && [ "$attempt" -lt 180 ]; do
@@ -163,12 +170,50 @@ if ! timeout -k 30 "$image_check_timeout" docker run --rm --no-healthcheck --nam
         echo "ERROR: unexpected Tor health state: $tor_status" >&2
         exit 1
       fi
+      if ! printf "%s" "$health_body" | jq -e "(.features.tor.status == \"starting\" or .features.tor.status == \"unavailable\") and .checks.tor == \"degraded\"" >/dev/null; then
+        echo "ERROR: Tor outbound-network skip has an invalid health state" >&2
+        exit 1
+      fi
+      tor_skipped=1
       echo "SKIP: no outbound network; Tor remains $tor_status" >&2
+    fi
+    i2p_enabled=$(printf "%s" "$health_body" | jq -er ".features.i2p.enabled")
+    i2p_status=$(printf "%s" "$health_body" | jq -er ".features.i2p.status")
+    attempt=0
+    while [ "$i2p_enabled" = true ] && [ "$i2p_status" != healthy ] && [ "$attempt" -lt 180 ]; do
+      sleep 1
+      health_body=$(curl --fail --silent --show-error --max-time 2 --header "Accept: application/json" "$health_url")
+      i2p_enabled=$(printf "%s" "$health_body" | jq -er ".features.i2p.enabled")
+      i2p_status=$(printf "%s" "$health_body" | jq -er ".features.i2p.status")
+      attempt=$((attempt + 1))
+    done
+    if [ "$i2p_enabled" = true ] && [ "$i2p_status" != healthy ]; then
+      if [ "$REQUIRE_OVERLAY" = 1 ] || curl --fail --silent --max-time 5 https://check.torproject.org/ >/dev/null 2>&1; then
+        echo "ERROR: I2P did not become healthy within 180 seconds" >&2
+        exit 1
+      fi
+      if [ "$i2p_status" != starting ] && [ "$i2p_status" != unavailable ]; then
+        echo "ERROR: unexpected I2P health state: $i2p_status" >&2
+        exit 1
+      fi
+      if ! printf "%s" "$health_body" | jq -e "(.features.i2p.status == \"starting\" or .features.i2p.status == \"unavailable\") and .checks.i2p == \"degraded\"" >/dev/null; then
+        echo "ERROR: I2P outbound-network skip has an invalid health state" >&2
+        exit 1
+      fi
+      i2p_skipped=1
+      printf "SKIP: no outbound network; I2P remains %s\n" "$i2p_status" >&2
+    fi
+    if [ "$tor_skipped" -eq 1 ] || [ "$i2p_skipped" -eq 1 ]; then
+      printf "%s" "$health_body" | jq -e ".status == \"degraded\" and .checks.database == \"ok\" and .checks.cache == \"ok\" and .checks.disk == \"ok\" and .checks.scheduler == \"ok\" and .checks.data_zipcodes == \"ok\" and .checks.cve_nvd == \"ok\" and .checks.geoip_city_ipv4 == \"ok\" and .checks.geoip_city_ipv6 == \"ok\" and .checks.geoip_country == \"ok\" and .checks.geoip_asn == \"ok\" and (([.checks | to_entries[] | select(.value != \"ok\") | .key] - [\"tor\", \"i2p\"]) | length == 0)" >/dev/null
+      if [ "$tor_skipped" -eq 1 ]; then printf "%s" "$health_body" | jq -e ".checks.tor == \"degraded\"" >/dev/null; fi
+      if [ "$i2p_skipped" -eq 1 ]; then printf "%s" "$health_body" | jq -e ".checks.i2p == \"degraded\"" >/dev/null; fi
+    else
+      printf "%s" "$health_body" | jq -e ".status == \"healthy\" and ([.checks | to_entries[] | select(.value != \"ok\")] | length == 0) and .checks.database == \"ok\" and .checks.cache == \"ok\" and .checks.disk == \"ok\" and .checks.scheduler == \"ok\" and .checks.data_zipcodes == \"ok\" and .checks.cve_nvd == \"ok\" and .checks.geoip_city_ipv4 == \"ok\" and .checks.geoip_city_ipv6 == \"ok\" and .checks.geoip_country == \"ok\" and .checks.geoip_asn == \"ok\" and .checks.tor == \"ok\" and .checks.i2p == \"ok\"" >/dev/null
     fi
   '; then
   docker logs "$app_container" 2>&1 | sed -E 's/(([Tt][Oo][Kk][Ee][Nn]|[Pp]assword|[Ss]ecret|[Cc]redential)[^:=]*[=:][[:space:]]*)[^[:space:]]+/\1xxxxx/g' >&2
   exit 1
 fi
 
-echo "Docker image labels, packages, server health, and Tor state passed."
+echo "Docker image labels, packages, and core health checks passed; overlay health was verified or explicitly skipped."
 # ex: ts=2 sw=2 et filetype=sh

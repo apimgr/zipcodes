@@ -130,7 +130,8 @@ timeout -k 30 900 docker run --rm --no-healthcheck --name "$container_name" \
     ready=0
     attempt=0
     while [ "$attempt" -lt 30 ]; do
-      if curl --fail --silent http://127.0.0.1:18080/server/healthz >/test/health.html; then ready=1; break; fi
+      if curl --fail --silent --header "Accept: application/json" http://127.0.0.1:18080/server/healthz >/test/health.json \
+        && jq -e '.checks.database == "ok" and .checks.cache == "ok" and .checks.disk == "ok" and .checks.scheduler == "ok" and .checks.data_zipcodes == "ok"' /test/health.json >/dev/null; then ready=1; break; fi
       attempt=$((attempt + 1))
       sleep 1
     done
@@ -142,7 +143,19 @@ timeout -k 30 900 docker run --rm --no-healthcheck --name "$container_name" \
     client_zip=$(/app/zipcodes-cli --server "$base" --config /test/cli.yml --output json lookup 90210)
     printf '%s' "$client_zip" | jq -e '.city == "Beverly Hills"' >/dev/null
     client_health=$(/app/zipcodes-cli --server "$base" --config /test/cli.yml api GET /api/v1/server/healthz)
-    printf '%s' "$client_health" | jq -e '.ok == true' >/dev/null
+    printf '%s' "$client_health" | jq -e '
+      .ok == true and (
+        (.data.status == "healthy" and ([.data.checks[] | select(. != "ok")] | length == 0)) or
+        (.data.status == "degraded" and
+          .data.checks.database == "ok" and .data.checks.cache == "ok" and
+          .data.checks.disk == "ok" and .data.checks.scheduler == "ok" and
+          .data.checks.data_zipcodes == "ok" and
+          ([.data.checks | to_entries[] | select(.value != "ok") | .key] - ["tor", "i2p"] | length == 0) and
+          ([.data.checks | to_entries[] | select(.value != "ok") | .key] | any(. == "tor" or . == "i2p")) and
+          ((.data.checks.tor != "degraded" or (.data.features.tor.status == "starting" or .data.features.tor.status == "unavailable")) and
+           (.data.checks.i2p != "degraded" or (.data.features.i2p.status == "starting" or .data.features.i2p.status == "unavailable")))
+        )
+      )' >/dev/null
     owner_response=$(/app/zipcodes-cli --server "$base" --config /test/cli.yml api POST /api/v1/server/preferences/tokens/primary)
     owner_token=$(printf '%s' "$owner_response" | jq -er '.data.owner_token')
     linked_response=$(/app/zipcodes-cli --server "$base" --config /test/cli.yml --token "$owner_token" api POST /api/v1/server/preferences/tokens '{"name":"docker-cli","expires":"30d"}')
@@ -156,6 +169,9 @@ timeout -k 30 900 docker run --rm --no-healthcheck --name "$container_name" \
     grep -q '401 Unauthorized' /test/cli-invalid.err
     echo "CLI command and token checks passed."
     health_status=$(curl --fail --silent --show-error --header "Accept: application/json" "$base/server/healthz")
+    printf "%s" "$health_status" | jq -e '.checks.database == "ok" and .checks.cache == "ok" and .checks.disk == "ok" and .checks.scheduler == "ok" and .checks.data_zipcodes == "ok"' >/dev/null
+    tor_skipped=0
+    i2p_skipped=0
     printf "%s" "$health_status" | jq -e '.features.i2p.enabled == true and .features.i2p.provider == "i2pd"' >/dev/null
     printf "%s" "$health_status" | jq -e '.features.tor.enabled == true and (.features.tor.status == "disabled" or .features.tor.status == "starting" or .features.tor.status == "healthy" or .features.tor.status == "unavailable")' >/dev/null
     for seconds in $(seq 1 "${TOR_WAIT:-300}"); do
@@ -170,7 +186,13 @@ timeout -k 30 900 docker run --rm --no-healthcheck --name "$container_name" \
       echo "Tor did not become healthy within ${TOR_WAIT:-300}s" >&2
       exit 1
     else
-      echo "SKIP: Tor bootstrap requires outbound network (state contract passed)" >&2
+      if [ "${REQUIRE_OVERLAY:-0}" = 1 ] || curl --fail --silent --max-time 5 https://check.torproject.org/ >/dev/null 2>&1; then
+        echo "Tor did not become healthy within ${TOR_WAIT:-300}s" >&2
+        exit 1
+      fi
+      printf "%s" "$health_status" | jq -e '(.features.tor.status == "starting" or .features.tor.status == "unavailable") and .checks.tor == "degraded"' >/dev/null
+      tor_skipped=1
+      echo "SKIP: Tor bootstrap requires outbound network; overlay health was not counted as full health" >&2
     fi
     for seconds in $(seq 1 "${I2P_WAIT:-600}"); do
       health_status=$(curl --fail --silent --show-error --header "Accept: application/json" "$base/server/healthz")
@@ -184,7 +206,20 @@ timeout -k 30 900 docker run --rm --no-healthcheck --name "$container_name" \
       echo "I2P did not become healthy within ${I2P_WAIT:-600}s" >&2
       exit 1
     else
-      echo "SKIP: I2P bootstrap requires outbound network (state contract passed)" >&2
+      if [ "${REQUIRE_OVERLAY:-0}" = 1 ] || curl --fail --silent --max-time 5 https://check.torproject.org/ >/dev/null 2>&1; then
+        echo "I2P did not become healthy within ${I2P_WAIT:-600}s" >&2
+        exit 1
+      fi
+      printf "%s" "$health_status" | jq -e '(.features.i2p.status == "starting" or .features.i2p.status == "unavailable") and .checks.i2p == "degraded"' >/dev/null
+      i2p_skipped=1
+      echo "SKIP: I2P bootstrap requires outbound network; overlay health was not counted as full health" >&2
+    fi
+    if [ "$tor_skipped" -eq 1 ] || [ "$i2p_skipped" -eq 1 ]; then
+      printf "%s" "$health_status" | jq -e '.status == "degraded" and .checks.database == "ok" and .checks.cache == "ok" and .checks.disk == "ok" and .checks.scheduler == "ok" and .checks.data_zipcodes == "ok" and .checks.cve_nvd == "ok" and .checks.geoip_city_ipv4 == "ok" and .checks.geoip_city_ipv6 == "ok" and .checks.geoip_country == "ok" and .checks.geoip_asn == "ok" and (([.checks | to_entries[] | select(.value != "ok") | .key] - ["tor", "i2p"]) | length == 0)' >/dev/null
+      if [ "$tor_skipped" -eq 1 ]; then printf "%s" "$health_status" | jq -e '.checks.tor == "degraded"' >/dev/null; fi
+      if [ "$i2p_skipped" -eq 1 ]; then printf "%s" "$health_status" | jq -e '.checks.i2p == "degraded"' >/dev/null; fi
+    else
+      printf "%s" "$health_status" | jq -e '.status == "healthy" and ([.checks | to_entries[] | select(.value != "ok")] | length == 0) and .checks.database == "ok" and .checks.cache == "ok" and .checks.disk == "ok" and .checks.scheduler == "ok" and .checks.data_zipcodes == "ok" and .checks.cve_nvd == "ok" and .checks.geoip_city_ipv4 == "ok" and .checks.geoip_city_ipv6 == "ok" and .checks.geoip_country == "ok" and .checks.geoip_asn == "ok" and .checks.tor == "ok" and .checks.i2p == "ok"' >/dev/null
     fi
     curl --fail --silent --show-error --header "Accept: text/html" "$base/" >/test/home.html
     curl --fail --silent --show-error --header "Accept: text/html" "$base/search?q=90210" >/test/search.html

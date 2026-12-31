@@ -17,7 +17,7 @@ import (
 	"github.com/apimgr/zipcodes/src/common/requestid"
 	"github.com/apimgr/zipcodes/src/config"
 	"github.com/apimgr/zipcodes/src/logging"
-	"github.com/apimgr/zipcodes/src/notifications"
+	"github.com/apimgr/zipcodes/src/notification"
 	"github.com/apimgr/zipcodes/src/notify"
 	"github.com/apimgr/zipcodes/src/paths"
 	projectsecurity "github.com/apimgr/zipcodes/src/security"
@@ -94,7 +94,7 @@ func logWebhookFailure(role, transport string) {
 }
 
 type NotificationContactDelivery struct {
-	manager *notifications.Manager
+	manager *notification.Manager
 	config  func() *config.ServerConfig
 }
 
@@ -113,7 +113,7 @@ func contactWebhookSummary(role, severity string) string {
 	return "A contact report was received. Severity: " + severity + ". Component: contact. Role: " + role + ". Review the full submission through the configured email delivery."
 }
 
-func deliverContactEvent(ctx context.Context, manager *notifications.Manager, cfg *config.ServerConfig, role, sourceIP, recipient, replyTo, subject, body, eventName, severity, trackingID string) error {
+func deliverContactEvent(ctx context.Context, manager *notification.Manager, cfg *config.ServerConfig, role, sourceIP, recipient, replyTo, subject, body, eventName, severity, trackingID string) error {
 	delivered := false
 	if manager != nil && manager.Status().Enabled && strings.TrimSpace(recipient) != "" {
 		if err := manager.NotifyWithReplyTo(ctx, "contact", recipient, replyTo, map[string]string{"event": subject, "details": body}); err == nil {
@@ -253,7 +253,7 @@ func contactWebhooksFor(cfg *config.ServerConfig, roles []string) []notify.Webho
 }
 
 type NotificationSecurityReportDelivery struct {
-	manager   *notifications.Manager
+	manager   *notification.Manager
 	recipient func() string
 	config    func() *config.ServerConfig
 }
@@ -318,14 +318,31 @@ func resolveContactEmail(cfg *config.ServerConfig, role string) string {
 	if cfg == nil {
 		return ""
 	}
-	fqdn := staticFQDN()
+	return resolveContactEmailWithFQDN(cfg, role, staticFQDN())
+}
+
+func resolveContactEmailWithFQDN(cfg *config.ServerConfig, role, fqdn string) string {
+	if cfg == nil {
+		return ""
+	}
+	fqdn = strings.TrimSpace(fqdn)
 	contact := cfg.Server.Contact
 	resolve := func(value string) string {
+		value = strings.TrimSpace(value)
+		if strings.Contains(value, "{fqdn}") && fqdn == "" {
+			return ""
+		}
 		return strings.TrimSpace(strings.ReplaceAll(value, "{fqdn}", fqdn))
 	}
-	admin := resolve(contact.Admin.Email)
+	adminEmail := strings.TrimSpace(contact.Admin.Email)
+	if adminEmail == "" {
+		adminEmail = "webmaster@{fqdn}"
+	}
+	admin := resolve(adminEmail)
 	general := resolve(contact.General.Email)
 	switch role {
+	case "admin":
+		return admin
 	case "security":
 		if email := resolve(contact.Security.Email); email != "" {
 			return email
@@ -378,11 +395,11 @@ func PublicAbuseEmail(cfg *config.ServerConfig) string {
 	return publicAbuseEmail(cfg)
 }
 
-func NewNotificationContactDelivery(manager *notifications.Manager) NotificationContactDelivery {
+func NewNotificationContactDelivery(manager *notification.Manager) NotificationContactDelivery {
 	return NotificationContactDelivery{manager: manager, config: config.Get}
 }
 
-func NewNotificationSecurityReportDelivery(manager *notifications.Manager, cfg func() *config.ServerConfig, recipient func() string) NotificationSecurityReportDelivery {
+func NewNotificationSecurityReportDelivery(manager *notification.Manager, cfg func() *config.ServerConfig, recipient func() string) NotificationSecurityReportDelivery {
 	return NotificationSecurityReportDelivery{manager: manager, config: cfg, recipient: recipient}
 }
 
@@ -405,11 +422,11 @@ func notificationHostname(getHostname func() (string, error)) string {
 	return strings.TrimSpace(hostname)
 }
 
-func BuildNotificationConfig(cfg *config.ServerConfig, configDir string) notifications.Config {
+func BuildNotificationConfig(cfg *config.ServerConfig, configDir string) notification.Config {
 	return buildNotificationConfig(cfg, configDir, staticFQDN())
 }
 
-func buildNotificationConfig(cfg *config.ServerConfig, configDir, fqdn string) notifications.Config {
+func buildNotificationConfig(cfg *config.ServerConfig, configDir, fqdn string) notification.Config {
 	if cfg == nil {
 		cfg = config.DefaultConfig()
 	}
@@ -436,15 +453,15 @@ func buildNotificationConfig(cfg *config.ServerConfig, configDir, fqdn string) n
 		emailDisabledReason = "server FQDN is unavailable"
 	}
 	smtpConfig := cfg.Server.Notifications.Email.SMTP
-	return notifications.Config{
-		SMTP: notifications.SMTPConfig{
+	return notification.Config{
+		SMTP: notification.SMTPConfig{
 			Host:     strings.TrimSpace(smtpConfig.Host),
 			Port:     smtpConfig.Port,
 			Username: smtpConfig.Username,
 			Password: cfg.Secrets.Server.Notifications.Email.SMTP.Password,
-			TLS:      notifications.TLSMode(strings.TrimSpace(smtpConfig.TLS)),
+			TLS:      notification.TLSMode(strings.TrimSpace(smtpConfig.TLS)),
 		},
-		Sender: notifications.Sender{
+		Sender: notification.Sender{
 			Name:    senderName,
 			Email:   senderEmail,
 			ReplyTo: strings.TrimSpace(cfg.Server.Notifications.Email.ReplyTo),
@@ -455,28 +472,28 @@ func buildNotificationConfig(cfg *config.ServerConfig, configDir, fqdn string) n
 		FQDN:                fqdn,
 		AppURL:              appURL,
 		EmailDisabledReason: emailDisabledReason,
-		Candidates:          notifications.SMTPDetectionCandidates(fqdn, notifications.GlobalIPv4()),
+		Candidates:          notification.SMTPDetectionCandidates(fqdn, notification.GlobalIPv4()),
 	}
 }
 
-func ReloadNotifications(manager *notifications.Manager, cfg *config.ServerConfig, configDir string) notifications.Status {
+func ReloadNotifications(manager *notification.Manager, cfg *config.ServerConfig, configDir string) notification.Status {
 	status := manager.Reload(context.Background(), BuildNotificationConfig(cfg, configDir))
 	log.Printf("INFO email.configured=%t email.enabled=%t", status.Configured, status.Enabled)
 	return status
 }
 
-func SendOperatorNotification(manager *notifications.Manager, cfg *config.ServerConfig, templateName string, values map[string]string, timeout time.Duration) {
+func SendOperatorNotification(manager *notification.Manager, cfg *config.ServerConfig, templateName string, values map[string]string, timeout time.Duration) {
 	SendOperatorNotificationContext(context.Background(), manager, cfg, templateName, values, timeout)
 }
 
-func SendOperatorNotificationContext(parent context.Context, manager *notifications.Manager, cfg *config.ServerConfig, templateName string, values map[string]string, timeout time.Duration) {
-	if cfg == nil {
+func SendOperatorNotificationContext(parent context.Context, manager *notification.Manager, cfg *config.ServerConfig, templateName string, values map[string]string, timeout time.Duration) {
+	if !operatorNotificationEnabled(cfg, templateName) {
 		return
 	}
 	if parent == nil {
 		parent = context.Background()
 	}
-	recipient := strings.TrimSpace(cfg.Server.Contact.Admin.Email)
+	recipient := resolveContactEmail(cfg, "admin")
 	emailEnabled := manager != nil && manager.Status().Enabled && recipient != "" && emailEventEnabled(cfg, templateName, values)
 	webhooks := contactWebhooksExact(cfg, "admin")
 	if !emailEnabled && len(webhooks) == 0 {
@@ -514,6 +531,16 @@ func SendOperatorNotificationContext(parent context.Context, manager *notificati
 	if !deliverWebhooksWith(ctx, cfg, "admin", webhooks, "", templateName, templateName, strings.TrimSpace(body.String()), severity, "") && len(webhooks) > 0 {
 		log.Printf("WARN notify.webhook_failed role=admin event=%s", templateName)
 	}
+}
+
+func operatorNotificationEnabled(cfg *config.ServerConfig, templateName string) bool {
+	if cfg == nil {
+		return false
+	}
+	if templateName == "database_error" {
+		return cfg.Server.Notifications.DatabaseError.Enabled
+	}
+	return true
 }
 
 func emailEventEnabled(cfg *config.ServerConfig, templateName string, values map[string]string) bool {
@@ -571,7 +598,7 @@ func parseEmailTestOptions(arguments []string, language string) (emailTestOption
 		if options.Recipient == "" {
 			return emailTestOptions{}, errors.New(i18n.T(language, "cli.email_to_invalid", nil))
 		}
-		if err := notifications.ValidateAddress(options.Recipient); err != nil {
+		if err := notification.ValidateAddress(options.Recipient); err != nil {
 			return emailTestOptions{}, errors.New(i18n.T(language, "cli.email_to_invalid", nil))
 		}
 	}
@@ -586,7 +613,7 @@ func resolveEmailTestRecipient(cfg *config.ServerConfig, configured, language st
 	if recipient == "" {
 		return "", errors.New(i18n.T(language, "cli.email_reply_to_required", nil))
 	}
-	if err := notifications.ValidateAddress(recipient); err != nil {
+	if err := notification.ValidateAddress(recipient); err != nil {
 		return "", errors.New(i18n.T(language, "cli.email_to_invalid", nil))
 	}
 	return recipient, nil
@@ -622,7 +649,7 @@ func HandleEmailTest(arguments []string, configDir string, languages ...string) 
 	if options.DryRun {
 		return previewEmailTemplates(cfg, configDir, language)
 	}
-	manager := notifications.New(BuildNotificationConfig(cfg, configDir), NotificationLogAdapter{})
+	manager := notification.New(BuildNotificationConfig(cfg, configDir), NotificationLogAdapter{})
 	status := ReloadNotifications(manager, cfg, configDir)
 	if !status.Enabled {
 		if staticFQDN() == "" {
@@ -656,11 +683,19 @@ func HandleEmailTest(arguments []string, configDir string, languages ...string) 
 	if err != nil {
 		return fmt.Errorf("render test email: %w", err)
 	}
-	if err := manager.Notify(ctx, "test", recipient, templateValues); err != nil {
+	subject = testEmailSubject(subject)
+	if err := manager.NotifyWithSubjectPrefix(ctx, "test", recipient, "[TEST]", templateValues); err != nil {
 		return fmt.Errorf("send test email: %w", err)
 	}
 	fmt.Println(emailTestSentConfirmation(language, recipient, "test", subject))
 	return nil
+}
+
+func testEmailSubject(subject string) string {
+	if strings.HasPrefix(subject, "[TEST]") {
+		return subject
+	}
+	return "[TEST] " + subject
 }
 
 func emailTestSentConfirmation(language, recipient, templateName, subject string) string {
@@ -679,11 +714,11 @@ func previewEmailTemplates(cfg *config.ServerConfig, configDir, language string)
 		"timestamp":             time.Now().UTC().Format(time.RFC3339),
 		"notification_reply_to": notificationConfig.Sender.ReplyTo,
 	}
-	for _, name := range strings.Fields("onion_url onion_address i2p_url i2p_address year event details filename size error expires_in expiry_date valid_until next_retry certificate_domain hostname version mode reason recovery_cause recovered_at path used_percent free threshold_percent since duration attempts current_version new_version channel previous_version task_name next_run tracking_id status comment disclosure_date status_url") {
+	for _, name := range strings.Fields("onion_url onion_address i2p_url i2p_address year event details filename size error expires_in expiry_date valid_until next_retry certificate_domain hostname version mode reason cause recovered_at path used_percent free threshold_percent since duration attempts current_version new_version channel previous_version stage task_name next_run tracking_id status comment disclosure_date status_url") {
 		values[name] = "Sample " + strings.ReplaceAll(name, "_", " ")
 	}
 	values["language"] = language
-	previews := notifications.PreviewTemplatesForLanguage(notificationConfig.TemplateDir, values, language)
+	previews := notification.PreviewTemplatesForLanguage(notificationConfig.TemplateDir, values, language)
 	hasErrors := false
 	for _, preview := range previews {
 		if _, err := fmt.Fprintf(os.Stdout, "%s: %s\n%s\n", preview.Name, preview.Subject, preview.Body); err != nil {

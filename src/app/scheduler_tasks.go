@@ -13,7 +13,7 @@ import (
 	"github.com/apimgr/zipcodes/src/backup"
 	"github.com/apimgr/zipcodes/src/config"
 	"github.com/apimgr/zipcodes/src/database"
-	"github.com/apimgr/zipcodes/src/notifications"
+	"github.com/apimgr/zipcodes/src/notification"
 	"github.com/apimgr/zipcodes/src/paths"
 	"github.com/apimgr/zipcodes/src/scheduler"
 	"github.com/shirou/gopsutil/v4/disk"
@@ -216,6 +216,20 @@ func registerGeoIPUpdateTask(s *scheduler.Scheduler, db *database.DB, cfg *confi
 		}
 		return runErr
 	})
+	s.SetNextRunHandlerContext(name, func(ctx context.Context, nextRun time.Time) {
+		if err := db.SaveScheduledTaskWithScheduleContext(ctx, name, task.Schedule, nextRun, true); err != nil {
+			logSchedulerf("WARN could not persist %s next run: %v", name, err)
+		}
+	})
+	delay := parseConfigDuration(task.RetryDelay, time.Hour)
+	s.SetRetryPolicy(name, task.RetryOnFail, delay)
+	if task.RetryOnFail {
+		if retryCount, err := db.ConsecutiveScheduledTaskFailures(name, 3); err != nil {
+			log.Printf("WARN could not restore %s retry state: %v", name, err)
+		} else {
+			s.SetRetryCount(name, retryCount)
+		}
+	}
 }
 
 func refreshGeoIPAndWarm(ctx context.Context, refresh, warm func(context.Context) error) error {
@@ -278,7 +292,7 @@ func RegisterPublicIPRefreshTask(s *scheduler.Scheduler, db *database.DB, cfg *c
 	})
 }
 
-func RegisterDatabaseCheckTask(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, manager *notifications.Manager, states ...*schedulerNotificationState) {
+func RegisterDatabaseCheckTask(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, manager *notification.Manager, states ...*schedulerNotificationState) {
 	const name = "database_check"
 	if s == nil || db == nil || cfg == nil {
 		return
@@ -314,13 +328,13 @@ func RegisterDatabaseCheckTask(s *scheduler.Scheduler, db *database.DB, cfg *con
 	repeat := parseConfigDuration(cfg.Server.Notifications.DatabaseError.Repeat, 24*time.Hour)
 	s.AddTaskScheduleContext(name, interval, next, func(after time.Time) time.Time { return schedulerNext(task.Schedule, after, location, interval) }, schedulerTaskTimeout(cfg, name), func(ctx context.Context) error {
 		started := time.Now()
-		probeErr := db.Probe(ctx)
+		probeErr := runScheduledDatabaseCheck(ctx, db, db.ReportIntegrityFailure)
 		current := config.Get()
 		if probeErr != nil {
 			lastError := RedactNotificationError(probeErr.Error(), current)
 			firstFailure, lastError, shouldNotify := state.databaseFailure(started, cfg.Server.Notifications.DatabaseError.Failures, repeat, lastError, cfg.Server.Notifications.DatabaseError.Enabled)
 			if shouldNotify {
-				logSchedulerf("ERROR database connection probe failed after %d consecutive failures", state.databaseFailureCount())
+				logSchedulerf("ERROR scheduled database check failed after %d consecutive failures", state.databaseFailureCount())
 				SendOperatorNotificationContext(ctx, manager, current, "database_error", map[string]string{"since": firstFailure.UTC().Format(time.RFC3339), "error": lastError}, 5*time.Second)
 			}
 		} else if state.databaseRecovered() {
@@ -335,6 +349,25 @@ func RegisterDatabaseCheckTask(s *scheduler.Scheduler, db *database.DB, cfg *con
 		}
 		return probeErr
 	})
+}
+
+type scheduledDatabaseChecker interface {
+	Probe(context.Context) error
+	VerifyIntegrity(context.Context) error
+}
+
+func runScheduledDatabaseCheck(ctx context.Context, db scheduledDatabaseChecker, reportIntegrityFailure func(error)) error {
+	if err := db.Probe(ctx); err != nil {
+		return err
+	}
+	if err := db.VerifyIntegrity(ctx); err != nil {
+		integrityErr := fmt.Errorf("database integrity check failed: %w", err)
+		if reportIntegrityFailure != nil {
+			reportIntegrityFailure(integrityErr)
+		}
+		return integrityErr
+	}
+	return nil
 }
 
 func RegisterHealthcheckSelfTask(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, check func(context.Context) error, forceReschedule ...bool) {
@@ -463,7 +496,7 @@ func RegisterOverlayHealthTask(s *scheduler.Scheduler, db *database.DB, cfg *con
 	})
 }
 
-func RegisterDiskCheckTask(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, manager *notifications.Manager, dataDir, logsDir, backupDir string, states ...*schedulerNotificationState) {
+func RegisterDiskCheckTask(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, manager *notification.Manager, dataDir, logsDir, backupDir string, states ...*schedulerNotificationState) {
 	const name = "disk_check"
 	if s == nil || db == nil || cfg == nil {
 		return

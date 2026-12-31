@@ -145,7 +145,7 @@
       "invalid_cache_ttl": "يجب أن تكون cache.ttl مدة موجبة.",
       "invalid_cache_size": "يجب أن يكون cache.max_size حجمًا موجبًا مثل 10MB.",
       "invalid_cache_size_units": "يجب أن يستخدم cache.max_size الوحدات B أو KB أو MB أو GB.",
-      "invalid_logging_level": "يجب أن تكون قيمة logging.level هي debug أو info أو warn أو error.",
+      "invalid_logging_level": "يجب أن تكون قيمة log.level هي debug أو info أو warn أو error.",
       "invalid_server_retry_env": "يجب أن تكون ZIPCODES_SERVER_RETRY عددًا صحيحًا.",
       "invalid_boolean_environment": "يجب أن تكون قيمة {name} منطقية وصالحة.",
       "invalid_environment_setting": "إعداد بيئة CLI غير صالح",
@@ -1058,13 +1058,24 @@
       "subject": "مساحة القرص منخفضة - {app_name}",
       "body": "مساحة القرص منخفضة\n\nمن: {app_name} ({fqdn})\nالوقت: {timestamp}\n\nالمسار: {path}\nالمستخدم: {used_percent}% (الحد {threshold_percent}%)\nالمتاح: {free}\n\n{app_name}\n{app_url}"
     },
+    "self_healing_exhausted": {
+      "subject": "يلزم تدخل المشغل - {app_name}"
+    },
     "maintenance_exhausted": {
       "subject": "يتطلب الخادم تدخلاً - {app_name}",
       "body": "تتطلب المعالجة الذاتية للخادم تدخلاً من المشغل\n\nمن: {app_name} ({fqdn})\nالوقت: {timestamp}\n\nانتهت محاولات استعادة قاعدة البيانات التلقائية. أصلح المشكلة ثم أعد تشغيل الخدمة.\nالسبب: {reason}\nالمحاولات الفاشلة: {attempts}\nبدأت الصيانة: {since}\n\n{app_name}\n{app_url}"
     },
+    "maintenance_entered": {
+      "subject": "بدأت الصيانة - {app_name}",
+      "body": "بدأت الصيانة\n\nمن: {app_name} ({fqdn})\nالوقت: {timestamp}\n\nدخل الخادم وضع الصيانة.\nالسبب: {reason}\nبدأت الصيانة: {since}\nراجع {app_url}/server/healthz لمعرفة حالة الاستعادة.\n\n{app_name}\n{app_url}"
+    },
+    "database_recovered": {
+      "subject": "استُعيدت قاعدة البيانات - {app_name}",
+      "body": "استُعيدت قاعدة البيانات\n\nمن: {app_name} ({fqdn})\nالوقت: {timestamp}\n\nأصبحت قاعدة البيانات البعيدة متاحة وتمت مزامنة النسخة المحلية.\nبدأ الانقطاع: {since}\nمدة العمل المتدهور: {duration}\nعمليات الكتابة المحلية المعاد تشغيلها: {replayed}\nالتعارضات التي احتُفظ فيها بالقيمة البعيدة: {conflicts}\n\n{app_name}\n{app_url}"
+    },
     "maintenance_recovered": {
       "subject": "خرج الخادم من وضع الصيانة - {app_name}",
-      "body": "تمت استعادة الخادم بعد الصيانة\n\nمن: {app_name} ({fqdn})\nالوقت: {timestamp}\n\nاستأنف الخادم التشغيل الطبيعي بعد الصيانة.\nسبب الاستعادة: {recovery_cause}\nوقت الاستعادة: {recovered_at}\nالحالة: {status}\nمدة الصيانة: {duration}\n\n{app_name}\n{app_url}"
+      "body": "تمت استعادة الخادم بعد الصيانة\n\nمن: {app_name} ({fqdn})\nالوقت: {timestamp}\n\nاستأنف الخادم التشغيل الطبيعي بعد الصيانة.\nسبب الاستعادة: {cause}\nوقت الاستعادة: {recovered_at}\nالحالة: {status}\nمدة الصيانة: {duration}\n\n{app_name}\n{app_url}"
     },
     "scheduler_error": {
       "subject": "فشلت مهمة مجدولة - {app_name}",
@@ -1108,7 +1119,7 @@
     },
     "update_failed": {
       "subject": "فشل التحديث - {app_name}",
-      "body": "تعذر تثبيت تحديث {app_name}. لا يزال الملف التنفيذي السابق متاحاً.\n\nالإصدار السابق: {previous_version}\nالإصدار الذي جرت محاولته: {version}\nمرحلة الفشل: {failure_stage}\nالسبب: {reason}\n\n{app_name} ({fqdn})\n{app_url}",
+      "body": "تعذر تثبيت تحديث {app_name}. لا يزال الملف التنفيذي السابق متاحاً.\n\nالإصدار السابق: {previous_version}\nالإصدار الذي جرت محاولته: {version}\nمرحلة الفشل: {stage}\nالسبب: {reason}\n\n{app_name} ({fqdn})\n{app_url}",
       "details_redacted": "تم إخفاء التفاصيل الحساسة."
     },
     "update_installed": {
@@ -1134,6 +1145,26 @@
     "security_status_encrypted": {
       "subject": "تحديث حالة التقرير الأمني {tracking_id} من {app_name}",
       "body": "تغيّرت حالة فرز تقريرك الأمني. توجد تفاصيل الحالة في رسالة OpenPGP المشفرة المرفقة.\n\nلا تحتوي هذه الرسالة على تفاصيل الثغرات.\n\n{app_name} ({fqdn})\n{app_url}"
+    }
+  },
+  "email_values": {
+    "channel": {
+      "stable": "مستقر",
+      "beta": "تجريبي",
+      "devel": "تطوير"
+    },
+    "stage": {
+      "checksum": "التحقق من المجموع",
+      "replace": "الاستبدال"
+    },
+    "cause": {
+      "self_healing": "الاسترداد التلقائي",
+      "operator_restart": "إعادة تشغيل المشغل"
+    },
+    "status": {
+      "healthy": "سليم",
+      "degraded": "متدهور",
+      "normal": "طبيعي"
     }
   },
   "web": {
@@ -1381,7 +1412,11 @@
     },
     "health": {
       "service_status": "حالة الخدمة",
-      "degraded_reasons": "أسباب تدهور الحالة",
+      "degraded_reasons_title": "أسباب تدهور الحالة",
+      "degraded_reasons": {
+        "server_token_invalid": "رمز المشغّل غير صالح",
+        "secrets_unreadable": "تعذرت قراءة ملف الأسرار"
+      },
       "guidance": "إرشادات الخدمة",
       "maintenance": "تفاصيل الصيانة",
       "maintenance_status": "صيانة",
@@ -1533,6 +1568,10 @@
     },
     "privacy": {
       "consent_fallback": "نستخدم ملفات تعريف ارتباط أساسية لتشغيل الخدمة. ملفات التفضيلات والتحليلات اختيارية.",
+      "signal": {
+        "gpc_notice": "تم استلام إشارة التحكم العالمي بالخصوصية. عُطّلت ملفات الارتباط غير الضرورية وتحليلات السلوك لهذا الطلب.",
+        "dnt_notice": "تم استلام إشارة عدم التتبع. عُطّلت ملفات الارتباط غير الضرورية وتحليلات السلوك لهذا الطلب."
+      },
       "usage_not_sold": "تستخدم الخدمة معلومات الطلبات لتقديم عمليات البحث وتحسين الاعتمادية ومنع إساءة الاستخدام. لا تُباع المعلومات الشخصية.",
       "usage_sold": "تستخدم الخدمة معلومات الطلبات للبحث وتحسين الاعتمادية ومنع الإساءة. قد تتم مشاركة البيانات أو بيعها وفق الشروط الواردة في هذه السياسة.",
       "lead": "كيفية تعامل هذه النسخة مع بيانات الطلبات ومعلومات البحث الجغرافي.",
@@ -1771,6 +1810,36 @@
       "report_project_vulnerability": "الإبلاغ عن ثغرة في المشروع بشكل خاص",
       "copy": "نسخ",
       "project_guidance": "يوفر Zipcodes البحث عن الرموز البريدية والبحث النصي والإكمال التلقائي والقوائم حسب المدينة والولاية والبحث القريب والإحصاءات والسجلات العشوائية ومجموعة البيانات الكاملة وعمليات GeoIP. جرّب العثور على الرمز البريدي لبيفرلي هيلز، أو عرض الرموز القريبة من 90210 ضمن 10 أميال، أو معرفة موقع عنوان IP العام للمتصل. سجلات الرموز البريدية للقراءة فقط. يلتزم البحث القريب بالحد الأقصى للنطاق المضبوط. قد لا تتوفر بيانات GeoIP حتى تنزيل قاعدة البيانات."
+    },
+    "well_known": {
+      "title": "موارد well-known",
+      "lead": "استعرض الموارد العامة المقدمة ضمن /.well-known. هذه الصفحة للقراءة فقط.",
+      "entries": "الموارد المدعومة",
+      "preview": "معاينة الاستجابة",
+      "path": "المسار",
+      "tier": "المتطلب",
+      "availability": "حالة الميزة",
+      "source": "مصدر الاستجابة",
+      "required": "مطلوب",
+      "optional": "اختياري",
+      "feature_gated": "مرتبط بتوفر الميزة",
+      "available": "متاح",
+      "unavailable": "غير مقدم حاليًا (404)",
+      "config_routes": "يُنشأ من الإعدادات والسياق ومسارات الواجهة العامة",
+      "generated": "استجابة مُنشأة",
+      "data_override": "ملف استبدال في دليل البيانات (للاتصال العام فقط)",
+      "stored_key": "مفتاح الأمان العام المخزن",
+      "dynamic": "تحدي HTTP-01 ديناميكي",
+      "select_label": "المورد المراد معاينته",
+      "select_submit": "عرض المعاينة",
+      "token_label": "رمز تحدي HTTP-01 النشط",
+      "token_help": "أدخل الرمز المقدم أثناء التحقق من الشهادة. لا تُعرض الرموز في هذه الصفحة.",
+      "token_required": "تتطلب المعاينة الدقيقة رمز تحدٍ نشطًا خاصًا بالطلب.",
+      "preview_status": "حالة HTTP: {status}",
+      "response_status": "حالة الاستجابة",
+      "content_type": "نوع المحتوى",
+      "not_available": "غير متاح",
+      "unsupported_note": "تعيد مسارات /.well-known/* غير المعروفة الحالة 404. هذه النظرة ليست فهرسًا للدليل."
     }
   },
   "homepage": {

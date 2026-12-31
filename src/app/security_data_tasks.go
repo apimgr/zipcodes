@@ -124,20 +124,27 @@ func registerCVETasks(tasks *scheduler.Scheduler, db *database.DB, cfg *config.S
 	}
 	nvdDir := filepath.Join(securityDir, "cve")
 	if srv != nil {
-		srv.RegisterDatasetHealthCheck("cve_nvd", func() string { return datasetHealth(nvdDir, time.Now()) })
+		srv.RegisterDatasetHealthCheck("cve_nvd", func() string { return vulnerability.NVDHealth(nvdDir, time.Now()) })
 		if cfg.Data.Trivy.Enabled {
 			trivyDir := filepath.Join(securityDir, "trivy")
 			srv.RegisterDatasetHealthCheck("trivy_db", func() string { return datasetHealth(trivyDir, time.Now()) })
 		}
 	}
-	firstRun := datasetHealth(nvdDir, time.Now()) == "error"
+	firstRun := vulnerability.NVDHealth(nvdDir, time.Now()) == "error"
 	if cfg.Data.Trivy.Enabled && datasetHealth(filepath.Join(securityDir, "trivy"), time.Now()) == "error" {
 		firstRun = true
 	}
 	registerExternalUpdateTask(tasks, db, cfg, name, "0 5 * * *", firstRun, func(ctx context.Context) error {
 		var updateErrors []error
-		if err := vulnerability.UpdateNVD(ctx, securityDir, vulnerability.NVDConfig{Source: cfg.Data.CVE.Source, APIKey: cfg.Data.CVE.APIKey}); err != nil {
-			logSchedulerf("WARN NVD vulnerability data update failed: %v", err)
+		if err := vulnerability.UpdateNVD(ctx, securityDir, vulnerability.NVDConfig{
+			Source: cfg.Data.CVE.Source,
+			Warn: func(count int, firstID string) {
+				logSchedulerf("WARN NVD skipped %d CVE record(s) with invalid timestamps; first CVE id: %s", count, firstID)
+			},
+			WarnFailure: func(err error) {
+				logSchedulerf("WARN %v", err)
+			},
+		}); err != nil {
 			updateErrors = append(updateErrors, err)
 		}
 		if cfg.Data.Trivy.Enabled {

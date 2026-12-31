@@ -7,11 +7,14 @@ import (
 	"io"
 	"io/fs"
 	"math"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/apimgr/zipcodes/src/common/theme"
 	"github.com/tdewolff/parse/v2"
@@ -34,12 +37,12 @@ func TestEmbeddedStylesheetsMeetArchitectureConstraints(t *testing.T) {
 			return err
 		}
 		if offset := cssTemplateActionOffset(data); offset >= 0 {
-			t.Errorf("%s:%d contains a template action in a plain CSS file", stylesheet, sourceLine(data, offset))
+			t.Errorf("%s", cssRuleDiagnostic(stylesheet, data, offset, "no-template-actions", "contains a template action in a plain CSS file"))
 			return nil
 		}
 		if path.Base(stylesheet) == "common.css" {
 			for _, violation := range cssMediaBehaviorViolations(data) {
-				t.Errorf("%s:%d %s", stylesheet, violation.line, violation.message)
+				t.Errorf("%s:%d [%s] %s", stylesheet, violation.line, violation.rule, violation.message)
 			}
 		}
 		parser := css.NewParser(parse.NewInput(bytes.NewReader(data)), false)
@@ -49,12 +52,14 @@ func TestEmbeddedStylesheetsMeetArchitectureConstraints(t *testing.T) {
 		printParents := make([]bool, 0, 4)
 		importantOverride := false
 		importantParents := make([]bool, 0, 4)
+		forcedColorsOverride := false
+		forcedColorsParents := make([]bool, 0, 4)
 		selectors := make([]string, 0, 2)
 		for {
 			grammar, _, value := parser.Next()
 			if grammar == css.ErrorGrammar {
 				if err := parser.Err(); err != nil && !errors.Is(err, io.EOF) {
-					return fmt.Errorf("%s:%d CSS parse error: %w", stylesheet, sourceLine(data, parser.Offset()), err)
+					return fmt.Errorf("%s:%d [css-parse] CSS parse error: %w", stylesheet, sourceLine(data, parser.Offset()), err)
 				}
 				break
 			}
@@ -64,12 +69,16 @@ func TestEmbeddedStylesheetsMeetArchitectureConstraints(t *testing.T) {
 				atRule := strings.ToLower(strings.TrimSpace(string(value)) + cssTokensString(parser.Values()))
 				printParents = append(printParents, printOverride)
 				importantParents = append(importantParents, importantOverride)
+				forcedColorsParents = append(forcedColorsParents, forcedColorsOverride)
 				printMedia, reducedMotionMedia := cssImportantOverrideMedia(atRule)
 				if printMedia {
 					printOverride = true
 				}
 				if printMedia || reducedMotionMedia {
 					importantOverride = true
+				}
+				if cssForcedColorsMedia(atRule) {
+					forcedColorsOverride = true
 				}
 				if strings.HasPrefix(atRule, "@layer ") {
 					layer = strings.TrimSpace(strings.TrimPrefix(atRule, "@layer "))
@@ -87,6 +96,10 @@ func TestEmbeddedStylesheetsMeetArchitectureConstraints(t *testing.T) {
 					importantOverride = importantParents[len(importantParents)-1]
 					importantParents = importantParents[:len(importantParents)-1]
 				}
+				if len(forcedColorsParents) > 0 {
+					forcedColorsOverride = forcedColorsParents[len(forcedColorsParents)-1]
+					forcedColorsParents = forcedColorsParents[:len(forcedColorsParents)-1]
+				}
 			case css.BeginRulesetGrammar:
 				selector := strings.TrimSpace(string(value) + cssTokensString(parser.Values()))
 				checkCSSRuleset(t, stylesheet, data, parser.Offset(), layer, selector)
@@ -102,7 +115,7 @@ func TestEmbeddedStylesheetsMeetArchitectureConstraints(t *testing.T) {
 					selectors = selectors[:len(selectors)-1]
 				}
 			case css.DeclarationGrammar, css.CustomPropertyGrammar:
-				checkCSSDeclaration(t, stylesheet, data, parser, layer, printOverride, importantOverride, selectors, value)
+				checkCSSDeclaration(t, stylesheet, data, parser, layer, printOverride, importantOverride, forcedColorsOverride, selectors, value)
 				if layer == "base" && len(selectors) > 0 && selectors[len(selectors)-1] == ":focus-visible" && strings.TrimSpace(string(value)) == "box-shadow" && strings.TrimSpace(cssTokensString(parser.Values())) == "var(--focus-ring)" {
 					focusVisibleRingFound = true
 				}
@@ -113,11 +126,44 @@ func TestEmbeddedStylesheetsMeetArchitectureConstraints(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse embedded stylesheets: %v", err)
 	}
-	if len(focusVisibleRules) != 1 {
-		t.Errorf("base :focus-visible rule at %s: found %d rules, want exactly one", strings.Join(focusVisibleRules, ", "), len(focusVisibleRules))
+	for _, diagnostic := range cssFocusVisibleDiagnostics(focusVisibleRules, focusVisibleRingFound) {
+		t.Error(diagnostic)
 	}
-	if !focusVisibleRingFound {
-		t.Error("base :focus-visible rule must draw the shared --focus-ring token")
+}
+
+func TestCSSFocusVisibleDiagnosticsIncludeSourceLocation(t *testing.T) {
+	tests := []struct {
+		name       string
+		locations  []string
+		ringFound  bool
+		wantSubstr string
+	}{
+		{name: "missing rule", wantSubstr: "static/css/common.css:1"},
+		{name: "missing ring", locations: []string{"static/css/common.css:8"}, wantSubstr: "static/css/common.css:8"},
+		{name: "valid", locations: []string{"static/css/common.css:8"}, ringFound: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			diagnostics := cssFocusVisibleDiagnostics(test.locations, test.ringFound)
+			if test.wantSubstr == "" {
+				if len(diagnostics) != 0 {
+					t.Fatalf("cssFocusVisibleDiagnostics() = %v, want no diagnostics", diagnostics)
+				}
+				return
+			}
+			if len(diagnostics) == 0 || !strings.Contains(diagnostics[0], test.wantSubstr) || !strings.Contains(diagnostics[0], "focus-visible") {
+				t.Fatalf("cssFocusVisibleDiagnostics() = %v, want location %q and rule", diagnostics, test.wantSubstr)
+			}
+		})
+	}
+}
+
+func TestCSSRequiredBlockDiagnosticsIncludeSourceLocation(t *testing.T) {
+	if got := cssRequiredBlockDiagnostic("reduced-motion", nil, 0); got != "static/css/common.css:1 [required-reduced-motion] found 0 blocks, want exactly one" {
+		t.Fatalf("missing block diagnostic = %q", got)
+	}
+	if got := cssRequiredBlockDiagnostic("print", []string{"static/css/common.css:4", "static/css/common.css:12"}, 2); got != "static/css/common.css:4, static/css/common.css:12 [required-print] found 2 blocks, want exactly one" {
+		t.Fatalf("duplicate block diagnostic = %q", got)
 	}
 }
 
@@ -137,7 +183,27 @@ type cssMediaFrame struct {
 
 type cssMediaViolation struct {
 	line    int
+	rule    string
 	message string
+}
+
+func cssFocusVisibleDiagnostics(locations []string, ringFound bool) []string {
+	var diagnostics []string
+	if len(locations) != 1 {
+		location := strings.Join(locations, ", ")
+		if location == "" {
+			location = "static/css/common.css:1"
+		}
+		diagnostics = append(diagnostics, fmt.Sprintf("%s [focus-visible] found %d base rules, want exactly one", location, len(locations)))
+	}
+	if !ringFound {
+		location := "static/css/common.css:1"
+		if len(locations) > 0 {
+			location = locations[0]
+		}
+		diagnostics = append(diagnostics, fmt.Sprintf("%s [focus-visible] base rule must draw the shared --focus-ring token", location))
+	}
+	return diagnostics
 }
 
 func cssMediaBehaviorViolations(source []byte) []cssMediaViolation {
@@ -214,22 +280,22 @@ func cssMediaBehaviorViolations(source []byte) []cssMediaViolation {
 	}
 	if !hasCSSMediaDeclaration(rules, reducedQuery, "utilities", "*", "animation", "none") ||
 		!hasCSSMediaDeclaration(rules, reducedQuery, "utilities", "*", "transition", "none") {
-		violations = append(violations, cssMediaViolation{line: reducedLine, message: "reduced-motion utilities must remove animation and transition for every element"})
+		violations = append(violations, cssMediaViolation{line: reducedLine, rule: "reduced-motion", message: "reduced-motion utilities must remove animation and transition for every element"})
 	}
 	if !hasCSSMediaDeclaration(rules, reducedQuery, "utilities", "*", "scroll-behavior", "auto") {
-		violations = append(violations, cssMediaViolation{line: reducedLine, message: "reduced-motion utilities must set scroll-behavior to auto"})
+		violations = append(violations, cssMediaViolation{line: reducedLine, rule: "reduced-motion", message: "reduced-motion utilities must set scroll-behavior to auto"})
 	}
 	if !hasCSSMediaDeclaration(rules, printQuery, "utilities", "body", "background", "white") ||
 		!hasCSSMediaDeclaration(rules, printQuery, "utilities", "body", "color", "black") {
-		violations = append(violations, cssMediaViolation{line: printLine, message: "print utilities must use a white background and black text"})
+		violations = append(violations, cssMediaViolation{line: printLine, rule: "print", message: "print utilities must use a white background and black text"})
 	}
 	for _, selector := range []string{".site-header", ".nav-panel", ".nav-overlay", ".toast-container", ".banner-dock", ".cookie-banner", ".site-banner", ".update-banner"} {
 		if !hasCSSMediaDeclaration(rules, printQuery, "utilities", selector, "display", "none") {
-			violations = append(violations, cssMediaViolation{line: printLine, message: "print utilities must hide " + selector})
+			violations = append(violations, cssMediaViolation{line: printLine, rule: "print", message: "print utilities must hide " + selector})
 		}
 	}
 	if !hasCSSMediaDeclarationContaining(rules, printQuery, "utilities", "a[href]::after", "content", "attr(href)") {
-		violations = append(violations, cssMediaViolation{line: printLine, message: "print utilities must show link URLs"})
+		violations = append(violations, cssMediaViolation{line: printLine, rule: "print", message: "print utilities must show link URLs"})
 	}
 	forcedColorsQuery := "@media (forced-colors: active)"
 	forcedColorsLine := mediaLines[forcedColorsQuery]
@@ -238,11 +304,11 @@ func cssMediaBehaviorViolations(source []byte) []cssMediaViolation {
 	}
 	for _, selector := range []string{".input", ".btn", ".tile", ".toggle-track"} {
 		if !hasCSSMediaDeclaration(rules, forcedColorsQuery, "components", selector, "border-color", "canvastext") {
-			violations = append(violations, cssMediaViolation{line: forcedColorsLine, message: "forced-colors components must preserve the " + selector + " border with CanvasText"})
+			violations = append(violations, cssMediaViolation{line: forcedColorsLine, rule: "forced-colors", message: "forced-colors components must preserve the " + selector + " border with CanvasText"})
 		}
 	}
 	if !hasCSSMediaDeclarationContaining(rules, forcedColorsQuery, "components", ":focus-visible", "outline", "highlight") {
-		violations = append(violations, cssMediaViolation{line: forcedColorsLine, message: "forced-colors components must preserve focus rings with Highlight"})
+		violations = append(violations, cssMediaViolation{line: forcedColorsLine, rule: "forced-colors", message: "forced-colors components must preserve focus rings with Highlight"})
 	}
 	contrastQuery := "@media (prefers-contrast: more)"
 	contrastLine := mediaLines[contrastQuery]
@@ -251,7 +317,7 @@ func cssMediaBehaviorViolations(source []byte) []cssMediaViolation {
 	}
 	for _, selector := range []string{".input", ".btn", ".tile", ".toggle-track"} {
 		if !hasCSSMediaDeclaration(rules, contrastQuery, "components", selector, "border-color", "var(--color-text)") {
-			violations = append(violations, cssMediaViolation{line: contrastLine, message: "high-contrast components must raise the " + selector + " border to --color-text"})
+			violations = append(violations, cssMediaViolation{line: contrastLine, rule: "prefers-contrast", message: "high-contrast components must raise the " + selector + " border to --color-text"})
 		}
 	}
 	return violations
@@ -412,6 +478,9 @@ func TestCSSHandwrittenStylesheetAllowlist(t *testing.T) {
 			t.Errorf("unapproved stylesheet %q was accepted", stylesheet)
 		}
 	}
+	if exemptCatalogStylesheet("static/css/vendor/library.css") {
+		t.Fatal("third-party CSS under static/css/vendor bypasses catalog contract checks")
+	}
 }
 
 func allowedHandwrittenStylesheet(name string) bool {
@@ -505,6 +574,74 @@ func cssImportantOverrideMedia(atRule string) (printOverride, reducedMotionOverr
 	}
 }
 
+func cssForcedColorsMedia(atRule string) bool {
+	normalized := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(atRule))), "")
+	return normalized == "@media(forced-colors:active)"
+}
+
+func TestCSSSystemColorsRequireForcedColors(t *testing.T) {
+	for _, test := range []struct {
+		value              string
+		forcedColorsActive bool
+		wantViolation      bool
+	}{
+		{value: "Canvas", wantViolation: true},
+		{value: "ButtonText", wantViolation: true},
+		{value: "WindowText", wantViolation: true},
+		{value: "CanvasText", wantViolation: true},
+		{value: "Highlight", wantViolation: true},
+		{value: "Canvas", forcedColorsActive: true},
+		{value: "ButtonText", forcedColorsActive: true},
+		{value: "CanvasText", forcedColorsActive: true},
+		{value: "Highlight", forcedColorsActive: true},
+		{value: "var(--color-text)"},
+		{value: `content: "CanvasText"`},
+	} {
+		if got := hasUnscopedCSSSystemColor(test.value, test.forcedColorsActive); got != test.wantViolation {
+			t.Errorf("hasUnscopedCSSSystemColor(%q, %t) = %t, want %t", test.value, test.forcedColorsActive, got, test.wantViolation)
+		}
+	}
+}
+
+var cssSystemColor = regexp.MustCompile(`(?i)(?:^|[^a-z-])(?:accentcolor(?:text)?|activeborder|activecaption|activetext|appworkspace|background|buttonborder|buttonface|buttonhighlight|buttonshadow|buttontext|canvas(?:text)?|captiontext|field(?:text)?|graytext|highlight(?:text)?|inactiveborder|inactivecaption(?:text)?|infobackground|infotext|linktext|mark(?:text)?|menu(?:text)?|scrollbar|selecteditem(?:text)?|threed(?:darkshadow|face|highlight|lightshadow|shadow)|visitedtext|window(?:frame|text)?)(?:$|[^a-z-])`)
+
+func hasUnscopedCSSSystemColor(value string, forcedColorsOverride bool) bool {
+	if forcedColorsOverride {
+		return false
+	}
+	value = string(stripCSSComments([]byte(value)))
+	value = cssMaskQuotedStrings(value)
+	return cssSystemColor.MatchString(value)
+}
+
+func cssMaskQuotedStrings(value string) string {
+	masked := []byte(value)
+	var quote byte
+	escaped := false
+	for index := range masked {
+		current := masked[index]
+		if quote != 0 {
+			masked[index] = ' '
+			if escaped {
+				escaped = false
+				continue
+			}
+			switch current {
+			case '\\':
+				escaped = true
+			case quote:
+				quote = 0
+			}
+			continue
+		}
+		if current == '\'' || current == '"' {
+			quote = current
+			masked[index] = ' '
+		}
+	}
+	return string(masked)
+}
+
 func TestCSSRejectsTemplateActions(t *testing.T) {
 	source := []byte(".valid { color: var(--color-text); }\n{{.Dark.Primary}}\n")
 	offset := cssTemplateActionOffset(source)
@@ -519,6 +656,540 @@ func TestCSSRejectsTemplateActions(t *testing.T) {
 	}
 }
 
+func TestCSSRejectsTransitionAllAcrossComments(t *testing.T) {
+	for _, value := range []string{
+		"all 200ms ease",
+		"opacity 200ms, all 1s",
+		"/* comment */ all 200ms",
+	} {
+		if !hasAllTransition(value) {
+			t.Errorf("hasAllTransition(%q) = false, want true", value)
+		}
+	}
+	for _, value := range []string{
+		"opacity 200ms ease",
+		"background-color var(--transition-fast)",
+		"cubic-bezier(0, 0, 1, 1) 200ms",
+	} {
+		if hasAllTransition(value) {
+			t.Errorf("hasAllTransition(%q) = true, want false", value)
+		}
+	}
+}
+
+func TestScopedJavaScriptFeatureMatrix(t *testing.T) {
+	tests := []struct {
+		name      string
+		files     []string
+		idea      string
+		templates fstest.MapFS
+		routes    []string
+		wantRule  string
+		wantSite  string
+	}{
+		{
+			name:   "declared page feature is loaded by its registered page",
+			files:  []string{"static/js/pages/health.js"},
+			idea:   scopedJavaScriptIdea("static/js/pages/health.js", "page-health", "Visitors pause or resume refresh; JavaScript is required because HTML, CSS, and the server cannot refresh in place."),
+			routes: []string{"/health"},
+			templates: scopedJavaScriptTemplates(
+				"template/page/health.tmpl", `<main class="page-health" data-scoped-script="static/js/pages/health.js"></main>`,
+				"template/partial/scripts.tmpl", scopedJavaScriptEmitter("static/js/pages/health.js"),
+			),
+		},
+		{
+			name:   "missing IDEA feature row",
+			files:  []string{"static/js/pages/health.js"},
+			idea:   "### JavaScript features\n| Feature | File | Page or component | User action and why HTML/CSS cannot do it |\n|---|---|---|---|\n",
+			routes: []string{"/health"},
+			templates: scopedJavaScriptTemplates(
+				"template/page/health.tmpl", `<main class="page-health" data-scoped-script="static/js/pages/health.js"></main>`,
+				"template/partial/scripts.tmpl", scopedJavaScriptEmitter("static/js/pages/health.js"),
+			),
+			wantRule: "javascript-feature-inventory",
+			wantSite: "IDEA.md:1",
+		},
+		{
+			name:  "missing registered page",
+			files: []string{"static/js/pages/health.js"},
+			idea:  scopedJavaScriptIdea("static/js/pages/health.js", "page-health", "Visitors pause refresh; JavaScript is required because HTML, CSS, and the server cannot refresh in place."),
+			templates: scopedJavaScriptTemplates(
+				"template/page/health.tmpl", `<main class="page-health" data-scoped-script="static/js/pages/health.js"></main>`,
+				"template/partial/scripts.tmpl", scopedJavaScriptEmitter("static/js/pages/health.js"),
+			),
+			wantRule: "javascript-scope-target",
+			wantSite: "IDEA.md:4",
+		},
+		{
+			name:   "page hook must be in its page template",
+			files:  []string{"static/js/pages/health.js"},
+			idea:   scopedJavaScriptIdea("static/js/pages/health.js", "page-health", "Visitors pause refresh; JavaScript is required because HTML, CSS, and the server cannot refresh in place."),
+			routes: []string{"/health"},
+			templates: scopedJavaScriptTemplates(
+				"template/page/health.tmpl", `<main class="page-other" data-scoped-script="static/js/pages/health.js"></main>`,
+				"template/partial/scripts.tmpl", scopedJavaScriptEmitter("static/js/pages/health.js"),
+			),
+			wantRule: "javascript-scope-target",
+			wantSite: "template/page/health.tmpl:1",
+		},
+		{
+			name:   "page template must request its file",
+			files:  []string{"static/js/pages/health.js"},
+			idea:   scopedJavaScriptIdea("static/js/pages/health.js", "page-health", "Visitors pause refresh; JavaScript is required because HTML, CSS, and the server cannot refresh in place."),
+			routes: []string{"/health"},
+			templates: scopedJavaScriptTemplates(
+				"template/page/health.tmpl", `<main class="page-health"></main>`,
+				"template/partial/scripts.tmpl", scopedJavaScriptEmitter("static/js/pages/health.js"),
+			),
+			wantRule: "javascript-template-loading",
+			wantSite: "template/page/health.tmpl:1",
+		},
+		{
+			name:   "comment mentioning the file does not request it",
+			files:  []string{"static/js/pages/health.js"},
+			idea:   scopedJavaScriptIdea("static/js/pages/health.js", "page-health", "Visitors pause refresh; JavaScript is required because HTML, CSS, and the server cannot refresh in place."),
+			routes: []string{"/health"},
+			templates: scopedJavaScriptTemplates(
+				"template/page/health.tmpl", "<!-- data-scoped-script=\"static/js/pages/health.js\" -->\n<main class=\"page-health\"></main>",
+				"template/partial/scripts.tmpl", scopedJavaScriptEmitter("static/js/pages/health.js"),
+			),
+			wantRule: "javascript-template-loading",
+			wantSite: "template/page/health.tmpl:2",
+		},
+		{
+			name:   "inert text mentioning the file does not request it",
+			files:  []string{"static/js/pages/health.js"},
+			idea:   scopedJavaScriptIdea("static/js/pages/health.js", "page-health", "Visitors pause refresh; JavaScript is required because HTML, CSS, and the server cannot refresh in place."),
+			routes: []string{"/health"},
+			templates: scopedJavaScriptTemplates(
+				"template/page/health.tmpl", "<main class=\"page-health\">static/js/pages/health.js</main>",
+				"template/partial/scripts.tmpl", scopedJavaScriptEmitter("static/js/pages/health.js"),
+			),
+			wantRule: "javascript-template-loading",
+			wantSite: "template/page/health.tmpl:1",
+		},
+		{
+			name:   "emission must follow app.js and appear once",
+			files:  []string{"static/js/pages/health.js"},
+			idea:   scopedJavaScriptIdea("static/js/pages/health.js", "page-health", "Visitors pause refresh; JavaScript is required because HTML and CSS cannot refresh in place."),
+			routes: []string{"/health"},
+			templates: scopedJavaScriptTemplates(
+				"template/page/health.tmpl", `<main class="page-health" data-scoped-script="static/js/pages/health.js"></main>`,
+				"template/partial/scripts.tmpl", `<script src="{{asset .BaseURL "/static/js/pages/health.js" .BuildStamp}}" defer></script>
+<script src="{{asset .BaseURL "/static/js/app.js" .BuildStamp}}" defer></script>`,
+			),
+			wantRule: "javascript-script-emission",
+			wantSite: "template/partial/scripts.tmpl:1",
+		},
+		{
+			name:   "missing scripts partial reports its template location",
+			files:  []string{"static/js/pages/health.js"},
+			idea:   scopedJavaScriptIdea("static/js/pages/health.js", "page-health", "Visitors pause refresh; JavaScript is required because HTML, CSS, and the server cannot refresh in place."),
+			routes: []string{"/health"},
+			templates: scopedJavaScriptTemplates(
+				"template/page/health.tmpl", `<main class="page-health" data-scoped-script="static/js/pages/health.js"></main>`,
+			),
+			wantRule: "javascript-script-emission",
+			wantSite: "template/partial/scripts.tmpl:1",
+		},
+		{
+			name:  "declared component feature is loaded by an existing component",
+			files: []string{"static/js/components/search.js"},
+			idea:  scopedJavaScriptIdea("static/js/components/search.js", "search", "Visitors submit the form; JavaScript is required because HTML, CSS, and the server cannot update results in place."),
+			templates: scopedJavaScriptTemplates(
+				"template/partial/search.tmpl", `<form data-js-search data-scoped-script="static/js/components/search.js"></form>`,
+				"template/partial/scripts.tmpl", scopedJavaScriptEmitter("static/js/components/search.js"),
+			),
+		},
+		{
+			name:  "repeated component instances use one central emitter",
+			files: []string{"static/js/components/search.js"},
+			idea:  scopedJavaScriptIdea("static/js/components/search.js", "search", "Visitors submit the form; JavaScript is required because HTML, CSS, and the server cannot update results in place."),
+			templates: scopedJavaScriptTemplates(
+				"template/partial/search.tmpl", `<form data-js-search data-scoped-script="static/js/components/search.js"></form>
+<form data-js-search data-scoped-script="static/js/components/search.js"></form>`,
+				"template/partial/scripts.tmpl", scopedJavaScriptEmitter("static/js/components/search.js"),
+			),
+		},
+		{
+			name:  "duplicate component script emissions are rejected",
+			files: []string{"static/js/components/search.js"},
+			idea:  scopedJavaScriptIdea("static/js/components/search.js", "search", "Visitors submit the form; JavaScript is required because HTML, CSS, and the server cannot update results in place."),
+			templates: scopedJavaScriptTemplates(
+				"template/partial/search.tmpl", `<form data-js-search data-scoped-script="static/js/components/search.js"></form>`,
+				"template/partial/scripts.tmpl", `<script src="{{asset .BaseURL "/static/js/app.js" .BuildStamp}}" defer></script>
+{{range .ScopedScripts}}<script src="{{asset $.BaseURL . $.BuildStamp}}" defer></script>{{end}}
+<script src="{{asset .BaseURL "/static/js/components/search.js" .BuildStamp}}" defer></script>`,
+			),
+			wantRule: "javascript-script-emission",
+		},
+		{
+			name:  "component partial must request its file",
+			files: []string{"static/js/components/search.js"},
+			idea:  scopedJavaScriptIdea("static/js/components/search.js", "search", "Visitors submit the form; JavaScript is required because HTML, CSS, and the server cannot update results in place."),
+			templates: scopedJavaScriptTemplates(
+				"template/partial/search.tmpl", `<form data-js-search></form>`,
+				"template/partial/scripts.tmpl", scopedJavaScriptEmitter("static/js/components/search.js"),
+			),
+			wantRule: "javascript-template-loading",
+		},
+		{
+			name:   "IDEA row must name the matching scope",
+			files:  []string{"static/js/pages/health.js"},
+			idea:   scopedJavaScriptIdea("static/js/pages/health.js", "page-search", "Visitors pause refresh; JavaScript is required because HTML, CSS, and the server cannot refresh in place."),
+			routes: []string{"/health"},
+			templates: scopedJavaScriptTemplates(
+				"template/page/health.tmpl", `<main class="page-health" data-scoped-script="static/js/pages/health.js"></main>`,
+				"template/partial/scripts.tmpl", scopedJavaScriptEmitter("static/js/pages/health.js"),
+			),
+			wantRule: "javascript-feature-inventory",
+		},
+		{
+			name:   "IDEA feature row needs an action and rationale",
+			files:  []string{"static/js/pages/health.js"},
+			idea:   scopedJavaScriptIdea("static/js/pages/health.js", "page-health", "Refresh behavior."),
+			routes: []string{"/health"},
+			templates: scopedJavaScriptTemplates(
+				"template/page/health.tmpl", `<main class="page-health" data-scoped-script="static/js/pages/health.js"></main>`,
+				"template/partial/scripts.tmpl", scopedJavaScriptEmitter("static/js/pages/health.js"),
+			),
+			wantRule: "javascript-feature-inventory",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			diagnostics := scopedJavaScriptMatrixDiagnostics(test.files, []byte(test.idea), test.templates, test.routes)
+			if test.wantRule == "" {
+				if len(diagnostics) != 0 {
+					t.Fatalf("unexpected scoped JavaScript diagnostics: %s", strings.Join(diagnostics, "; "))
+				}
+				return
+			}
+			for _, diagnostic := range diagnostics {
+				if strings.Contains(diagnostic, "["+test.wantRule+"]") {
+					if test.wantSite != "" && !strings.Contains(diagnostic, test.wantSite+" ["+test.wantRule+"]") {
+						t.Fatalf("[%s] diagnostic lacks source location %q; got %s", test.wantRule, test.wantSite, diagnostic)
+					}
+					return
+				}
+			}
+			t.Fatalf("missing [%s] diagnostic; got %s", test.wantRule, strings.Join(diagnostics, "; "))
+		})
+	}
+}
+
+func TestEmbeddedScopedJavaScriptFeatureMatrix(t *testing.T) {
+	idea, err := os.ReadFile(filepath.Join(projectRoot(t), "IDEA.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := make([]string, 0)
+	if err := fs.WalkDir(staticFiles, "static/js", func(name string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() || path.Ext(name) != ".js" {
+			return nil
+		}
+		files = append(files, name)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, diagnostic := range scopedJavaScriptMatrixDiagnostics(files, idea, webTemplateFiles, serverPageRouteRegistry) {
+		t.Error(diagnostic)
+	}
+}
+
+type scopedJavaScriptFeature struct {
+	name        string
+	scope       string
+	description string
+	line        int
+}
+
+func scopedJavaScriptMatrixDiagnostics(files []string, idea []byte, templates fs.FS, routes []string) []string {
+	features := parseScopedJavaScriptFeatures(idea)
+	usedFeatures := make(map[string]bool, len(features))
+	diagnostics := make([]string, 0)
+	for _, file := range files {
+		directory, nameWithExt := path.Split(file)
+		name := strings.TrimSuffix(nameWithExt, ".js")
+		kind := strings.TrimSuffix(strings.TrimPrefix(directory, "static/js/"), "/")
+		if kind != "pages" && kind != "components" {
+			continue
+		}
+		feature, found := features[file]
+		if !found {
+			diagnostics = append(diagnostics, formatJavaScriptDiagnostic("IDEA.md", markdownSectionLine(idea, "### JavaScript features"), "javascript-feature-inventory", fmt.Sprintf("has no JavaScript feature row for %s", file)))
+		} else {
+			usedFeatures[file] = true
+			if feature.line < 1 || !strings.EqualFold(feature.name, name) || !scopedJavaScriptScopeMatches(kind, name, feature.scope) || !scopedJavaScriptExplanationIsSubstantive(feature.description) {
+				diagnostics = append(diagnostics, formatJavaScriptDiagnostic("IDEA.md", feature.line, "javascript-feature-inventory", fmt.Sprintf("row for %s must name its matching %s and explain a user action plus why HTML/CSS/server behavior cannot provide it", file, strings.TrimSuffix(kind, "s"))))
+			}
+		}
+		if source, line, detail := scopedJavaScriptTargetDiagnostic(file, kind, name, feature, found, idea, templates, routes); detail != "" {
+			diagnostics = append(diagnostics, formatJavaScriptDiagnostic(source, line, "javascript-scope-target", detail))
+		}
+		if source, line, detail := scopedJavaScriptTemplateLoad(file, kind, name, templates); detail != "" {
+			diagnostics = append(diagnostics, formatJavaScriptDiagnostic(source, line, "javascript-template-loading", detail))
+		}
+		if source, line, detail := scopedJavaScriptEmissionDiagnostic(file, templates); detail != "" {
+			diagnostics = append(diagnostics, formatJavaScriptDiagnostic(source, line, "javascript-script-emission", detail))
+		}
+	}
+	for file, feature := range features {
+		if !usedFeatures[file] {
+			diagnostics = append(diagnostics, formatJavaScriptDiagnostic("IDEA.md", feature.line, "javascript-feature-file", fmt.Sprintf("declares scoped file %q without a matching file", file)))
+		}
+	}
+	return diagnostics
+}
+
+func formatJavaScriptDiagnostic(file string, line int, rule, detail string) string {
+	if line < 1 {
+		line = 1
+	}
+	return fmt.Sprintf("%s:%d [%s] %s", file, line, rule, detail)
+}
+
+func markdownSectionLine(contents []byte, heading string) int {
+	for lineNumber, line := range strings.Split(string(contents), "\n") {
+		if strings.TrimSpace(line) == heading {
+			return lineNumber + 1
+		}
+	}
+	return 1
+}
+
+func parseScopedJavaScriptFeatures(idea []byte) map[string]scopedJavaScriptFeature {
+	features := make(map[string]scopedJavaScriptFeature)
+	inSection := false
+	filePattern := regexp.MustCompile(`static/js/(?:pages|components)/[A-Za-z0-9_-]+\.js`)
+	for lineNumber, line := range strings.Split(string(idea), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "### ") {
+			inSection = trimmed == "### JavaScript features"
+			continue
+		}
+		if !inSection || !strings.HasPrefix(trimmed, "|") {
+			continue
+		}
+		cells := strings.Split(trimmed, "|")
+		if len(cells) < 6 {
+			continue
+		}
+		matches := filePattern.FindAllString(strings.TrimSpace(cells[2]), -1)
+		if len(matches) != 1 || strings.TrimSpace(cells[1]) == "" || strings.TrimSpace(cells[3]) == "" || strings.TrimSpace(cells[4]) == "" {
+			continue
+		}
+		file := matches[0]
+		name := strings.TrimSuffix(path.Base(file), ".js")
+		features[file] = scopedJavaScriptFeature{name: name, scope: strings.TrimSpace(cells[3]), description: strings.TrimSpace(cells[4]), line: lineNumber + 1}
+	}
+	return features
+}
+
+func scopedJavaScriptScopeMatches(kind, name, scope string) bool {
+	scope = strings.ToLower(strings.Trim(strings.TrimSpace(scope), "`"))
+	name = strings.ToLower(name)
+	if kind == "pages" {
+		return strings.Contains(scope, "page-"+name) || strings.Contains(scope, "/"+name)
+	}
+	return strings.Contains(scope, name)
+}
+
+func scopedJavaScriptExplanationIsSubstantive(description string) bool {
+	description = strings.ToLower(description)
+	if !strings.Contains(description, "javascript") || !strings.Contains(description, "html") || !strings.Contains(description, "css") || !strings.Contains(description, "server") {
+		return false
+	}
+	action := false
+	for _, word := range []string{"user", "visitor", "click", "pause", "resume", "submit", "select", "activate", "choose", "request"} {
+		if strings.Contains(description, word) {
+			action = true
+			break
+		}
+	}
+	rationale := false
+	for _, word := range []string{"cannot", "required", "requires", "needs", "not possible", "only javascript"} {
+		if strings.Contains(description, word) {
+			rationale = true
+			break
+		}
+	}
+	return action && rationale
+}
+
+func scopedJavaScriptTargetDiagnostic(file, kind, name string, feature scopedJavaScriptFeature, hasFeature bool, idea []byte, templates fs.FS, routes []string) (string, int, string) {
+	if kind == "pages" {
+		routeExists := false
+		for _, route := range routes {
+			if path.Base(strings.TrimSuffix(route, "/")) == name {
+				routeExists = true
+				break
+			}
+		}
+		if !routeExists {
+			if hasFeature {
+				return "IDEA.md", feature.line, fmt.Sprintf("declared page %q has no matching registered route", name)
+			}
+			return file, 1, fmt.Sprintf("has no matching registered page %q", name)
+		}
+		templateName := "template/page/" + name + ".tmpl"
+		data, err := fs.ReadFile(templates, templateName)
+		if err != nil {
+			if hasFeature {
+				return "IDEA.md", feature.line, fmt.Sprintf("declared page %q has no matching page template", name)
+			}
+			return templateName, 1, fmt.Sprintf("page template for %q is missing", name)
+		}
+		if !strings.Contains(string(data), "page-"+name) {
+			return templateName, templateAnchorLine(data, "page-"+name), fmt.Sprintf("template does not identify the %q page", name)
+		}
+		return "", 0, ""
+	}
+	if _, err := fs.Stat(templates, "template/partial/"+name+".tmpl"); err == nil {
+		return "", 0, ""
+	}
+	if ideaUIComponentLine(idea, name) > 0 {
+		return "", 0, ""
+	}
+	if hasFeature {
+		return "IDEA.md", feature.line, fmt.Sprintf("declared component %q has no matching template or IDEA.md component row", name)
+	}
+	return "IDEA.md", markdownSectionLine(idea, "### UI components"), fmt.Sprintf("has no matching component %q in templates or IDEA.md", name)
+}
+
+func ideaUIComponentLine(idea []byte, name string) int {
+	inSection := false
+	for lineNumber, line := range strings.Split(string(idea), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "### ") {
+			inSection = trimmed == "### UI components"
+			continue
+		}
+		if inSection && strings.HasPrefix(trimmed, "|") && strings.Contains(strings.ToLower(trimmed), strings.ToLower(name)) {
+			return lineNumber + 1
+		}
+	}
+	return 0
+}
+
+func templateAnchorLine(source []byte, marker string) int {
+	if offset := strings.Index(string(source), marker); offset >= 0 {
+		return sourceLine(source, offset)
+	}
+	return 1
+}
+
+func scopedJavaScriptTemplateLoad(file, kind, name string, templates fs.FS) (string, int, string) {
+	ownerTemplate := "template/page/" + name + ".tmpl"
+	if kind == "components" {
+		ownerTemplate = "template/partial/" + name + ".tmpl"
+	}
+	data, err := fs.ReadFile(templates, ownerTemplate)
+	if err != nil {
+		return ownerTemplate, 1, "owner template is missing"
+	}
+	if scopedJavaScriptTemplateReference(data, file) {
+		return "", 0, ""
+	}
+	return ownerTemplate, templateAnchorLine(data, "page-"+name), "does not request its scoped JavaScript file"
+}
+
+func scopedJavaScriptTemplateReference(data []byte, file string) bool {
+	comment := regexp.MustCompile(`(?s)<!--.*?-->|\{\{-?\s*/\*.*?\*/\s*-?\}\}`)
+	withoutComments := comment.ReplaceAllFunc(data, func(match []byte) []byte {
+		clean := bytes.Clone(match)
+		for index, value := range clean {
+			if value != '\n' && value != '\r' {
+				clean[index] = ' '
+			}
+		}
+		return clean
+	})
+	path := regexp.QuoteMeta(file)
+	for _, quote := range []string{`"`, `'`} {
+		pattern := regexp.MustCompile(`(?is)<[a-z][^>]*\bdata-scoped-script\s*=\s*` + quote + path + quote + `(?:\s|/?>)`)
+		if pattern.Match(withoutComments) {
+			return true
+		}
+	}
+	return false
+}
+
+func scopedJavaScriptEmissionDiagnostic(file string, templates fs.FS) (string, int, string) {
+	const scriptsPath = "template/partial/scripts.tmpl"
+	scripts, err := fs.ReadFile(templates, "template/partial/scripts.tmpl")
+	if err != nil {
+		return scriptsPath, 1, "shared scripts partial is missing"
+	}
+	source := string(scripts)
+	appOffset := strings.Index(source, "/static/js/app.js")
+	if appOffset < 0 || strings.Count(source, "/static/js/app.js") != 1 {
+		if appOffset < 0 {
+			return scriptsPath, 1, "shared scripts partial must emit app.js exactly once"
+		}
+		return scriptsPath, sourceLine(scripts, strings.LastIndex(source, "/static/js/app.js")), "shared scripts partial emits app.js more than once"
+	}
+	if offset := strings.Index(source, file); offset >= 0 {
+		return scriptsPath, sourceLine(scripts, offset), "scoped script must be emitted by the shared loop"
+	}
+	loopPattern := regexp.MustCompile(`\{\{range\b[^}]*\}\}`)
+	loops := loopPattern.FindAllStringIndex(source, -1)
+	if len(loops) != 1 {
+		if len(loops) > 1 {
+			return scriptsPath, sourceLine(scripts, loops[1][0]), "shared scripts partial has more than one scoped-script emitter"
+		}
+		return scriptsPath, sourceLine(scripts, appOffset), "shared scripts partial must emit scoped scripts after app.js"
+	}
+	loopOffset := loops[0][0]
+	if loopOffset < appOffset {
+		return scriptsPath, sourceLine(scripts, loopOffset), "scoped-script emitter must follow app.js"
+	}
+	if strings.Count(source, "<script") != 2 {
+		if count := strings.Count(source, "<script"); count > 2 {
+			extraOffset := strings.Index(source[strings.Index(source, "<script")+1:], "<script")
+			if extraOffset >= 0 {
+				extraOffset += strings.Index(source, "<script") + 1
+				return scriptsPath, sourceLine(scripts, extraOffset), "shared scripts partial must emit only app.js and the scoped-script loop"
+			}
+		}
+		return scriptsPath, sourceLine(scripts, loopOffset), "shared scripts partial must emit app.js and one scoped-script loop"
+	}
+	loopEnd := strings.Index(source[loops[0][1]:], "{{end}}")
+	loopBody := ""
+	if loopEnd >= 0 {
+		loopBody = source[loops[0][1] : loops[0][1]+loopEnd]
+	}
+	if loopEnd < 0 || !strings.Contains(loopBody, "<script") || !strings.Contains(loopBody, "src=") || !strings.Contains(loopBody, "defer") {
+		return scriptsPath, sourceLine(scripts, loopOffset), "scoped loop must emit one deferred external script"
+	}
+	if offset := strings.Index(source, "/static/js/"+path.Base(file)); offset >= 0 {
+		return scriptsPath, sourceLine(scripts, offset), "scoped script must be emitted by the shared loop"
+	}
+	return "", 0, ""
+}
+
+func scopedJavaScriptIdea(file, scope, description string) string {
+	return "### JavaScript features\n| Feature | File | Page or component | User action and why HTML/CSS cannot do it |\n|---|---|---|---|\n| Test behavior | `" + file + "` | `" + scope + "` | " + description + " |\n"
+}
+
+func scopedJavaScriptEmitter(file string) string {
+	return `<script src="{{asset .BaseURL "/static/js/app.js" .BuildStamp}}" defer></script>
+{{range .ScopedScripts}}<script src="{{asset $.BaseURL . $.BuildStamp}}" defer></script>{{end}}`
+}
+
+func scopedJavaScriptTemplates(pathsAndBodies ...string) fstest.MapFS {
+	files := make(fstest.MapFS, len(pathsAndBodies)/2)
+	for index := 0; index+1 < len(pathsAndBodies); index += 2 {
+		files[pathsAndBodies[index]] = &fstest.MapFile{Data: []byte(pathsAndBodies[index+1])}
+	}
+	return files
+}
+
 func cssTemplateActionOffset(source []byte) int {
 	return bytes.Index(source, []byte("{{"))
 }
@@ -531,9 +1202,12 @@ func TestThemeColorPairsMeetContrastRequirements(t *testing.T) {
 	themes := []struct {
 		name     string
 		selector string
+		media    string
 	}{
 		{name: "dark", selector: ":root"},
 		{name: "light", selector: "html.theme-light, .gallery-preview.theme-light"},
+		{name: "automatic light", selector: "html.theme-auto, .gallery-preview.theme-auto", media: "light"},
+		{name: "automatic dark", selector: "html.theme-auto, .gallery-preview.theme-auto", media: "dark"},
 	}
 	pairs := []struct {
 		foreground string
@@ -568,24 +1242,30 @@ func TestThemeColorPairsMeetContrastRequirements(t *testing.T) {
 		{foreground: "--color-primary", background: "--color-bg", minimum: 3},
 	}
 	for _, theme := range themes {
-		variables, err := cssThemeVariables(string(common), theme.selector)
+		var variables map[string]string
+		var err error
+		if theme.media != "" {
+			variables, err = cssThemeVariablesForPreference(string(common), theme.selector, theme.media)
+		} else {
+			variables, err = cssThemeVariables(string(common), theme.selector)
+		}
 		if err != nil {
 			t.Fatalf("read %s theme CSS tokens: %v", theme.name, err)
 		}
 		for _, pair := range pairs {
 			foreground, err := resolveThemeColor(variables, pair.foreground, "", make(map[string]bool))
 			if err != nil {
-				t.Errorf("static/css/common.css:%d %s theme foreground %s: %v", cssPropertyLine(common, pair.foreground), theme.name, pair.foreground, err)
+				t.Errorf("static/css/common.css:%d [theme-contrast] %s theme foreground %s: %v", cssPropertyLine(common, pair.foreground), theme.name, pair.foreground, err)
 				continue
 			}
 			background, err := resolveThemeColor(variables, pair.background, pair.base, make(map[string]bool))
 			if err != nil {
-				t.Errorf("static/css/common.css:%d %s theme background %s: %v", cssPropertyLine(common, pair.background), theme.name, pair.background, err)
+				t.Errorf("static/css/common.css:%d [theme-contrast] %s theme background %s: %v", cssPropertyLine(common, pair.background), theme.name, pair.background, err)
 				continue
 			}
 			if ratio := cssContrastRatio(foreground, background); ratio < pair.minimum {
 				line := cssPropertyLine(common, pair.foreground)
-				t.Errorf("static/css/common.css:%d %s theme contrast %s on %s is %.2f:1, want at least %.1f:1", line, theme.name, pair.foreground, pair.background, ratio, pair.minimum)
+				t.Errorf("static/css/common.css:%d [theme-contrast] %s theme contrast %s on %s is %.2f:1, want at least %.1f:1", line, theme.name, pair.foreground, pair.background, ratio, pair.minimum)
 			}
 		}
 	}
@@ -607,13 +1287,22 @@ func TestSharedCSSThemeColorsMirrorGoPalette(t *testing.T) {
 	palettes := []struct {
 		name     string
 		selector string
+		media    string
 		palette  theme.ThemePalette
 	}{
 		{name: "dark", selector: ":root", palette: theme.ThemePaletteDark},
 		{name: "light", selector: "html.theme-light, .gallery-preview.theme-light", palette: theme.ThemePaletteLight},
+		{name: "automatic light", selector: "html.theme-auto, .gallery-preview.theme-auto", media: "light", palette: theme.ThemePaletteLight},
+		{name: "automatic dark", selector: "html.theme-auto, .gallery-preview.theme-auto", media: "dark", palette: theme.ThemePaletteDark},
 	}
 	for _, item := range palettes {
-		variables, err := cssThemeVariables(string(common), item.selector)
+		var variables map[string]string
+		var err error
+		if item.media != "" {
+			variables, err = cssThemeVariablesForPreference(string(common), item.selector, item.media)
+		} else {
+			variables, err = cssThemeVariables(string(common), item.selector)
+		}
 		if err != nil {
 			t.Fatalf("read %s theme CSS tokens: %v", item.name, err)
 		}
@@ -634,10 +1323,142 @@ func TestSharedCSSThemeColorsMirrorGoPalette(t *testing.T) {
 		}
 		for property, expected := range roles {
 			if got := strings.ToLower(variables[property]); got != strings.ToLower(expected) {
-				t.Errorf("static/css/common.css:%d %s theme %s = %q, want Go palette value %q", cssPropertyLine(common, property), item.name, property, got, expected)
+				t.Errorf("static/css/common.css:%d [palette-parity] %s theme %s = %q, want Go palette value %q", cssPropertyLine(common, property), item.name, property, got, expected)
 			}
 		}
 	}
+}
+
+func TestAutomaticThemeMatchesExplicitThemeForBothPreferences(t *testing.T) {
+	common, err := staticFiles.ReadFile("static/css/common.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dark, err := cssThemeVariables(string(common), ":root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	light, err := cssThemeVariables(string(common), "html.theme-light, .gallery-preview.theme-light")
+	if err != nil {
+		t.Fatal(err)
+	}
+	autoLight, err := cssThemeVariablesForPreference(string(common), "html.theme-auto, .gallery-preview.theme-auto", "light")
+	if err != nil {
+		t.Fatal(err)
+	}
+	autoDark, err := cssThemeVariablesForPreference(string(common), "html.theme-auto, .gallery-preview.theme-auto", "dark")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for property, value := range light {
+		if strings.HasPrefix(property, "--color-") && autoLight[property] != value {
+			t.Errorf("static/css/common.css:%d [automatic-theme-parity] automatic light theme %s = %q, want explicit light value %q", cssPropertyLine(common, property), property, autoLight[property], value)
+		}
+	}
+	for property, value := range dark {
+		if strings.HasPrefix(property, "--color-") && autoDark[property] != value {
+			t.Errorf("static/css/common.css:%d [automatic-theme-parity] automatic dark theme %s = %q, want explicit dark value %q", cssPropertyLine(common, property), property, autoDark[property], value)
+		}
+	}
+	for _, check := range []struct {
+		name     string
+		selector string
+		want     string
+	}{
+		{name: "dark", selector: "html.theme-dark, .gallery-preview.theme-dark", want: "dark"},
+		{name: "light", selector: "html.theme-light, .gallery-preview.theme-light", want: "light"},
+	} {
+		got, ok := cssRulePropertyValue(string(common), check.selector, "color-scheme")
+		if !ok || got != check.want {
+			t.Errorf("static/css/common.css:%d [color-scheme] %s theme color-scheme = %q, want %q", cssPropertyLine(common, "color-scheme"), check.name, got, check.want)
+		}
+	}
+	for _, preference := range []string{"light", "dark"} {
+		variables, err := cssThemeVariablesForPreference(string(common), "html.theme-auto, .gallery-preview.theme-auto", preference)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := preference
+		if got := variables["color-scheme"]; got != want {
+			t.Errorf("static/css/common.css:%d [color-scheme] automatic %s preference color-scheme = %q, want %q", cssPropertyLine(common, "color-scheme"), preference, got, want)
+		}
+	}
+	if got, ok := cssRulePropertyValue(string(common), ":root", "color-scheme"); !ok || got != "dark" {
+		t.Errorf("static/css/common.css:%d [color-scheme] dark fallback color-scheme = %q, want dark", cssPropertyLine(common, "color-scheme"), got)
+	}
+}
+
+func cssThemeVariablesForPreference(stylesheet, selector, preference string) (map[string]string, error) {
+	if preference != "light" && preference != "dark" {
+		return nil, fmt.Errorf("unsupported color-scheme preference %q", preference)
+	}
+	variables, err := cssThemeVariables(stylesheet, ":root")
+	if err != nil {
+		return nil, err
+	}
+	if colorScheme, ok := cssRulePropertyValue(stylesheet, ":root", "color-scheme"); ok {
+		variables["color-scheme"] = colorScheme
+	}
+	condition := "@media (prefers-color-scheme: " + preference + ")"
+	mediaStart := strings.Index(stylesheet, condition)
+	if mediaStart < 0 {
+		return variables, nil
+	}
+	mediaBody, err := cssBalancedBlock(stylesheet, mediaStart+strings.IndexByte(stylesheet[mediaStart:], '{'))
+	if err != nil {
+		return nil, err
+	}
+	if !strings.Contains(mediaBody, selector+" {") {
+		return variables, nil
+	}
+	overrides, err := cssThemeVariables(mediaBody, selector)
+	if err != nil {
+		return nil, err
+	}
+	for property, value := range overrides {
+		variables[property] = value
+	}
+	if colorScheme, ok := cssRulePropertyValue(mediaBody, selector, "color-scheme"); ok {
+		variables["color-scheme"] = colorScheme
+	}
+	return variables, nil
+}
+
+func cssBalancedBlock(source string, openingBrace int) (string, error) {
+	if openingBrace < 0 || openingBrace >= len(source) || source[openingBrace] != '{' {
+		return "", fmt.Errorf("CSS block has no opening brace")
+	}
+	depth := 1
+	for i := openingBrace + 1; i < len(source); i++ {
+		switch source[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return source[openingBrace+1 : i], nil
+			}
+		}
+	}
+	return "", fmt.Errorf("CSS block is unclosed")
+}
+
+func cssRulePropertyValue(stylesheet, selector, property string) (string, bool) {
+	start := strings.Index(stylesheet, selector+" {")
+	if start < 0 {
+		return "", false
+	}
+	end := strings.IndexByte(stylesheet[start:], '}')
+	if end < 0 {
+		return "", false
+	}
+	block := stylesheet[start : start+end]
+	pattern := regexp.MustCompile(`(?m)(?:^|[;{])\s*` + regexp.QuoteMeta(property) + `\s*:\s*([^;\n}]+)`)
+	match := pattern.FindStringSubmatch(block)
+	if len(match) != 2 {
+		return "", false
+	}
+	return strings.TrimSpace(match[1]), true
 }
 
 var cssThemeToken = regexp.MustCompile(`(--[a-z][a-z0-9-]*)\s*:\s*([^;]+);`)
@@ -821,7 +1642,7 @@ func checkCSSLayerAndForbiddenPatterns(t *testing.T) {
 			return err
 		}
 		for _, violation := range cssStylesheetHeaderViolations(name, data) {
-			t.Errorf("%s:%d %s", name, violation.line, violation.message)
+			t.Errorf("%s:%d [%s] %s", name, violation.line, violation.rule, violation.message)
 		}
 		content := string(data)
 		parser := css.NewParser(parse.NewInput(bytes.NewReader(data)), false)
@@ -829,7 +1650,7 @@ func checkCSSLayerAndForbiddenPatterns(t *testing.T) {
 			grammar, _, value := parser.Next()
 			if grammar == css.ErrorGrammar {
 				if err := parser.Err(); err != nil && !errors.Is(err, io.EOF) {
-					return fmt.Errorf("%s:%d CSS parse error: %w", name, sourceLine(data, parser.Offset()), err)
+					return fmt.Errorf("%s:%d [css-parse] CSS parse error: %w", name, sourceLine(data, parser.Offset()), err)
 				}
 				break
 			}
@@ -847,7 +1668,7 @@ func checkCSSLayerAndForbiddenPatterns(t *testing.T) {
 			}
 		}
 		if match := forbiddenCSSVisualPattern.FindStringIndex(content); match != nil {
-			t.Errorf("%s:%d contains forbidden CSS %q", name, sourceLine(data, match[0]), strings.TrimSpace(content[match[0]:match[1]]))
+			t.Errorf("%s:%d [forbidden-visual-pattern] contains forbidden CSS %q", name, sourceLine(data, match[0]), strings.TrimSpace(content[match[0]:match[1]]))
 		}
 		return nil
 	}); err != nil {
@@ -856,11 +1677,19 @@ func checkCSSLayerAndForbiddenPatterns(t *testing.T) {
 	reducedMotionBlocks = len(reducedMotionLocations)
 	printBlocks = len(printLocations)
 	if reducedMotionBlocks != 1 {
-		t.Errorf("reduced-motion CSS rule at %s: found %d blocks, want exactly one", strings.Join(reducedMotionLocations, ", "), reducedMotionBlocks)
+		t.Error(cssRequiredBlockDiagnostic("reduced-motion", reducedMotionLocations, reducedMotionBlocks))
 	}
 	if printBlocks != 1 {
-		t.Errorf("print CSS rule at %s: found %d blocks, want exactly one", strings.Join(printLocations, ", "), printBlocks)
+		t.Error(cssRequiredBlockDiagnostic("print", printLocations, printBlocks))
 	}
+}
+
+func cssRequiredBlockDiagnostic(rule string, locations []string, count int) string {
+	location := strings.Join(locations, ", ")
+	if location == "" {
+		location = "static/css/common.css:1"
+	}
+	return fmt.Sprintf("%s [%s] found %d blocks, want exactly one", location, "required-"+rule, count)
 }
 
 func cssStylesheetHeaderViolations(name string, source []byte) []cssMediaViolation {
@@ -868,6 +1697,7 @@ func cssStylesheetHeaderViolations(name string, source []byte) []cssMediaViolati
 	if !allowedHandwrittenStylesheet(name) {
 		violations = append(violations, cssMediaViolation{
 			line:    1,
+			rule:    "stylesheet-file",
 			message: "stylesheet filename is outside the documented hand-written file list",
 		})
 	}
@@ -876,6 +1706,7 @@ func cssStylesheetHeaderViolations(name string, source []byte) []cssMediaViolati
 		if !strings.HasPrefix(content, "@layer ") {
 			violations = append(violations, cssMediaViolation{
 				line:    1,
+				rule:    "stylesheet-layer",
 				message: "stylesheet must start with a cascade layer",
 			})
 		}
@@ -894,6 +1725,7 @@ func cssStylesheetHeaderViolations(name string, source []byte) []cssMediaViolati
 		}
 		violations = append(violations, cssMediaViolation{
 			line:    line,
+			rule:    "layer-order",
 			message: "common.css must declare the canonical layer order exactly once at the top",
 		})
 	}
@@ -931,16 +1763,19 @@ func TestCSSStylesheetHeaderViolationsIncludeSourceLocation(t *testing.T) {
 var cssImportant = regexp.MustCompile(`(?i)!\s*important\b`)
 var forbiddenCSSVisualPattern = regexp.MustCompile(`(?i)(?:\b(?:linear|radial|conic)-gradient\s*\(|\btransition\s*:\s*all(?:\s|;|$))`)
 
-func checkCSSDeclaration(t *testing.T, stylesheet string, source []byte, parser *css.Parser, layer string, printOverride, importantOverride bool, selectors []string, property []byte) {
+func checkCSSDeclaration(t *testing.T, stylesheet string, source []byte, parser *css.Parser, layer string, printOverride, importantOverride, forcedColorsOverride bool, selectors []string, property []byte) {
 	t.Helper()
 	location := fmt.Sprintf("%s:%d", stylesheet, sourceLine(source, parser.Offset()))
 	propertyName := strings.ToLower(strings.TrimSpace(string(property)))
 	value := cssTokensString(parser.Values())
+	if propertyName == "transition" && hasAllTransition(value) {
+		t.Errorf("%s [forbidden-visual-pattern] uses forbidden transition: all", location)
+	}
 	if !validCSSPropertyDirection(propertyName, value) {
 		if strings.Contains(propertyName, "inline-size") || strings.Contains(propertyName, "block-size") {
-			t.Errorf("%s uses forbidden logical sizing property %q; sizing must use width, height, or their min/max forms", location, propertyName)
+			t.Errorf("%s [physical-sizing] uses forbidden logical sizing property %q; sizing must use width, height, or their min/max forms", location, propertyName)
 		} else {
-			t.Errorf("%s declares direction-dependent property %q with a physical direction; use its logical form", location, propertyName)
+			t.Errorf("%s [logical-direction] declares direction-dependent property %q with a physical direction; use its logical form", location, propertyName)
 		}
 	}
 	selector := ""
@@ -948,28 +1783,48 @@ func checkCSSDeclaration(t *testing.T, stylesheet string, source []byte, parser 
 		selector = selectors[len(selectors)-1]
 	}
 	if cssImportant.MatchString(value) && (layer != "utilities" || !importantOverride) {
-		t.Errorf("%s uses !important outside an allowed override (%s %s)", location, selector, propertyName)
+		t.Errorf("%s [important-placement] uses !important outside an allowed override (%s %s)", location, selector, propertyName)
 	}
 	if propertyName == "box-shadow" && cssFlatControlGlowShadow(selector, value) {
-		t.Errorf("%s adds a palette-colored glow to a flat control (%s)", location, selector)
+		t.Errorf("%s [flat-control-shadow] adds a palette-colored glow to a flat control (%s)", location, selector)
 	}
 	if cssMovesElementOnHoverOrFocus(propertyName, selector) {
-		t.Errorf("%s uses %s to move an element in a hover or focus rule (%s)", location, propertyName, selector)
+		t.Errorf("%s [hover-focus-movement] uses %s to move an element in a hover or focus rule (%s)", location, propertyName, selector)
 	}
-	if layer != "tokens" && tokenBoundProperty(propertyName) && hasUnboundTokenValue(value) &&
+	if layer != "tokens" && tokenBoundProperty(propertyName) && (hasUnboundTokenValue(value) || propertyName == "font-size" && hasLiteralFontSizeNumber(value)) &&
 		!isAllowedPrintColor(printOverride, value) && !isAllowedCSSDimension(propertyName, selector, value) {
-		t.Errorf("%s writes a literal %s value %q outside tokens", location, propertyName, value)
+		t.Errorf("%s [token-bound-values] writes a literal %s value %q outside tokens", location, propertyName, value)
 	}
 	if layer != "tokens" && !tokenBoundProperty(propertyName) && hasUnboundCSSDimension(value) &&
 		!isAllowedCSSDimension(propertyName, selector, value) {
-		t.Errorf("%s writes a literal dimension in %s value %q outside tokens", location, propertyName, value)
+		t.Errorf("%s [token-bound-dimensions] writes a literal dimension in %s value %q outside tokens", location, propertyName, value)
 	}
 	if layer != "tokens" && hasUnboundCSSDuration(value) {
-		t.Errorf("%s writes literal %s value %q outside tokens", location, propertyName, value)
+		t.Errorf("%s [token-bound-duration] writes literal %s value %q outside tokens", location, propertyName, value)
 	}
 	if layer != "tokens" && (hasLiteralColor(value) || hasNamedColor(propertyName, value)) && !isAllowedPrintColor(printOverride, value) {
-		t.Errorf("%s writes a literal color outside tokens: %s: %s", location, propertyName, value)
+		t.Errorf("%s [token-bound-colors] writes a literal color outside tokens: %s: %s", location, propertyName, value)
 	}
+	if hasUnscopedCSSSystemColor(value, forcedColorsOverride) {
+		t.Errorf("%s [forced-colors-only] uses a system color outside @media (forced-colors: active): %s: %s", location, propertyName, value)
+	}
+}
+
+func hasLiteralFontSizeNumber(value string) bool {
+	value = strings.TrimSpace(string(stripCSSComments([]byte(value))))
+	number, err := strconv.ParseFloat(value, 64)
+	return err == nil && number != 0
+}
+
+func hasAllTransition(value string) bool {
+	value = string(stripCSSComments([]byte(value)))
+	for _, transition := range strings.Split(value, ",") {
+		fields := strings.Fields(strings.TrimSpace(transition))
+		if len(fields) > 0 && strings.EqualFold(fields[0], "all") {
+			return true
+		}
+	}
+	return false
 }
 
 func cssMovesElementOnHoverOrFocus(propertyName, selector string) bool {
@@ -991,9 +1846,16 @@ func cssMovesElementOnHoverOrFocus(propertyName, selector string) bool {
 func checkCSSRuleset(t *testing.T, stylesheet string, source []byte, offset int, layer, selector string) {
 	t.Helper()
 	location := fmt.Sprintf("%s:%d", stylesheet, sourceLine(source, offset))
-	for _, violation := range cssRulesetViolations(layer, selector) {
-		t.Errorf("%s %s", location, violation)
+	if layer == "tokens" && !cssTokensLayerFileAllowed(stylesheet) {
+		t.Errorf("%s [token-layer-location] tokens may be defined only in common.css or generated runtime.css", location)
 	}
+	for _, violation := range cssRulesetViolations(layer, selector) {
+		t.Errorf("%s [css-selector-architecture] %s", location, violation)
+	}
+}
+
+func cssTokensLayerFileAllowed(stylesheet string) bool {
+	return stylesheet == "static/css/common.css" || stylesheet == "static/css/runtime.css"
 }
 
 func cssRulesetViolations(layer, selector string) []string {
@@ -1081,6 +1943,7 @@ func cssLayerDeclarationViolations(source []byte, wantedLayer, wantedSelector st
 		if !found[property] {
 			violations = append(violations, cssMediaViolation{
 				line:    layerLine,
+				rule:    "required-css-declaration",
 				message: fmt.Sprintf("%s layer must set %s: %s on selector %s", wantedLayer, property, value, wantedSelector),
 			})
 		}
@@ -1150,6 +2013,19 @@ func TestCSSRulesetGateChecksEmptyRules(t *testing.T) {
 	}
 }
 
+func TestCSSTokensLayerIsLimitedToCanonicalFiles(t *testing.T) {
+	for _, stylesheet := range []string{"static/css/common.css", "static/css/runtime.css"} {
+		if !cssTokensLayerFileAllowed(stylesheet) {
+			t.Errorf("cssTokensLayerFileAllowed(%q) = false, want true", stylesheet)
+		}
+	}
+	for _, stylesheet := range []string{"static/css/components.css", "static/css/public.css", "static/css/admin.css"} {
+		if cssTokensLayerFileAllowed(stylesheet) {
+			t.Errorf("cssTokensLayerFileAllowed(%q) = true, want false", stylesheet)
+		}
+	}
+}
+
 func TestCSSResetLayerResetsBoxSizingMarginAndPadding(t *testing.T) {
 	common, err := staticFiles.ReadFile("static/css/common.css")
 	if err != nil {
@@ -1161,7 +2037,7 @@ func TestCSSResetLayerResetsBoxSizingMarginAndPadding(t *testing.T) {
 		"padding":    "0",
 	}
 	if violations := cssLayerDeclarationViolations(common, "reset", "*", required); len(violations) != 0 {
-		t.Fatalf("embedded reset layer violates the CSS contract: %+v", violations)
+		t.Fatalf("embedded reset layer violates the CSS contract: %s", formatCSSMediaViolations("static/css/common.css", violations))
 	}
 	valid := []byte("@layer reset { *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; } }")
 	for _, test := range []struct {
@@ -1180,12 +2056,20 @@ func TestCSSResetLayerResetsBoxSizingMarginAndPadding(t *testing.T) {
 					return
 				}
 			}
-			t.Fatalf("reset gate did not report %q: %+v", test.want, violations)
+			t.Fatalf("reset gate did not report %q: %s", test.want, formatCSSMediaViolations("static/css/common.css", violations))
 		})
 	}
 	if violations := cssLayerDeclarationViolations(valid, "reset", "*", required); len(violations) != 0 {
-		t.Fatalf("valid reset layer was rejected: %+v", violations)
+		t.Fatalf("valid reset layer was rejected: %s", formatCSSMediaViolations("static/css/common.css", violations))
 	}
+}
+
+func formatCSSMediaViolations(name string, violations []cssMediaViolation) string {
+	diagnostics := make([]string, 0, len(violations))
+	for _, violation := range violations {
+		diagnostics = append(diagnostics, fmt.Sprintf("%s:%d [%s] %s", name, violation.line, violation.rule, violation.message))
+	}
+	return strings.Join(diagnostics, "; ")
 }
 
 func TestCSSIDSelectorDetectionSkipsAttributeStrings(t *testing.T) {
@@ -1585,10 +2469,37 @@ func TestCSSSizingUsesPhysicalProperties(t *testing.T) {
 	}
 }
 
-var literalColor = regexp.MustCompile(`(?i)(#[0-9a-f]{3,8}\b|rgba?\s*\(|hsla?\s*\()`)
+var literalColor = regexp.MustCompile(`(?i)(#[0-9a-f]{3,8}\b|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|device-cmyk)\s*\()`)
 
 func hasLiteralColor(value string) bool {
 	return literalColor.MatchString(value)
+}
+
+func TestLiteralColorFunctionsAreRejected(t *testing.T) {
+	for _, value := range []string{
+		"rgb(10 20 30)",
+		"hsl(210 50% 40%)",
+		"hwb(210 10% 20%)",
+		"lab(50% 20 30)",
+		"lch(50% 40 30)",
+		"oklab(50% 0.1 0.1)",
+		"oklch(50% 0.1 30)",
+		"color(display-p3 1 0 0)",
+		"device-cmyk(0 1 1 0)",
+	} {
+		if !hasLiteralColor(value) {
+			t.Errorf("hasLiteralColor(%q) = false, want true", value)
+		}
+	}
+	for _, value := range []string{
+		"color-mix(in srgb, var(--color-primary) 88%, var(--color-text))",
+		"var(--color-primary)",
+		"currentColor",
+	} {
+		if hasLiteralColor(value) {
+			t.Errorf("hasLiteralColor(%q) = true, want false", value)
+		}
+	}
 }
 
 func cssTokensString(tokens []css.Token) string {
@@ -1681,6 +2592,19 @@ func TestCSSLiteralDimensionsAndDurationsRequireTokens(t *testing.T) {
 	}
 }
 
+func TestCSSLiteralUnitlessFontSizesRequireTokens(t *testing.T) {
+	for _, value := range []string{"1.2", "14", "-0.5"} {
+		if !hasLiteralFontSizeNumber(value) {
+			t.Errorf("hasLiteralFontSizeNumber(%q) = false, want true", value)
+		}
+	}
+	for _, value := range []string{"0", "var(--font-size-sm)", "1.2rem", "medium"} {
+		if hasLiteralFontSizeNumber(value) {
+			t.Errorf("hasLiteralFontSizeNumber(%q) = true, want false", value)
+		}
+	}
+}
+
 func TestNamedColorsAreRejectedInShorthandProperties(t *testing.T) {
 	for _, test := range []struct {
 		property string
@@ -1690,6 +2614,9 @@ func TestNamedColorsAreRejectedInShorthandProperties(t *testing.T) {
 		{property: "box-shadow", value: "0 0 4px black"},
 		{property: "background", value: "var(--color-bg), red"},
 		{property: "border-inline-start-color", value: "blue"},
+		{property: "filter", value: "drop-shadow(0 0 4px red)"},
+		{property: "text-decoration", value: "underline red"},
+		{property: "text-emphasis", value: "filled red"},
 	} {
 		if !hasNamedColor(test.property, test.value) {
 			t.Errorf("hasNamedColor(%q, %q) = false, want true", test.property, test.value)
@@ -1715,7 +2642,8 @@ func hasNamedColor(property, value string) bool {
 	property = strings.ToLower(property)
 	if property != "background" && property != "color" && property != "fill" && property != "stroke" &&
 		property != "border" && !strings.HasPrefix(property, "border-") && property != "outline" &&
-		property != "box-shadow" && property != "text-shadow" && !strings.Contains(property, "-color") {
+		property != "box-shadow" && property != "text-shadow" && property != "filter" &&
+		property != "text-decoration" && property != "text-emphasis" && !strings.Contains(property, "-color") {
 		return false
 	}
 	return cssNamedColor.MatchString(cssVarOrEnv.ReplaceAllString(value, ""))

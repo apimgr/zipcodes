@@ -20,6 +20,9 @@ func runAsWindowsService(ctx context.Context, cfg config.ServerConfig) (bool, er
 	if !isService {
 		return false, nil
 	}
+	if err := updatepkg.MarkWindowsServiceProcess(); err != nil {
+		return true, fmt.Errorf("mark Windows service process: %w", err)
+	}
 	handler := &windowsServiceHandler{ctx: ctx, cfg: cfg}
 	if err := svc.Run("zipcodes", handler); err != nil {
 		return true, fmt.Errorf("run Windows service: %w", err)

@@ -415,6 +415,9 @@ func (m *Manager) newDNSProvider() (challenge.Provider, error) {
 		providerName = "rfc2136"
 	}
 	environment := normalizeProviderEnvironment(providerName, credentials)
+	if _, unresolvedKeyFile := environment["DNSUPDATE_TSIG_FILE"]; unresolvedKeyFile {
+		return nil, errors.New("DNSUPDATE_TSIG_FILE was not imported during startup")
+	}
 	environment, err = resolveProviderFileCredentials(providerName, environment, sslDir)
 	if err != nil {
 		return nil, err

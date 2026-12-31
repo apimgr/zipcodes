@@ -119,7 +119,7 @@
   --container-xl: 87.5rem;
   --drawer-width: 17.5rem;
   --component-button-loading-icon-offset: -0.125em;
-  --component-honeypot-offset: -100vw;
+  --component-honeypot-offset: 0;
   --size-sm: 2rem;
   --size-md: 2.75rem;
   --size-lg: 3.25rem;

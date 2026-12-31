@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -12,6 +13,54 @@ import (
 	"github.com/apimgr/zipcodes/src/database"
 	"github.com/apimgr/zipcodes/src/scheduler"
 )
+
+type scheduledDatabaseCheckerStub struct {
+	probeErr     error
+	integrityErr error
+	calls        []string
+}
+
+func (stub *scheduledDatabaseCheckerStub) Probe(context.Context) error {
+	stub.calls = append(stub.calls, "probe")
+	return stub.probeErr
+}
+
+func (stub *scheduledDatabaseCheckerStub) VerifyIntegrity(context.Context) error {
+	stub.calls = append(stub.calls, "integrity")
+	return stub.integrityErr
+}
+
+func TestScheduledDatabaseCheckRunsProbeAndIntegrityAndReportsAnomaly(t *testing.T) {
+	integrityErr := errors.New("foreign-key check failed")
+	checker := &scheduledDatabaseCheckerStub{integrityErr: integrityErr}
+	var reported error
+	err := runScheduledDatabaseCheck(context.Background(), checker, func(err error) { reported = err })
+	if err == nil || !errors.Is(err, integrityErr) {
+		t.Fatalf("scheduled database check error = %v, want integrity failure", err)
+	}
+	if !errors.Is(reported, integrityErr) {
+		t.Fatalf("reported maintenance failure = %v, want integrity failure", reported)
+	}
+	if want := []string{"probe", "integrity"}; !reflect.DeepEqual(checker.calls, want) {
+		t.Fatalf("scheduled database checks ran in %v, want %v", checker.calls, want)
+	}
+}
+
+func TestScheduledDatabaseCheckSkipsIntegrityWhenProbeFails(t *testing.T) {
+	probeErr := errors.New("database unavailable")
+	checker := &scheduledDatabaseCheckerStub{probeErr: probeErr}
+	reported := false
+	err := runScheduledDatabaseCheck(context.Background(), checker, func(error) { reported = true })
+	if !errors.Is(err, probeErr) {
+		t.Fatalf("scheduled database check error = %v, want probe failure", err)
+	}
+	if reported {
+		t.Fatal("connection failure was reported as an integrity anomaly")
+	}
+	if want := []string{"probe"}; !reflect.DeepEqual(checker.calls, want) {
+		t.Fatalf("scheduled database checks ran in %v, want %v", checker.calls, want)
+	}
+}
 
 func TestTaskFailureNotificationRepeatPolicy(t *testing.T) {
 	base := time.Date(2026, time.December, 26, 12, 0, 0, 0, time.UTC)
@@ -264,6 +313,29 @@ func TestGeoIPUpdateTaskCanBeDisabledWithoutDisablingLookups(t *testing.T) {
 	}
 	if !exists || state.Enabled {
 		t.Fatalf("persisted GeoIP task = %+v, exists %t; want a disabled schedule", state, exists)
+	}
+}
+
+func TestGeoIPUpdateTaskUsesConfiguredRetryPolicy(t *testing.T) {
+	db, err := database.Initialize(filepath.Join(t.TempDir(), "server.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	cfg := config.DefaultConfig()
+	cfg.Server.Scheduler.Tasks["geoip_update"] = config.ScheduledTaskConfig{
+		Enabled: true, Schedule: "0 3 * * 0", RetryOnFail: true, RetryDelay: "2h",
+	}
+	registered := scheduler.New()
+	RegisterGeoIPUpdateTask(registered, db, cfg, t.TempDir(), &sync.Mutex{})
+
+	tasks := registered.GetTasks()
+	if len(tasks) != 1 || tasks[0].Name != "geoip_update" {
+		t.Fatalf("registered GeoIP tasks = %+v", tasks)
+	}
+	if !tasks[0].RetryOnFail || tasks[0].RetryDelay != 2*time.Hour || tasks[0].OnNextRunContext == nil {
+		t.Fatalf("GeoIP retry configuration = enabled:%t delay:%s persisted_next_run:%t", tasks[0].RetryOnFail, tasks[0].RetryDelay, tasks[0].OnNextRunContext != nil)
 	}
 }
 

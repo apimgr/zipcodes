@@ -80,6 +80,15 @@ func (stats *requestStats) snapshot(now time.Time) (total, last24h uint64, activ
 	return stats.total, last24h, int(stats.active)
 }
 
+func (stats *requestStats) activeCount() int {
+	if stats == nil {
+		return 0
+	}
+	stats.mu.Lock()
+	defer stats.mu.Unlock()
+	return int(stats.active)
+}
+
 func (stats *requestStats) pruneHours(now time.Time) {
 	cutoff := now.Unix()/3600 - 23
 	for hour := range stats.hourly {

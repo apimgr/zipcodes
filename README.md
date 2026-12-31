@@ -13,6 +13,7 @@ Zipcodes is a public, read-only service for searching United States ZIP codes by
 - Exact ZIP lookup, city/state search, autocomplete, statistics, and radius search.
 - Public read-only REST and GraphQL APIs with interactive documentation.
 - A server-rendered homepage linking to the mobile-friendly ZIP search at `/search` and API documentation.
+- A read-only `/.well-known` resource overview at `/server/well-known` with availability, source, and exact response previews, including `/.well-known/gpc.json` while Global Privacy Control is honored.
 - Contact and private security-report workflows that work without JavaScript.
 - Always-active caller GeoIP lookup when local databases are available, plus optional Tor and I2P service exposure.
 - Companion CLI with interactive terminal mode and separate optional GUI builds.

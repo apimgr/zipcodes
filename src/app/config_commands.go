@@ -71,7 +71,7 @@ func applyConfigShowOverrides(values map[string]config.DisplayEntry, options con
 	apply("server.address", "--address", "LISTEN", options.Address)
 	apply("server.mode", "--mode", "MODE", options.Mode)
 	if options.BaseURLProvided {
-		setDisplayEntry(values, "server.baseurl", options.BaseURL, "--baseurl")
+		setDisplayEntry(values, "server.base_path", options.BaseURL, "--baseurl")
 	}
 	if flagWasProvided(options.RawArguments, "--lang") {
 		setDisplayEntry(values, "lang", options.Lang, "--lang")

@@ -187,6 +187,105 @@ func TestSecurePrivateFileRepairUsesOpenedHandle(t *testing.T) {
 	}
 }
 
+func TestSecurePrivateDirectoryRepairUsesOpenedHandle(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix directory mode repair is verified through the opened handle")
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, "private")
+	moved := filepath.Join(root, "opened-private")
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := securePrivateDirectoryWith(path, false, func(file *os.File) error {
+		if err := os.Rename(path, moved); err != nil {
+			return err
+		}
+		if err := os.Mkdir(path, 0o755); err != nil {
+			return err
+		}
+		return file.Chmod(0o700)
+	})
+	if err != nil {
+		t.Fatalf("securePrivateDirectoryWith() error = %v", err)
+	}
+	openedInfo, err := os.Stat(moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacementInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if openedInfo.Mode().Perm() != 0o700 {
+		t.Errorf("opened directory mode = %04o, want 0700", openedInfo.Mode().Perm())
+	}
+	if replacementInfo.Mode().Perm() != 0o755 {
+		t.Errorf("replacement directory mode = %04o, want 0755", replacementInfo.Mode().Perm())
+	}
+}
+
+func TestSecurePrivateDirectoryRejectsWrongPathTypeBeforeRepair(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "private")
+	if err := os.WriteFile(path, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	err := securePrivateDirectoryWith(path, false, func(*os.File) error {
+		called = true
+		return nil
+	})
+	if err == nil {
+		t.Fatal("private-directory validation accepted a regular file")
+	}
+	if called {
+		t.Fatal("private-directory repair ran for a regular file")
+	}
+}
+
+func TestSecurePrivateDirectoryAllowsReadOnlyTargetOnlyWhenAlreadyPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows private ACL enforcement must succeed")
+	}
+	for _, test := range []struct {
+		name    string
+		mode    os.FileMode
+		wantErr bool
+	}{
+		{name: "private mode", mode: 0o700},
+		{name: "group accessible", mode: 0o750, wantErr: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "private")
+			if err := os.Mkdir(path, test.mode); err != nil {
+				t.Fatal(err)
+			}
+			warnings := 0
+			err := securePrivateDirectoryWithWarning(path, false, func(*os.File) error {
+				return os.ErrPermission
+			}, func(got string) {
+				if got != path {
+					t.Errorf("warning path = %s, want %s", got, path)
+				}
+				warnings++
+			})
+			if (err != nil) != test.wantErr {
+				t.Fatalf("securePrivateDirectoryWithWarning() error = %v, wantErr %t", err, test.wantErr)
+			}
+			wantWarnings := 1
+			if test.wantErr {
+				wantWarnings = 0
+			}
+			if warnings != wantWarnings {
+				t.Fatalf("warnings = %d, want %d", warnings, wantWarnings)
+			}
+		})
+	}
+}
+
 func TestUnsecurableDropInIsRejectedAndLogged(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "unsafe.yml")
 	if err := os.WriteFile(path, []byte("server: {}\n"), 0o644); err != nil {
@@ -215,11 +314,11 @@ func TestSecureStartupPathsEnforcesPrivateModesBeforeUse(t *testing.T) {
 	root := t.TempDir()
 	configDir := filepath.Join(root, "config")
 	dataDir := filepath.Join(root, "data")
-	legacyDropInDir := filepath.Join(configDir, "yaml.d")
-	if err := os.MkdirAll(legacyDropInDir, 0o755); err != nil {
+	dropInDir := filepath.Join(configDir, "server.d")
+	if err := os.MkdirAll(dropInDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, file := range []string{filepath.Join(configDir, "server.yml"), filepath.Join(legacyDropInDir, "local.yml")} {
+	for _, file := range []string{filepath.Join(configDir, "server.yml"), filepath.Join(dropInDir, "local.yml")} {
 		if err := os.WriteFile(file, []byte("server: {}\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -233,10 +332,6 @@ func TestSecureStartupPathsEnforcesPrivateModesBeforeUse(t *testing.T) {
 	}
 	if err := SecureStartupPaths(configDir, dataDir, IsSystemMode(), "zipcodes"); err != nil {
 		t.Fatal(err)
-	}
-	dropInDir := filepath.Join(configDir, "server.d")
-	if _, err := os.Stat(legacyDropInDir); !os.IsNotExist(err) {
-		t.Fatalf("legacy yaml.d was not renamed: %v", err)
 	}
 	if runtime.GOOS == "windows" {
 		return
@@ -496,18 +591,18 @@ func TestSecureStartupPathsLeavesDanglingConfigFileLinkForCreation(t *testing.T)
 	}
 }
 
-func TestSecureStartupPathsIgnoresExternalYAMLSymlinks(t *testing.T) {
+func TestSecureStartupPathsIgnoresExternalDropInSymlinks(t *testing.T) {
 	root := t.TempDir()
 	configDir := filepath.Join(root, "config")
-	yamlDir := filepath.Join(configDir, "yaml.d")
-	if err := os.MkdirAll(yamlDir, 0o700); err != nil {
+	dropInDir := filepath.Join(configDir, "server.d")
+	if err := os.MkdirAll(dropInDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	target := filepath.Join(root, "outside.yml")
 	if err := os.WriteFile(target, []byte("secret"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(target, filepath.Join(yamlDir, "linked.yml")); err != nil {
+	if err := os.Symlink(target, filepath.Join(dropInDir, "linked.yml")); err != nil {
 		t.Skipf("symlinks are unavailable: %v", err)
 	}
 	if err := SecureStartupPaths(configDir, filepath.Join(root, "data"), IsSystemMode(), "zipcodes"); err != nil {
@@ -522,24 +617,24 @@ func TestSecureStartupPathsIgnoresExternalYAMLSymlinks(t *testing.T) {
 	}
 }
 
-func TestSecureStartupPathsSecuresInternalYAMLSymlinkTarget(t *testing.T) {
+func TestSecureStartupPathsSecuresInternalDropInSymlinkTarget(t *testing.T) {
 	root := t.TempDir()
 	configDir := filepath.Join(root, "config")
-	yamlDir := filepath.Join(configDir, "yaml.d")
-	if err := os.MkdirAll(yamlDir, 0o700); err != nil {
+	dropInDir := filepath.Join(configDir, "server.d")
+	if err := os.MkdirAll(dropInDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	target := filepath.Join(yamlDir, "source.yml")
+	target := filepath.Join(dropInDir, "source.yml")
 	if err := os.WriteFile(target, []byte("server: {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("source.yml", filepath.Join(yamlDir, "linked.yml")); err != nil {
+	if err := os.Symlink("source.yml", filepath.Join(dropInDir, "linked.yml")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 	if err := SecureStartupPaths(configDir, filepath.Join(root, "data"), IsSystemMode(), "zipcodes"); err != nil {
 		t.Fatal(err)
 	}
-	target = filepath.Join(configDir, "server.d", "source.yml")
+	target = filepath.Join(dropInDir, "source.yml")
 	info, err := os.Stat(target)
 	if err != nil {
 		t.Fatal(err)

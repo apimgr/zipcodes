@@ -213,6 +213,42 @@ func TestUninstallKeepsDataWhenSystemdDisableFails(t *testing.T) {
 	}
 }
 
+func TestSystemdUninstallReportsDaemonReloadFailure(t *testing.T) {
+	root := t.TempDir()
+	commandDir := filepath.Join(root, "commands")
+	if err := os.MkdirAll(commandDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	systemctl := "#!/bin/sh\nif [ \"$1\" = show ]; then printf 'inactive\\n'; fi\n"
+	if err := os.WriteFile(filepath.Join(commandDir, "systemctl"), []byte(systemctl), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", commandDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	oldRoot, oldRun := installRoot, serviceCommandRun
+	installRoot = root
+	reloadErr := errors.New("daemon-reload failed")
+	serviceCommandRun = func(name string, args ...string) error {
+		if name == "systemctl" && len(args) == 1 && args[0] == "daemon-reload" {
+			return reloadErr
+		}
+		return nil
+	}
+	t.Cleanup(func() { installRoot, serviceCommandRun = oldRoot, oldRun })
+
+	serviceFile := rootedPath("/etc/systemd/system/zipcodes.service")
+	if err := os.MkdirAll(filepath.Dir(serviceFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(serviceFile, []byte("[Unit]\\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := uninstallSystemd("en"); !errors.Is(err, reloadErr) {
+		t.Fatalf("uninstallSystemd() error = %v, want wrapped daemon-reload failure", err)
+	}
+}
+
 func closeTestPipe(t *testing.T, pipe *os.File) {
 	t.Helper()
 	if pipe != nil {
@@ -757,7 +793,7 @@ func TestInstallersWriteOnlyUnderConfiguredRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	commandLog := filepath.Join(root, "commands.log")
-	command := "#!/bin/sh\nprintf '%s\\n' \"$0 $*\" >> \"$COMMAND_LOG\"\ncase \"$(basename \"$0\")\" in\n  service)\n    if [ -n \"$SYSV_STATE_FILE\" ]; then\n      case \"$2\" in\n        start) mkdir -p \"$(dirname \"$SYSV_STATE_FILE\")\"; printf 'running' > \"$SYSV_STATE_FILE\" ;;\n        stop) printf 'stopped' > \"$SYSV_STATE_FILE\" ;;\n        status)\n          if [ \"$(cat \"$SYSV_STATE_FILE\")\" = running ]; then printf 'zipcodes is running (pid 123)\\n'; else printf 'zipcodes is stopped\\n'; exit 3; fi ;;\n      esac\n    fi ;;\n  rc-service) if [ \"$2\" = status ]; then printf ' * status: stopped\\n'; fi ;;\n  s6-svstat) printf 'down (pid 0) 0 seconds\\n' ;;\nesac\n"
+	command := "#!/bin/sh\nprintf '%s\\n' \"$0 $*\" >> \"$COMMAND_LOG\"\ncase \"$(basename \"$0\")\" in\n  service)\n    if [ -n \"$SYSV_STATE_FILE\" ]; then\n      case \"$2\" in\n        start) mkdir -p \"$(dirname \"$SYSV_STATE_FILE\")\"; printf 'running' > \"$SYSV_STATE_FILE\" ;;\n        stop) printf 'stopped' > \"$SYSV_STATE_FILE\" ;;\n        status)\n          if [ \"$(cat \"$SYSV_STATE_FILE\")\" = running ]; then printf 'zipcodes is running (pid 123)\\n'; else printf 'zipcodes is stopped\\n'; exit 3; fi ;;\n      esac\n    fi ;;\n  sc.exe) printf '\\n        STATE              : 1  STOPPED\\n' ;;\n  rc-service) if [ \"$2\" = status ]; then printf ' * status: stopped\\n'; fi ;;\n  s6-svstat) printf 'down (pid 0) 0 seconds\\n' ;;\nesac\n"
 	for _, name := range []string{"systemctl", "sv", "launchctl", "sc.exe", "icacls.exe", "service", "rc-update", "rc-service", "update-rc.d", "chkconfig", "s6-svscanctl", "s6-svc", "s6-svstat", "sysrc"} {
 		path := filepath.Join(binDir, name)
 		if err := os.WriteFile(path, []byte(command), 0o755); err != nil {
@@ -786,6 +822,7 @@ func TestInstallersWriteOnlyUnderConfiguredRoot(t *testing.T) {
 			oldRoot := installRoot
 			oldManager := detectServiceManager
 			oldScanDirectory := serviceS6ScanDirectory
+			oldRunitDirectory := serviceRunitScanDirectory
 			installRoot = filepath.Join(root, tc.name)
 			if err := os.MkdirAll(installRoot, 0o755); err != nil {
 				t.Fatal(err)
@@ -803,6 +840,7 @@ func TestInstallersWriteOnlyUnderConfiguredRoot(t *testing.T) {
 				t.Setenv("SYSV_STATE_FILE", "")
 			}
 			detectServiceManager = func() ServiceType { return tc.manager }
+			serviceRunitScanDirectory = func() string { return rootedPath("/var/service") }
 			serviceS6ScanDirectory = func() string { return rootedPath("/run/service") }
 			if err := os.MkdirAll(serviceS6ScanDirectory(), 0o755); err != nil {
 				t.Fatal(err)
@@ -810,6 +848,7 @@ func TestInstallersWriteOnlyUnderConfiguredRoot(t *testing.T) {
 			t.Cleanup(func() {
 				installRoot = oldRoot
 				detectServiceManager = oldManager
+				serviceRunitScanDirectory = oldRunitDirectory
 				serviceS6ScanDirectory = oldScanDirectory
 			})
 			if err := Install(); err != nil {
@@ -1239,6 +1278,12 @@ func TestServiceManagerControlsInvokeCommands(t *testing.T) {
 
 	oldDetector := detectServiceManager
 	defer func() { detectServiceManager = oldDetector }()
+	oldRunitScanDirectory := serviceRunitScanDirectory
+	serviceRunitScanDirectory = func() string { return filepath.Join(root, "runit-scan") }
+	if err := os.MkdirAll(serviceRunitScanDirectory(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { serviceRunitScanDirectory = oldRunitScanDirectory })
 	oldScanDirectory := serviceS6ScanDirectory
 	serviceS6ScanDirectory = func() string { return filepath.Join(root, "scan") }
 	if err := os.MkdirAll(serviceS6ScanDirectory(), 0o755); err != nil {
@@ -1265,15 +1310,18 @@ func TestSuggestedStartCommandIsReadOnlyAndManagerSpecific(t *testing.T) {
 	oldEUID := serviceEUID
 	oldRoot := installRoot
 	oldScanDirectory := serviceS6ScanDirectory
+	oldRunitDirectory := serviceRunitScanDirectory
 	t.Cleanup(func() {
 		detectServiceManager = oldDetector
 		serviceEUID = oldEUID
 		installRoot = oldRoot
 		serviceS6ScanDirectory = oldScanDirectory
+		serviceRunitScanDirectory = oldRunitDirectory
 	})
 	serviceEUID = func() int { return 0 }
 	installRoot = "/"
 	serviceS6ScanDirectory = func() string { return "/run/service" }
+	serviceRunitScanDirectory = func() string { return "/etc/service" }
 	for _, test := range []struct {
 		manager ServiceType
 		want    string
@@ -1283,7 +1331,7 @@ func TestSuggestedStartCommandIsReadOnlyAndManagerSpecific(t *testing.T) {
 		{ServiceSystemd, "systemctl start zipcodes", true},
 		{ServiceOpenRC, "rc-service zipcodes start", true},
 		{ServiceSysV, "service zipcodes start", true},
-		{ServiceRunit, "sv start zipcodes", true},
+		{ServiceRunit, "sv start '/etc/service/zipcodes'", true},
 		{ServiceS6, "s6-svc -u '/run/service/zipcodes'", true},
 		{ServiceLaunchd, "launchctl load -w '/Library/LaunchDaemons/io.github.apimgr.zipcodes.plist'", true},
 		{ServiceWindows, "sc.exe start zipcodes", true},
@@ -1470,5 +1518,199 @@ func TestUninstallRejectsResolvedProtectedPathTarget(t *testing.T) {
 	}
 	if info, err := os.Stat(target); err != nil || !info.IsDir() {
 		t.Fatalf("protected target changed: info=%v err=%v", info, err)
+	}
+}
+
+func TestUserLaunchAgentUninstallKeepsPlistWhenStopFails(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	servicePath, err := userServicePathForHome(ServiceLaunchd, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(servicePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(servicePath, []byte("launch agent"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	oldManager, oldEUID, oldRun := detectServiceManager, serviceEUID, serviceCommandRun
+	t.Cleanup(func() {
+		detectServiceManager, serviceEUID, serviceCommandRun = oldManager, oldEUID, oldRun
+	})
+	detectServiceManager = func() ServiceType { return ServiceLaunchd }
+	serviceEUID = func() int { return 501 }
+	stopErr := errors.New("launchctl unavailable")
+	var calls [][]string
+	serviceCommandRun = func(name string, args ...string) error {
+		calls = append(calls, append([]string{name}, args...))
+		return stopErr
+	}
+
+	err = uninstallServiceManager("en")
+	if !errors.Is(err, stopErr) {
+		t.Fatalf("uninstallServiceManager() error = %v, want wrapped stop error", err)
+	}
+	if len(calls) != 1 || !reflect.DeepEqual(calls[0], []string{"launchctl", "bootout", launchdUserTarget()}) {
+		t.Fatalf("launchctl calls = %v, want only the stop command", calls)
+	}
+	if data, readErr := os.ReadFile(servicePath); readErr != nil || string(data) != "launch agent" {
+		t.Fatalf("LaunchAgent plist changed after stop failure: data=%q err=%v", data, readErr)
+	}
+}
+
+func TestBSDUninstallKeepsServiceFileWhenStopFails(t *testing.T) {
+	root := t.TempDir()
+	servicePath := filepath.Join(root, "usr/local/etc/rc.d", appName)
+	if err := os.MkdirAll(filepath.Dir(servicePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(servicePath, []byte("service definition"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldRoot, oldAvailable, oldRun := installRoot, serviceCommandAvailable, serviceCommandRun
+	installRoot = root
+	serviceCommandAvailable = func(name string) bool { return name == "sysrc" }
+	stopErr := errors.New("service could not stop")
+	var calls [][]string
+	serviceCommandRun = func(name string, args ...string) error {
+		calls = append(calls, append([]string{name}, args...))
+		return stopErr
+	}
+	t.Cleanup(func() {
+		installRoot, serviceCommandAvailable, serviceCommandRun = oldRoot, oldAvailable, oldRun
+	})
+
+	err := uninstallBSDRC("en")
+	if !errors.Is(err, stopErr) {
+		t.Fatalf("uninstallBSDRC() error = %v, want wrapped stop error", err)
+	}
+	if len(calls) != 1 || !reflect.DeepEqual(calls[0], []string{"service", appName, "stop"}) {
+		t.Fatalf("BSD uninstall calls = %v, want only service stop", calls)
+	}
+	if data, readErr := os.ReadFile(servicePath); readErr != nil || string(data) != "service definition" {
+		t.Fatalf("BSD service file changed after stop failure: data=%q err=%v", data, readErr)
+	}
+}
+
+func TestRunitUninstallKeepsServiceFilesWhenStopFails(t *testing.T) {
+	root := t.TempDir()
+	svDir := filepath.Join(root, "etc/sv", appName)
+	linkPath := filepath.Join(root, "var/service", appName)
+	if err := os.MkdirAll(svDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(linkPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(svDir, "run"), []byte("run script"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(svDir, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	oldRoot, oldRun, oldScanDirectory := installRoot, serviceCommandRun, serviceRunitScanDirectory
+	installRoot = root
+	serviceRunitScanDirectory = func() string { return filepath.Join(root, "var/service") }
+	stopErr := errors.New("runit service could not stop")
+	var calls [][]string
+	serviceCommandRun = func(name string, args ...string) error {
+		calls = append(calls, append([]string{name}, args...))
+		return stopErr
+	}
+	t.Cleanup(func() {
+		installRoot, serviceCommandRun, serviceRunitScanDirectory = oldRoot, oldRun, oldScanDirectory
+	})
+
+	err := uninstallRunit("en")
+	if !errors.Is(err, stopErr) {
+		t.Fatalf("uninstallRunit() error = %v, want wrapped stop error", err)
+	}
+	if len(calls) != 1 || !reflect.DeepEqual(calls[0], []string{"sv", "stop", linkPath}) {
+		t.Fatalf("runit uninstall calls = %v, want only service stop", calls)
+	}
+	if _, err := os.Stat(filepath.Join(svDir, "run")); err != nil {
+		t.Fatalf("runit service definition changed after stop failure: %v", err)
+	}
+	if _, err := os.Lstat(linkPath); err != nil {
+		t.Fatalf("runit service link changed after stop failure: %v", err)
+	}
+}
+
+func TestRunitScanDirectoryUsesRunningScanAndOrderedFallback(t *testing.T) {
+	procRoot := t.TempDir()
+	processDir := filepath.Join(procRoot, "123")
+	if err := os.MkdirAll(processDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmdline := append([]byte("/usr/bin/runsvdir\x00-P\x00"), []byte("/srv/runit\x00")...)
+	if err := os.WriteFile(filepath.Join(processDir, "cmdline"), cmdline, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exists := func(string) bool { return false }
+	if got := runitScanDirectoryAt(procRoot, exists); got != "/srv/runit" {
+		t.Fatalf("runit scan directory = %q, want process argument", got)
+	}
+
+	if err := os.RemoveAll(processDir); err != nil {
+		t.Fatal(err)
+	}
+	available := map[string]bool{"/etc/service": true, "/service": true}
+	got := runitScanDirectoryAt(procRoot, func(path string) bool { return available[path] })
+	if got != "/etc/service" {
+		t.Fatalf("fallback runit scan directory = %q, want first existing path /etc/service", got)
+	}
+}
+
+func TestWindowsUninstallStopsBeforeDeleteAndPreservesServiceOnFailure(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		initial   string
+		stopFails bool
+		wantCalls []string
+		wantErr   bool
+	}{
+		{name: "running service stops before delete", initial: "RUNNING", wantCalls: []string{"stop", "delete"}},
+		{name: "stopped service skips stop", initial: "STOPPED", wantCalls: []string{"delete"}},
+		{name: "stop failure prevents delete", initial: "RUNNING", stopFails: true, wantCalls: []string{"stop"}, wantErr: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			state := test.initial
+			oldStatusOutput, oldRun := serviceStatusOutput, serviceCommandRun
+			serviceStatusOutput = func(name string, args ...string) ([]byte, error) {
+				if !reflect.DeepEqual(append([]string{name}, args...), []string{"sc.exe", "query", appName}) {
+					return nil, errors.New("unexpected service query")
+				}
+				code := "1"
+				if state == "RUNNING" {
+					code = "4"
+				}
+				return []byte("\n        STATE              : " + code + "  " + state + "\n"), nil
+			}
+			var calls []string
+			serviceCommandRun = func(name string, args ...string) error {
+				if name != "sc.exe" || len(args) != 2 || args[1] != appName {
+					return errors.New("unexpected service command")
+				}
+				calls = append(calls, args[0])
+				if args[0] == "stop" {
+					if test.stopFails {
+						return errors.New("stop denied")
+					}
+					state = "STOPPED"
+				}
+				return nil
+			}
+			t.Cleanup(func() { serviceStatusOutput, serviceCommandRun = oldStatusOutput, oldRun })
+
+			err := uninstallWindows("en")
+			if (err != nil) != test.wantErr {
+				t.Fatalf("uninstallWindows() error = %v, wantErr %t", err, test.wantErr)
+			}
+			if !reflect.DeepEqual(calls, test.wantCalls) {
+				t.Fatalf("Windows uninstall commands = %v, want %v", calls, test.wantCalls)
+			}
+		})
 	}
 }

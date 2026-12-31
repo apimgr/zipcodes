@@ -40,7 +40,7 @@ import (
 	"github.com/apimgr/zipcodes/src/mode"
 	"github.com/apimgr/zipcodes/src/overlay"
 	projectpaths "github.com/apimgr/zipcodes/src/paths"
-	"github.com/apimgr/zipcodes/src/routes"
+	"github.com/apimgr/zipcodes/src/route"
 	"github.com/apimgr/zipcodes/src/scheduler"
 	"github.com/apimgr/zipcodes/src/server/metrics"
 	"github.com/apimgr/zipcodes/src/swagger"
@@ -66,7 +66,7 @@ func init() {
 // Server represents the HTTP server
 type Server struct {
 	router                  *chi.Mux
-	apiRoutes               *routes.Registry
+	apiRoutes               *route.Registry
 	db                      *database.DB
 	config                  *config.ServerConfig
 	address                 string
@@ -106,6 +106,7 @@ type Server struct {
 	securitySecretsDegraded atomic.Bool
 	healthStats             *requestStats
 	contactWorkflow         *ContactWorkflow
+	wellKnownChallenge      http.Handler
 	abuseAlert              func(string, string)
 	blocklists              *blocklist.Manager
 	blocklistChecks         []string
@@ -406,8 +407,12 @@ func (s *Server) Router() *chi.Mux {
 	return s.router
 }
 
+func (s *Server) SetWellKnownChallengeHandler(handler http.Handler) {
+	s.wellKnownChallenge = handler
+}
+
 // APIRoutes returns the route definitions used by the API router and its consumers.
-func (s *Server) APIRoutes() []routes.Definition {
+func (s *Server) APIRoutes() []route.Definition {
 	return s.apiRoutes.Routes()
 }
 
@@ -679,7 +684,7 @@ func addVaryHeader(header http.Header, name string) {
 	header.Add("Vary", name)
 }
 
-func serializeAPITextResponse(r *http.Request, status int, body []byte, definition routes.Definition) ([]byte, bool) {
+func serializeAPITextResponse(r *http.Request, status int, body []byte, definition route.Definition) ([]byte, bool) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
 	value, err := decodeOrderedJSON(decoder)
@@ -709,7 +714,7 @@ func serializeAPITextResponse(r *http.Request, status int, body []byte, definiti
 	return serializeAPITextValue(value, r.Method, object, definition), true
 }
 
-func serializeAPITextValue(value any, method string, envelope orderedJSONObject, definition routes.Definition) []byte {
+func serializeAPITextValue(value any, method string, envelope orderedJSONObject, definition route.Definition) []byte {
 	var output strings.Builder
 	if values, ok := value.([]any); ok {
 		fmt.Fprintf(&output, "OK: %d items found\n", len(values))
@@ -887,10 +892,15 @@ func (s *Server) setupMiddleware() {
 	s.router.Use(s.i2pRequestMiddleware)
 	s.router.Use(s.trustedProxyMiddleware)
 	s.router.Use(s.torRequestMiddleware)
+	s.router.Use(s.privacySignalMiddleware)
 	s.router.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			cfg := s.configSnapshot()
-			i18n.LanguageContextMiddlewareWithConfig(next, cfg.Server.I18N.DefaultLanguage, cfg.Server.I18N.AvailableLanguages).ServeHTTP(w, r)
+			languageRequest := r
+			if privacySignalsForRequest(r).OptOut() {
+				languageRequest = withoutRequestCookie(r, "lang")
+			}
+			i18n.LanguageContextMiddlewareWithConfig(next, cfg.Server.I18N.DefaultLanguage, cfg.Server.I18N.AvailableLanguages).ServeHTTP(w, languageRequest)
 		})
 	})
 	s.router.Use(s.databaseSyncMiddleware)
@@ -1071,7 +1081,7 @@ func urlNormalizeMiddleware(next http.Handler) http.Handler {
 
 // setupRoutes configures all routes
 func (s *Server) setupRoutes() {
-	s.apiRoutes = routes.NewRegistry()
+	s.apiRoutes = route.NewRegistry()
 	s.registerDebugRoutes()
 
 	// Static files
@@ -1102,6 +1112,7 @@ func (s *Server) setupRoutes() {
 	s.get("/healthz", s.handleRootHealth)
 	s.get("/server/about", s.handleAbout)
 	s.get("/server/help", s.handleHelp)
+	s.get("/server/well-known", s.handleWellKnownOverview)
 	s.get("/server/healthz", s.handleHealthFrontend)
 	s.get("/server/tracking.js", s.handleTrackingScript)
 	s.get("/server/privacy", s.handlePrivacy)
@@ -1144,6 +1155,7 @@ func (s *Server) setupRoutes() {
 	s.get("/sw.js", s.handleServiceWorker)
 	s.get("/robots.txt", s.handleRobotsTxt)
 	s.get("/.well-known/security.txt", s.handleSecurityTxt)
+	s.get("/.well-known/gpc.json", s.handleGPCJSON)
 	s.get("/.well-known/pgp-key.asc", s.handlePGPKey)
 	s.get("/.well-known/llms.txt", s.handleLLMsTxt)
 	s.get("/llms.txt", s.handleLLMsTxt)
@@ -1242,11 +1254,11 @@ func (s *Server) handleAutoDiscover(w http.ResponseWriter, r *http.Request) {
 		data["cli_min_version"] = minimum
 	}
 	tor := s.torHealthSnapshot()
-	if cfg.Tor.Expose && tor.Enabled && tor.Status == "healthy" && tor.Hostname != "" {
+	if cfg.Tor.PublishAddress && tor.Enabled && tor.Status == "healthy" && tor.Hostname != "" {
 		data["onion"] = tor.Hostname
 	}
 	i2p := s.i2pHealthSnapshot()
-	if cfg.I2P.Expose && i2p.Enabled && i2p.Status == "healthy" && i2p.Hostname != "" {
+	if cfg.I2P.PublishAddress && i2p.Enabled && i2p.Status == "healthy" && i2p.Hostname != "" {
 		data["i2p"] = i2p.Hostname
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"ok": true, "data": data})
@@ -1470,7 +1482,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRootHealth(w http.ResponseWriter, r *http.Request) {
-	if !s.configSnapshot().Server.Healthz.Root.Enabled {
+	if !s.configSnapshot().Server.Healthz.RootAlias {
 		s.handleNotFound(w, r)
 		return
 	}
@@ -1622,43 +1634,23 @@ func (s *Server) runtimeDatabaseMaintenanceSnapshot() RuntimeDatabaseMaintenance
 func (s *Server) buildHealthResponse() (healthResponse, bool) {
 	s.healthMu.Lock()
 	defer s.healthMu.Unlock()
-	if s.shuttingDown {
-		response := s.healthCached
-		response.Status = "shutting_down"
-		if s.healthStats != nil {
-			total, requests24h, active := s.healthStats.snapshot(time.Now())
-			response.Stats.RequestsTotal = int64(total)
-			response.Stats.Requests24h = int64(requests24h)
-			response.Stats.ActiveConns = active
-		}
-		response.Timestamp = time.Now().UTC().Truncate(time.Second)
-		response.Uptime = compactDuration(time.Since(s.startedAt))
-		response.UptimeDisplay = humanDuration(time.Since(s.startedAt))
-		s.healthCachedAt = time.Now()
-		s.healthCached = response
-		s.healthValid = true
-		return response, false
-	}
 	if !s.healthValid {
 		response, _ := s.computeHealthResponse()
 		s.healthCached = response
+		s.healthCachedAt = time.Now()
 		s.healthValid = true
 	}
 	response := s.healthCached
-	if s.healthStats != nil {
-		total, requests24h, active := s.healthStats.snapshot(time.Now())
-		response.Stats.RequestsTotal = int64(total)
-		response.Stats.Requests24h = int64(requests24h)
-		response.Stats.ActiveConns = active
+	response.Stats.ActiveConns = s.healthStats.activeCount()
+	if s.shuttingDown {
+		response.Status = "shutting_down"
+		return response, false
 	}
-	response.Timestamp = time.Now().UTC().Truncate(time.Second)
-	response.Uptime = compactDuration(time.Since(s.startedAt))
-	response.UptimeDisplay = humanDuration(time.Since(s.startedAt))
 	return response, response.Status == "healthy" || response.Status == "degraded" || response.Status == "restart_required"
 }
 
-// RefreshHealth runs health probes in the scheduler context. Request handlers
-// only read this snapshot and the in-memory active-request counter.
+// RefreshHealth samples probes, counters and volatile values into one snapshot.
+// Request handlers sample active connections separately for each response.
 func (s *Server) RefreshHealth() {
 	snapshot := healthProbeSnapshot{Database: "ok", Cache: "ok", Disk: "ok", Scheduler: "ok", Stats: map[string]interface{}{}}
 	probeContext, cancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -2172,7 +2164,7 @@ func writeHealthFrontendText(w io.Writer, r *http.Request, lang string, response
 	if len(response.DegradedReasons) > 0 {
 		reasons := make([]string, 0, len(response.DegradedReasons))
 		for _, reason := range response.DegradedReasons {
-			reasons = append(reasons, healthCheckLabel(lang, reason))
+			reasons = append(reasons, healthDegradedReasonLabel(lang, reason))
 		}
 		statusRows = append(statusRows, healthTextRow{Label: translated("degraded_reasons"), Value: strings.Join(reasons, ", ")})
 	}

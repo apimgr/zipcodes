@@ -19,16 +19,19 @@ import (
 )
 
 type SecretsConfig struct {
-	Server        SecretServerConfig      `yaml:"server"`
-	Backup        SecretBackupConfig      `yaml:"backup"`
-	Database      SecretDatabaseConfig    `yaml:"db"`
-	Data          SecretDataConfig        `yaml:"data"`
-	Metrics       SecretRootMetricsConfig `yaml:"metrics"`
-	Notify        SecretNotifyConfig      `yaml:"notify"`
-	GeneratedKeys []string                `yaml:"-"`
-	Unavailable   bool                    `yaml:"-"`
-	ErrorLine     int                     `yaml:"-"`
-	InvalidToken  bool                    `yaml:"-"`
+	Server        SecretServerConfig        `yaml:"server"`
+	Security      SecretSecurityConfig      `yaml:"security"`
+	Page          SecretPagesConfig         `yaml:"page"`
+	Contact       SecretServerContactConfig `yaml:"contact"`
+	SSL           SecretSSLConfig           `yaml:"ssl"`
+	Backup        SecretBackupConfig        `yaml:"backup"`
+	Database      SecretDatabaseConfig      `yaml:"db"`
+	Metrics       SecretRootMetricsConfig   `yaml:"metric"`
+	Notify        SecretNotifyConfig        `yaml:"notify"`
+	GeneratedKeys []string                  `yaml:"-"`
+	Unavailable   bool                      `yaml:"-"`
+	ErrorLine     int                       `yaml:"-"`
+	InvalidToken  bool                      `yaml:"-"`
 }
 
 type secretsConfigYAML SecretsConfig
@@ -36,7 +39,18 @@ type secretsConfigYAML SecretsConfig
 func (secrets SecretsConfig) MarshalYAML() (any, error) {
 	encoded := secretsConfigYAML(secrets)
 	encoded.Database = secrets.Server.Database
+	encoded.Database.Cache = secrets.Server.Cache
+	encoded.Security = secrets.Server.Security
+	encoded.Page = secrets.Server.Pages
+	encoded.Contact = secrets.Server.Contact
+	encoded.SSL = secrets.Server.SSL
+	encoded.Notify.Email.SMTP.Password = secrets.Notify.Email.SMTPPassword
 	encoded.Server.Notifications = SecretNotificationsConfig{}
+	encoded.Server.Cache = SecretCacheConfig{}
+	encoded.Server.Security = SecretSecurityConfig{}
+	encoded.Server.Pages = SecretPagesConfig{}
+	encoded.Server.Contact = SecretServerContactConfig{}
+	encoded.Server.SSL = SecretSSLConfig{}
 	return encoded, nil
 }
 
@@ -47,18 +61,13 @@ func (secrets *SecretsConfig) UnmarshalYAML(node *yaml.Node) error {
 	}
 	*secrets = SecretsConfig(decoded)
 	secrets.Server.Database = secrets.Database
-	if secrets.Notify.Email.SMTPPassword == "" {
-		if server := yamlMappingValue(node, "server"); server != nil {
-			if legacy := yamlMappingValue(server, "notifications"); legacy != nil {
-				var old SecretNotificationsConfig
-				if err := legacy.Decode(&old); err != nil {
-					return err
-				}
-				secrets.Server.Notifications = old
-				secrets.Notify.Email.SMTPPassword = old.Email.SMTP.Password
-			}
-		}
-	}
+	secrets.Server.Cache = secrets.Database.Cache
+	secrets.Server.Security = secrets.Security
+	secrets.Server.Pages = secrets.Page
+	secrets.Server.Contact = secrets.Contact
+	secrets.Server.SSL = secrets.SSL
+	secrets.Server.Notifications.Email.SMTP.Password = secrets.Notify.Email.SMTP.Password
+	secrets.Notify.Email.SMTPPassword = secrets.Notify.Email.SMTP.Password
 	return nil
 }
 
@@ -67,28 +76,21 @@ type SecretNotifyConfig struct {
 }
 
 type SecretNotifyEmailConfig struct {
-	SMTPPassword string `yaml:"smtp_password"`
-}
-
-type SecretDataConfig struct {
-	CVE SecretCVEConfig `yaml:"cve"`
-}
-
-type SecretCVEConfig struct {
-	APIKey string `yaml:"api_key"`
+	SMTP         SecretSMTPConfig `yaml:"smtp"`
+	SMTPPassword string           `yaml:"-"`
 }
 
 type SecretServerConfig struct {
-	Token         string                    `yaml:"token"`
+	Token         string                    `yaml:"operator_token"`
 	Database      SecretDatabaseConfig      `yaml:"-"`
-	Cache         SecretCacheConfig         `yaml:"cache"`
-	Security      SecretSecurityConfig      `yaml:"security"`
-	Pages         SecretPagesConfig         `yaml:"pages"`
+	Cache         SecretCacheConfig         `yaml:"-"`
+	Security      SecretSecurityConfig      `yaml:"-"`
+	Pages         SecretPagesConfig         `yaml:"-"`
 	Metrics       SecretMetricsConfig       `yaml:"-"`
 	Logs          SecretLoggingConfig       `yaml:"-"`
 	Notifications SecretNotificationsConfig `yaml:"-"`
-	Contact       SecretServerContactConfig `yaml:"contact"`
-	SSL           SecretSSLConfig           `yaml:"ssl"`
+	Contact       SecretServerContactConfig `yaml:"-"`
+	SSL           SecretSSLConfig           `yaml:"-"`
 }
 
 type SecretLoggingConfig struct {
@@ -125,7 +127,35 @@ type SecretServerContactConfig struct {
 }
 
 type SecretContactRoleConfig struct {
-	Webhooks map[string]string `yaml:"webhooks"`
+	Webhooks map[string]string `yaml:"-"`
+}
+
+func (cfg *SecretContactRoleConfig) UnmarshalYAML(node *yaml.Node) error {
+	var values map[string]yaml.Node
+	if err := node.Decode(&values); err != nil {
+		return err
+	}
+	decoded := SecretContactRoleConfig{Webhooks: make(map[string]string)}
+	for key, value := range values {
+		if !strings.HasPrefix(key, "webhooks_") {
+			continue
+		}
+		var secret string
+		if err := value.Decode(&secret); err != nil {
+			return err
+		}
+		decoded.Webhooks[strings.TrimPrefix(key, "webhooks_")] = secret
+	}
+	*cfg = decoded
+	return nil
+}
+
+func (cfg SecretContactRoleConfig) MarshalYAML() (any, error) {
+	values := make(map[string]any, len(cfg.Webhooks))
+	for key, secret := range cfg.Webhooks {
+		values["webhooks_"+key] = secret
+	}
+	return values, nil
 }
 
 type SecretPagesConfig struct {
@@ -133,7 +163,33 @@ type SecretPagesConfig struct {
 }
 
 type SecretContactPageConfig struct {
-	CaptchaSecretKey string `yaml:"captcha_secret_key"`
+	Captcha          SecretContactCaptchaConfig `yaml:"captcha"`
+	CaptchaSecretKey string                     `yaml:"-"`
+}
+
+type SecretContactCaptchaConfig struct {
+	SecretKey string `yaml:"secret_key"`
+}
+
+func (cfg *SecretContactPageConfig) UnmarshalYAML(node *yaml.Node) error {
+	var decoded struct {
+		Captcha SecretContactCaptchaConfig `yaml:"captcha"`
+	}
+	if err := node.Decode(&decoded); err != nil {
+		return err
+	}
+	*cfg = SecretContactPageConfig{Captcha: decoded.Captcha, CaptchaSecretKey: decoded.Captcha.SecretKey}
+	return nil
+}
+
+func (cfg SecretContactPageConfig) MarshalYAML() (any, error) {
+	captcha := cfg.Captcha
+	if cfg.CaptchaSecretKey != "" {
+		captcha.SecretKey = cfg.CaptchaSecretKey
+	}
+	return struct {
+		Captcha SecretContactCaptchaConfig `yaml:"captcha"`
+	}{Captcha: captcha}, nil
 }
 
 type SecretNotificationsConfig struct {
@@ -149,8 +205,9 @@ type SecretSMTPConfig struct {
 }
 
 type SecretDatabaseConfig struct {
-	Token string `yaml:"token"`
-	URL   string `yaml:"url"`
+	Token string            `yaml:"token"`
+	URL   string            `yaml:"url"`
+	Cache SecretCacheConfig `yaml:"cache"`
 }
 
 type SecretCacheConfig struct {
@@ -181,9 +238,48 @@ type SecretRootMetricsToken struct {
 }
 
 type SecretRootLokiMetrics struct {
-	Token    SecretRootLokiTokens `yaml:"token"`
-	Username string               `yaml:"username"`
-	Password string               `yaml:"password"`
+	PushToken   string               `yaml:"push_token"`
+	StatusToken string               `yaml:"status_token"`
+	Username    string               `yaml:"username"`
+	Password    string               `yaml:"password"`
+	Token       SecretRootLokiTokens `yaml:"-"`
+}
+
+func (cfg *SecretRootLokiMetrics) UnmarshalYAML(node *yaml.Node) error {
+	var decoded struct {
+		PushToken   string `yaml:"push_token"`
+		StatusToken string `yaml:"status_token"`
+		Username    string `yaml:"username"`
+		Password    string `yaml:"password"`
+	}
+	if err := node.Decode(&decoded); err != nil {
+		return err
+	}
+	*cfg = SecretRootLokiMetrics{
+		PushToken:   decoded.PushToken,
+		StatusToken: decoded.StatusToken,
+		Username:    decoded.Username,
+		Password:    decoded.Password,
+		Token:       SecretRootLokiTokens{Push: decoded.PushToken, Pull: decoded.StatusToken},
+	}
+	return nil
+}
+
+func (cfg SecretRootLokiMetrics) MarshalYAML() (any, error) {
+	pushToken := cfg.Token.Push
+	if pushToken == "" {
+		pushToken = cfg.PushToken
+	}
+	statusToken := cfg.Token.Pull
+	if statusToken == "" {
+		statusToken = cfg.StatusToken
+	}
+	return struct {
+		PushToken   string `yaml:"push_token,omitempty"`
+		StatusToken string `yaml:"status_token,omitempty"`
+		Username    string `yaml:"username,omitempty"`
+		Password    string `yaml:"password,omitempty"`
+	}{PushToken: pushToken, StatusToken: statusToken, Username: cfg.Username, Password: cfg.Password}, nil
 }
 
 type SecretRootLokiTokens struct {
@@ -239,11 +335,11 @@ func loadSecretsWithReader(path string, readFile func(string) ([]byte, error)) (
 			return secrets, err
 		}
 		secrets.Server.Token = token
-		secrets.GeneratedKeys = append(secrets.GeneratedKeys, "server.token")
+		secrets.GeneratedKeys = append(secrets.GeneratedKeys, "server.operator_token")
 		disclosure = token
 		generated = true
 	} else if secrets.InvalidToken {
-		log.Print("ERROR: invalid server.token in secrets.yml; operator authentication is disabled")
+		log.Print("ERROR: invalid server.operator_token in secrets.yml; operator authentication is disabled")
 	}
 	if strings.TrimSpace(secrets.Server.Security.EncryptionKey) == "" {
 		key := make([]byte, 32)
@@ -252,7 +348,7 @@ func loadSecretsWithReader(path string, readFile func(string) ([]byte, error)) (
 		}
 		secrets.Server.Security.EncryptionKey = hex.EncodeToString(key)
 		secrets.Server.Security.EncryptionKeyVersion = 1
-		secrets.GeneratedKeys = append(secrets.GeneratedKeys, "server.security.encryption_key")
+		secrets.GeneratedKeys = append(secrets.GeneratedKeys, "security.encryption_key")
 		generated = true
 	}
 	if strings.TrimSpace(secrets.Notify.Email.SMTPPassword) == "" {
@@ -274,7 +370,7 @@ func loadSecretsWithReader(path string, readFile func(string) ([]byte, error)) (
 			return secrets, err
 		}
 		secrets.Metrics.Prometheus.Token = token
-		secrets.GeneratedKeys = append(secrets.GeneratedKeys, "metrics.prometheus.token")
+		secrets.GeneratedKeys = append(secrets.GeneratedKeys, "metric.prometheus.token")
 		generated = true
 	}
 	if strings.TrimSpace(secrets.Metrics.Grafana.Token) == "" {
@@ -283,7 +379,7 @@ func loadSecretsWithReader(path string, readFile func(string) ([]byte, error)) (
 			return secrets, err
 		}
 		secrets.Metrics.Grafana.Token = token
-		secrets.GeneratedKeys = append(secrets.GeneratedKeys, "metrics.grafana.token")
+		secrets.GeneratedKeys = append(secrets.GeneratedKeys, "metric.grafana.token")
 		generated = true
 	}
 	if strings.TrimSpace(secrets.Metrics.Loki.Token.Pull) == "" {
@@ -292,12 +388,14 @@ func loadSecretsWithReader(path string, readFile func(string) ([]byte, error)) (
 			return secrets, err
 		}
 		secrets.Metrics.Loki.Token.Pull = token
-		secrets.GeneratedKeys = append(secrets.GeneratedKeys, "metrics.loki.token.pull")
+		secrets.GeneratedKeys = append(secrets.GeneratedKeys, "metric.loki.status_token")
 		generated = true
 	}
 	secrets.Server.Metrics.Auth.Tokens.Prometheus = secrets.Metrics.Prometheus.Token
 	secrets.Server.Metrics.Auth.Tokens.Grafana = secrets.Metrics.Grafana.Token
 	secrets.Server.Metrics.Auth.Tokens.Loki = secrets.Metrics.Loki.Token.Pull
+	secrets.Metrics.Loki.PushToken = secrets.Metrics.Loki.Token.Push
+	secrets.Metrics.Loki.StatusToken = secrets.Metrics.Loki.Token.Pull
 	if generated || err != nil {
 		if err := writeSecretsAtomic(path, secrets); err != nil {
 			return secrets, err
@@ -418,9 +516,6 @@ func decodeSecretsConfig(data []byte, path string) (SecretsConfig, error) {
 	if err != nil {
 		return SecretsConfig{}, err
 	}
-	if err := migrateLegacyKeys(values); err != nil {
-		return SecretsConfig{}, invalidYAMLFileError(path)
-	}
 	defaultData, err := yaml.Marshal(SecretsConfig{})
 	if err != nil {
 		return SecretsConfig{}, err
@@ -489,7 +584,7 @@ func ensureContactWebhookSecrets(secrets *SecretsConfig, contacts ServerContactC
 				return changed, fmt.Errorf("generate %s webhook secret: %w", role.name, err)
 			}
 			role.keys.Webhooks[key] = hex.EncodeToString(value)
-			secrets.GeneratedKeys = append(secrets.GeneratedKeys, "server.contact."+role.name+".webhooks."+key)
+			secrets.GeneratedKeys = append(secrets.GeneratedKeys, "contact."+role.name+".webhooks_"+strings.TrimSuffix(key, "_secret"))
 			changed = true
 		}
 	}
@@ -567,6 +662,10 @@ func writeSecretsAtomic(path string, secrets SecretsConfig) error {
 			return err
 		}
 	}
+	data, err = removeDNSCredentialFilePaths(data)
+	if err != nil {
+		return fmt.Errorf("remove non-secret DNS key-file paths from secrets.yml: %w", err)
+	}
 	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -601,6 +700,49 @@ func writeSecretsAtomic(path string, secrets SecretsConfig) error {
 	}
 	defer func() { _ = directory.Close() }()
 	return directory.Sync()
+}
+
+func removeDNSCredentialFilePaths(data []byte) ([]byte, error) {
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return nil, err
+	}
+	if len(document.Content) != 1 || document.Content[0].Kind != yaml.MappingNode {
+		return nil, errors.New("secrets document must be a YAML mapping")
+	}
+	current := document.Content[0]
+	for _, name := range []string{"server", "ssl", "letsencrypt", "dns_credentials"} {
+		if current.Kind != yaml.MappingNode {
+			return data, nil
+		}
+		var next *yaml.Node
+		for index := 0; index+1 < len(current.Content); index += 2 {
+			if current.Content[index].Value == name {
+				next = current.Content[index+1]
+				break
+			}
+		}
+		if next == nil {
+			return data, nil
+		}
+		current = next
+	}
+	if current.Kind != yaml.MappingNode {
+		return data, nil
+	}
+	removed := false
+	for index := 0; index+1 < len(current.Content); {
+		if current.Content[index].Value == "DNSUPDATE_TSIG_FILE" || current.Content[index].Value == "RFC2136_TSIG_FILE" {
+			current.Content = append(current.Content[:index], current.Content[index+2:]...)
+			removed = true
+			continue
+		}
+		index += 2
+	}
+	if !removed {
+		return data, nil
+	}
+	return marshalYAMLIndent(&document)
 }
 
 func mergeSecretsYAML(current []byte, secrets SecretsConfig) ([]byte, error) {

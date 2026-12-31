@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -20,15 +21,35 @@ import (
 
 func backupTestDir(t *testing.T) string {
 	t.Helper()
-	base := filepath.Join(os.TempDir(), "apimgr")
-	if err := os.MkdirAll(base, 0o700); err != nil {
+	root := os.Getenv("PROJECT_TMP_DIR")
+	if root == "" {
+		info, ok := debug.ReadBuildInfo()
+		if !ok {
+			t.Fatal("project module path is unavailable")
+		}
+		parts := strings.Split(info.Main.Path, "/")
+		if len(parts) < 2 {
+			t.Fatalf("unexpected project module path %q", info.Main.Path)
+		}
+		tempRoot := os.Getenv("TMPDIR")
+		if tempRoot == "" {
+			tempRoot = filepath.Join(os.Getenv("HOME"), ".local", "tmp")
+		}
+		root = filepath.Join(tempRoot, parts[len(parts)-2], parts[len(parts)-1])
+	}
+	runs := filepath.Join(root, "runs")
+	if err := os.MkdirAll(runs, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	directory, err := os.MkdirTemp(base, "zipcodes-")
+	directory, err := os.MkdirTemp(runs, filepath.Base(root)+"-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(directory) })
+	t.Cleanup(func() {
+		if err := os.RemoveAll(directory); err != nil {
+			t.Errorf("remove test run directory: %v", err)
+		}
+	})
 	return directory
 }
 
@@ -154,6 +175,13 @@ func TestManifestSourceDriverUsesNormalizedDatabaseNames(t *testing.T) {
 	} {
 		if got := NormalizeSourceDriver(input); got != want {
 			t.Errorf("NormalizeSourceDriver(%q) = %q, want %q", input, got, want)
+		}
+		manifest := buildManifest(map[string][]byte{"server.yml": []byte("server: {}\n")}, Options{
+			RemoteDatabase: true,
+			DatabaseDriver: input,
+		})
+		if manifest.SourceDriver != want {
+			t.Errorf("remote manifest source_driver for %q = %q, want %q", input, manifest.SourceDriver, want)
 		}
 	}
 	if got := buildManifest(map[string][]byte{"server.yml": []byte("server: {}\n")}, Options{}).SourceDriver; got != "sqlite" {
@@ -595,6 +623,17 @@ func TestRestoreCreatesDanglingTopLevelSymlinkTargets(t *testing.T) {
 		if _, err := os.Stat(target); err != nil {
 			t.Fatalf("dangling symlink target %s was not created: %v", target, err)
 		}
+	}
+}
+
+func TestRestoreRejectsUnsupportedYamlDropInArchivePath(t *testing.T) {
+	root := backupTestDir(t)
+	_, err := mapRestoreTargets(map[string][]byte{"yaml.d/operator.yml": []byte("server: {}\n")}, RestoreOptions{
+		ConfigDir: filepath.Join(root, "config"),
+		DataDir:   filepath.Join(root, "data"),
+	})
+	if err == nil || !strings.Contains(err.Error(), "not a supported restore destination") {
+		t.Fatalf("restore accepted unsupported yaml.d path: %v", err)
 	}
 }
 

@@ -42,7 +42,7 @@ func TestLoadSecretsGeneratesIndependentMetricsTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range [][]string{{"metrics", "prometheus", "token"}, {"metrics", "grafana", "token"}, {"metrics", "loki", "token", "pull"}} {
+	for _, path := range [][]string{{"metric", "prometheus", "token"}, {"metric", "grafana", "token"}, {"metric", "loki", "status_token"}} {
 		if value, ok := getPath(values, path); !ok || value == "" {
 			t.Errorf("secrets YAML is missing canonical key %v", path)
 		}
@@ -61,7 +61,7 @@ func TestLoadSecretsKeepsSymlinkAndWritesResolvedTarget(t *testing.T) {
 	targetDir := t.TempDir()
 	path := filepath.Join(configDir, "secrets.yml")
 	target := filepath.Join(targetDir, "secrets.yml")
-	if err := os.WriteFile(target, []byte("server:\n  token: adm_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"), 0o640); err != nil {
+	if err := os.WriteFile(target, []byte("server:\n  operator_token: adm_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"), 0o640); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(target, path); err != nil {
@@ -157,7 +157,7 @@ func TestAtRestKeyRotationKeepsSecretsSymlink(t *testing.T) {
 
 func TestLoadSecretsUnparseableFileFailsClosedWithoutReplacingIt(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "secrets.yml")
-	if err := os.WriteFile(path, []byte("server:\n  token: [sensitive-not-logged\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("server:\n  operator_token: [sensitive-not-logged\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
@@ -204,7 +204,7 @@ func TestLoadSecretsUnparseableFileFailsClosedWithoutReplacingIt(t *testing.T) {
 
 func TestLoadSecretsPreservesInvalidOperatorToken(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "secrets.yml")
-	contents := []byte("server:\n  token: adm_invalid\n")
+	contents := []byte("server:\n  operator_token: adm_invalid\n")
 	if err := os.WriteFile(path, contents, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -228,14 +228,14 @@ func TestLoadSecretsPreservesInvalidOperatorToken(t *testing.T) {
 	if !secrets.InvalidToken || secrets.Server.Token != "adm_invalid" {
 		t.Fatalf("invalid operator token was not preserved: %+v", secrets)
 	}
-	if !strings.Contains(output.String(), "ERROR: invalid server.token in secrets.yml") || strings.Contains(output.String(), "adm_invalid") {
+	if !strings.Contains(output.String(), "ERROR: invalid server.operator_token in secrets.yml") || strings.Contains(output.String(), "adm_invalid") {
 		t.Fatalf("invalid-token error is missing or disclosed its value: %s", output.String())
 	}
 	actual, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(actual, []byte("token: adm_invalid")) {
+	if !bytes.Contains(actual, []byte("operator_token: adm_invalid")) {
 		t.Fatalf("invalid token was replaced in secrets.yml: %s", actual)
 	}
 }
@@ -271,12 +271,10 @@ func TestGeneratedSecretsPreserveUnknownKeysAndComments(t *testing.T) {
 func TestLoadFileKeepsMalformedSecretsUnavailableWithoutScrubbingConfig(t *testing.T) {
 	directory := t.TempDir()
 	serverPath := filepath.Join(directory, "server.yml")
-	configContents := []byte("server:\n  port: \"8080\"\n  database:\n    url: \"libsql://operator:private-value@db.example.test\"\n")
-	if err := os.WriteFile(serverPath, configContents, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	configContents := []byte("server:\n  port: \"8080\"\ndb:\n  url: \"libsql://operator:private-value@db.example.test\"\n")
+	writeConfigTestFile(t, serverPath, string(configContents))
 	secretsPath := filepath.Join(directory, "secrets.yml")
-	secretsContents := []byte("server:\n  token: [private-value\n")
+	secretsContents := []byte("server:\n  operator_token: [private-value\n")
 	if err := os.WriteFile(secretsPath, secretsContents, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -304,8 +302,18 @@ func TestLoadFileKeepsMalformedSecretsUnavailableWithoutScrubbingConfig(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(actualConfig, configContents) {
-		t.Fatalf("configuration changed while secrets were unreadable: %q", actualConfig)
+	if !bytes.Contains(actualConfig, []byte(`port: "8080"`)) || !bytes.Contains(actualConfig, []byte("libsql://operator:private-value@db.example.test")) {
+		t.Fatalf("configuration values were scrubbed while secrets were unreadable: %q", actualConfig)
+	}
+	values, err := decodeYAMLMap(actualConfig)
+	if err != nil {
+		t.Fatalf("decode config after schedule persistence: %v", err)
+	}
+	for _, definition := range randomizedScheduleDefaults {
+		stored, exists := getPath(values, []string{"scheduler", definition.task, "schedule"})
+		if !exists || stored != cfg.Server.Scheduler.Tasks[definition.task].Schedule {
+			t.Fatalf("%s schedule was not persisted without changing secret state: stored=%#v runtime=%q", definition.task, stored, cfg.Server.Scheduler.Tasks[definition.task].Schedule)
+		}
 	}
 	actualSecrets, err := os.ReadFile(secretsPath)
 	if err != nil {
@@ -318,7 +326,7 @@ func TestLoadFileKeepsMalformedSecretsUnavailableWithoutScrubbingConfig(t *testi
 
 func TestLoadSecretsKeepsUnreadableFileUnavailable(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "secrets.yml")
-	contents := []byte("server:\n  token: adm_0123456789abcdefghijklmnopqrstuv\n")
+	contents := []byte("server:\n  operator_token: adm_0123456789abcdefghijklmnopqrstuv\n")
 	if err := os.WriteFile(path, contents, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +365,7 @@ func TestLoadSecretsKeepsUnreadableFileUnavailable(t *testing.T) {
 	}
 }
 
-func TestLoadFileSkipsUnreadableServerConfigAndUsesDropIns(t *testing.T) {
+func TestLoadFileRejectsDirectoryAtMainConfigPath(t *testing.T) {
 	directory := t.TempDir()
 	serverPath := filepath.Join(directory, "server.yml")
 	if err := os.Mkdir(serverPath, 0o700); err != nil {
@@ -399,24 +407,14 @@ func TestLoadFileSkipsUnreadableServerConfigAndUsesDropIns(t *testing.T) {
 		log.SetPrefix(previousPrefix)
 	})
 
-	cfg, err := LoadFile(serverPath)
-	if err != nil {
-		t.Fatalf("LoadFile() returned an error for an unreadable main layer: %v", err)
-	}
-	if cfg.Server.Port != "64750" {
-		t.Fatalf("drop-in port = %q, want 64750", cfg.Server.Port)
-	}
-	if !cfg.Runtime.ConfigurationDegraded {
-		t.Fatal("unreadable main configuration did not set degraded configuration health")
-	}
-	if got := strings.Count(output.String(), "ERROR: could not read configuration file "+serverPath+"; ignoring its layer:"); got != 1 {
-		t.Fatalf("unreadable config error count = %d, want one; log: %s", got, output.String())
+	if _, err := LoadFile(serverPath); err == nil {
+		t.Fatal("LoadFile() accepted a directory at the server.yml path")
 	}
 }
 
 func TestLoadSecretsInvalidValueFallsBackPerKey(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "secrets.yml")
-	contents := "server:\n  token: adm_0123456789abcdefghijklmnopqrstuv\nmetrics:\n  prometheus:\n    token: 123456\n"
+	contents := "server:\n  operator_token: adm_0123456789abcdefghijklmnopqrstuv\nmetric:\n  prometheus:\n    token: 123456\n"
 	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +442,7 @@ func TestLoadSecretsInvalidValueFallsBackPerKey(t *testing.T) {
 		t.Fatalf("invalid metrics token was not reset and generated: %q", secrets.Metrics.Prometheus.Token)
 	}
 	warning := output.String()
-	if !strings.Contains(warning, "secrets.yml:5: metrics.prometheus.token") {
+	if !strings.Contains(warning, "secrets.yml:5: metric.prometheus.token") {
 		t.Fatalf("invalid secret warning lacks source provenance: %s", warning)
 	}
 	if strings.Contains(warning, "123456") {
@@ -512,7 +510,7 @@ func TestSecureSecretsPermissionsRejectsUnsecurableReadableFile(t *testing.T) {
 
 func TestReadSecretsReadOnlyRejectsUnsecurableWritableFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "secrets.yml")
-	if err := os.WriteFile(path, []byte("server:\n  token: leaked-if-read\n"), 0o660); err != nil {
+	if err := os.WriteFile(path, []byte("server:\n  operator_token: leaked-if-read\n"), 0o660); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(path, 0o660); err != nil {
@@ -678,7 +676,7 @@ func TestRotateAtRestEncryptionKeyPreservesSecretsOnDNSDecryptFailure(t *testing
 
 func TestRotateAtRestEncryptionKeyPreservesUnparseableSecrets(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "secrets.yml")
-	contents := []byte("server:\n  token: [operator-value\n")
+	contents := []byte("server:\n  operator_token: [operator-value\n")
 	if err := os.WriteFile(path, contents, 0o600); err != nil {
 		t.Fatal(err)
 	}

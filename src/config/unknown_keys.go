@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"log"
 	"os"
@@ -19,6 +20,8 @@ var (
 	validationRunMu      sync.Mutex
 	validationSourceMu   sync.RWMutex
 	validationSources    []string
+	validationCaptureMu  sync.Mutex
+	validationCapture    *validationCaptureState
 	invalidTypeScopeMu   sync.Mutex
 	invalidTypeWarningMu sync.Mutex
 	invalidTypeWarnings  = map[string]struct{}{}
@@ -27,6 +30,11 @@ var (
 )
 
 const configPathIndexPrefix = "\x00index:"
+
+type validationCaptureState struct {
+	paths    map[string]struct{}
+	suppress bool
+}
 
 func beginInvalidTypeWarningScope() func() {
 	invalidTypeScopeMu.Lock()
@@ -50,17 +58,197 @@ func validateConfigWithSources(cfg *ServerConfig, serverPath string) {
 		validationSources = previous
 		validationSourceMu.Unlock()
 	}()
-	validateConfig(cfg)
+	original := cloneServerConfig(cfg)
+	paths := captureValidationPaths(false, func() { validateConfig(cfg) })
+	for path := range paths {
+		parts := configPathParts(path)
+		schema := configSchemaAtPath(reflect.TypeOf(ServerConfig{}), parts)
+		if schema == nil {
+			continue
+		}
+		current, found := serverConfigValueAtPath(cfg, parts)
+		if !found {
+			continue
+		}
+		var validatedCandidate any
+		fallback, found := lowerConfigValue(path, sources, current, true, schema, func(candidate any) bool {
+			if !configValueMatchesType(candidate, schema) {
+				return false
+			}
+			probe := cloneServerConfig(original)
+			if !setServerConfigValueAtPath(probe, parts, candidate) {
+				return false
+			}
+			invalid := captureValidationPaths(true, func() { validateConfig(probe) })
+			_, rejected := invalid[path]
+			if !rejected && schema.Kind() != reflect.Map && schema.Kind() != reflect.Struct {
+				validatedCandidate, _ = serverConfigValueAtPath(probe, parts)
+			}
+			return !rejected
+		})
+		if found {
+			if validatedCandidate != nil {
+				fallback = validatedCandidate
+			}
+			setServerConfigValueAtPath(cfg, parts, fallback)
+		}
+	}
+	syncConfigAliases(cfg)
+}
+
+func captureValidationPaths(suppress bool, run func()) map[string]struct{} {
+	state := &validationCaptureState{paths: make(map[string]struct{}), suppress: suppress}
+	validationCaptureMu.Lock()
+	previous := validationCapture
+	validationCapture = state
+	validationCaptureMu.Unlock()
+	run()
+	validationCaptureMu.Lock()
+	validationCapture = previous
+	validationCaptureMu.Unlock()
+	return state.paths
+}
+
+func recordInvalidValidationPath(path string, message string) bool {
+	lower := strings.ToLower(message)
+	if !strings.Contains(lower, "invalid") && !strings.Contains(lower, "overly broad") && !strings.Contains(lower, "skipping") && !strings.Contains(lower, "ignored") {
+		return false
+	}
+	if strings.Contains(lower, "url selects") || strings.Contains(lower, "exceeds recommended") {
+		return false
+	}
+	validationCaptureMu.Lock()
+	defer validationCaptureMu.Unlock()
+	if validationCapture == nil {
+		return false
+	}
+	validationCapture.paths[path] = struct{}{}
+	return validationCapture.suppress
+}
+
+func cloneServerConfig(source *ServerConfig) *ServerConfig {
+	if source == nil {
+		return DefaultConfig()
+	}
+	data, err := yaml.Marshal(source)
+	if err != nil {
+		return DefaultConfig()
+	}
+	cloned := DefaultConfig()
+	if err := yaml.Unmarshal(data, cloned); err != nil {
+		return DefaultConfig()
+	}
+	cloned.Runtime = source.Runtime
+	return cloned
+}
+
+func configSchemaAtPath(schema reflect.Type, parts []string) reflect.Type {
+	for schema != nil && schema.Kind() == reflect.Pointer {
+		schema = schema.Elem()
+	}
+	if schema == nil || len(parts) == 0 {
+		return schema
+	}
+	switch schema.Kind() {
+	case reflect.Struct:
+		field, ok := configYAMLField(schema, parts[0])
+		if !ok {
+			return nil
+		}
+		return configSchemaAtPath(field.Type, parts[1:])
+	case reflect.Map:
+		return configSchemaAtPath(schema.Elem(), parts[1:])
+	case reflect.Slice, reflect.Array:
+		if !strings.HasPrefix(parts[0], configPathIndexPrefix) {
+			return nil
+		}
+		return configSchemaAtPath(schema.Elem(), parts[1:])
+	default:
+		return nil
+	}
+}
+
+func serverConfigValueAtPath(cfg *ServerConfig, parts []string) (any, bool) {
+	data, err := yaml.Marshal(cfg)
+	if err != nil {
+		return nil, false
+	}
+	var values map[string]any
+	if yaml.Unmarshal(data, &values) != nil {
+		return nil, false
+	}
+	return configValueAtPath(values, parts)
+}
+
+func setServerConfigValueAtPath(cfg *ServerConfig, parts []string, value any) bool {
+	runtime := cfg.Runtime
+	data, err := yaml.Marshal(cfg)
+	if err != nil {
+		return false
+	}
+	var values map[string]any
+	if yaml.Unmarshal(data, &values) != nil || !setConfigValueAtPath(values, parts, cloneYAMLValue(value)) {
+		return false
+	}
+	data, err = yaml.Marshal(values)
+	if err != nil || yaml.Unmarshal(data, cfg) != nil {
+		return false
+	}
+	cfg.Runtime = runtime
+	return true
+}
+
+func setConfigValueAtPath(root any, parts []string, value any) bool {
+	if len(parts) == 0 {
+		return false
+	}
+	if strings.HasPrefix(parts[0], configPathIndexPrefix) {
+		items, ok := root.([]any)
+		index, err := strconv.Atoi(strings.TrimPrefix(parts[0], configPathIndexPrefix))
+		if !ok || err != nil || index < 0 || index >= len(items) {
+			return false
+		}
+		if len(parts) == 1 {
+			items[index] = value
+			return true
+		}
+		return setConfigValueAtPath(items[index], parts[1:], value)
+	}
+	values, ok := root.(map[string]any)
+	if !ok {
+		return false
+	}
+	for count := len(parts); count > 0; count-- {
+		key := strings.Join(parts[:count], ".")
+		child, found := values[key]
+		if !found {
+			continue
+		}
+		if count == len(parts) {
+			values[key] = value
+			return true
+		}
+		return setConfigValueAtPath(child, parts[count:], value)
+	}
+	return false
 }
 
 func configValidationSources(serverPath string) []string {
-	dropins, _ := migrationDropins(projectpaths.ResolveConfigDropInDir(filepath.Dir(serverPath), false))
+	dropins, _ := configDropins(projectpaths.ResolveConfigDropInDir(filepath.Dir(serverPath)))
 	sources := append([]string{serverPath}, dropins...)
 	return append(sources, filepath.Join(filepath.Dir(serverPath), "secrets.yml"))
 }
 
 func logConfigValidationWarning(format string, args ...any) {
 	message := fmt.Sprintf(format, args...)
+	paths := validationPathRE.FindAllString(message, -1)
+	suppressed := false
+	for _, key := range paths {
+		suppressed = recordInvalidValidationPath(key, message) || suppressed
+	}
+	if suppressed {
+		return
+	}
 	validationSourceMu.RLock()
 	sources := append([]string(nil), validationSources...)
 	validationSourceMu.RUnlock()
@@ -81,10 +269,14 @@ func logConfigValidationWarningWithSources(message string, sources []string) {
 }
 
 func logConfigValidationWarningAtPath(pathParts []string, format string, args ...any) {
+	message := fmt.Sprintf(format, args...)
+	if recordInvalidValidationPath(formatConfigPath(pathParts), message) {
+		return
+	}
 	validationSourceMu.RLock()
 	sources := append([]string(nil), validationSources...)
 	validationSourceMu.RUnlock()
-	logConfigValidationWarningAtPathWithSources(pathParts, sources, format, args...)
+	logConfigValidationWarningAtPathWithSources(pathParts, sources, "%s", message)
 }
 
 func logConfigValidationWarningAtPathWithSources(pathParts []string, sources []string, format string, args ...any) {
@@ -270,6 +462,10 @@ type unknownConfigKey struct {
 }
 
 func warnUnknownConfigFile(path string, schema any) {
+	if reflect.TypeOf(schema) == reflect.TypeOf(ServerConfig{}) {
+		removeUnknownConfigFileKeys(path, schema)
+		return
+	}
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return
@@ -287,6 +483,181 @@ func warnUnknownConfigFile(path string, schema any) {
 	for _, key := range unknown {
 		log.Printf("Warning: unknown configuration key in %s:%d: %s", filepath.Base(path), key.line, key.path)
 	}
+}
+
+func removeUnknownConfigFileKeys(path string, schema any) {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	original, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(original, &document); err != nil || len(document.Content) == 0 {
+		return
+	}
+	root := document.Content[0]
+	unknown := findUnknownConfigKeys(root, reflect.TypeOf(schema), "")
+	if len(unknown) == 0 {
+		return
+	}
+	unknownPaths := make(map[string]struct{}, len(unknown))
+	for _, key := range unknown {
+		unknownPaths[key.path] = struct{}{}
+	}
+	removeUnknownConfigNodes(root, reflect.TypeOf(schema), "", unknownPaths)
+	updated, err := yaml.Marshal(&document)
+	if err != nil || bytes.Equal(updated, original) {
+		return
+	}
+	if err := atomicConfigFileReplace(path+".bak", original); err != nil {
+		return
+	}
+	_ = atomicConfigFileReplace(path, updated)
+}
+
+func removeUnknownConfigNodes(node *yaml.Node, schema reflect.Type, prefix string, unknown map[string]struct{}) {
+	for schema != nil && schema.Kind() == reflect.Pointer {
+		schema = schema.Elem()
+	}
+	if node == nil || node.Kind != yaml.MappingNode || schema == nil || schema.Kind() != reflect.Struct {
+		return
+	}
+	for index := 0; index+1 < len(node.Content); {
+		keyNode, valueNode := node.Content[index], node.Content[index+1]
+		if keyNode.Kind != yaml.ScalarNode {
+			index += 2
+			continue
+		}
+		keyPath := keyNode.Value
+		if prefix != "" {
+			keyPath = prefix + "." + keyPath
+		}
+		if _, remove := unknown[keyPath]; remove {
+			comments := configNodeComments(keyNode, valueNode)
+			node.Content = append(node.Content[:index], node.Content[index+2:]...)
+			attachConfigComments(node, index, comments)
+			continue
+		}
+		field, exists := configYAMLField(schema, keyNode.Value)
+		if !exists && schema == reflect.TypeOf(ServerSettingsConfig{}) && keyNode.Value == "scheduler" {
+			removeUnknownSchedulerNodes(valueNode, keyPath, unknown)
+		} else if exists {
+			removeUnknownConfigNodes(valueNode, field.Type, keyPath, unknown)
+		} else if !exists && schema == reflect.TypeOf(SecretServerConfig{}) && keyNode.Value == "notifications" {
+			removeUnknownConfigNodes(valueNode, reflect.TypeOf(SecretNotificationsConfig{}), keyPath, unknown)
+		}
+		index += 2
+	}
+}
+
+func removeUnknownSchedulerNodes(node *yaml.Node, prefix string, unknown map[string]struct{}) {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return
+	}
+	for index := 0; index+1 < len(node.Content); {
+		keyNode, valueNode := node.Content[index], node.Content[index+1]
+		path := prefix + "." + keyNode.Value
+		if keyNode.Value == "tasks" && valueNode.Kind == yaml.MappingNode {
+			for taskIndex := 0; taskIndex+1 < len(valueNode.Content); {
+				taskKey, taskValue := valueNode.Content[taskIndex], valueNode.Content[taskIndex+1]
+				taskPath := path + "." + taskKey.Value
+				if _, remove := unknown[taskPath]; remove {
+					comments := configNodeComments(taskKey, taskValue)
+					valueNode.Content = append(valueNode.Content[:taskIndex], valueNode.Content[taskIndex+2:]...)
+					attachConfigComments(valueNode, taskIndex, comments)
+					continue
+				}
+				removeUnknownConfigNodes(taskValue, reflect.TypeOf(ScheduledTaskConfig{}), taskPath, unknown)
+				taskIndex += 2
+			}
+		} else if _, remove := unknown[path]; remove {
+			comments := configNodeComments(keyNode, valueNode)
+			node.Content = append(node.Content[:index], node.Content[index+2:]...)
+			attachConfigComments(node, index, comments)
+			continue
+		}
+		index += 2
+	}
+}
+
+func configNodeComments(nodes ...*yaml.Node) string {
+	var comments []string
+	var visit func(*yaml.Node)
+	visit = func(node *yaml.Node) {
+		if node == nil {
+			return
+		}
+		for _, comment := range []string{node.HeadComment, node.LineComment, node.FootComment} {
+			if strings.TrimSpace(comment) != "" {
+				comments = append(comments, comment)
+			}
+		}
+		for _, child := range node.Content {
+			visit(child)
+		}
+	}
+	for _, node := range nodes {
+		visit(node)
+	}
+	return strings.Join(comments, "\n")
+}
+
+func attachConfigComments(parent *yaml.Node, index int, comments string) {
+	if comments == "" {
+		return
+	}
+	if index < len(parent.Content) {
+		key := parent.Content[index]
+		if key.HeadComment == "" {
+			key.HeadComment = comments
+		} else {
+			key.HeadComment = comments + "\n" + key.HeadComment
+		}
+		return
+	}
+	if parent.FootComment == "" {
+		parent.FootComment = comments
+	} else {
+		parent.FootComment += "\n" + comments
+	}
+}
+
+func atomicConfigFileReplace(path string, data []byte) error {
+	directory := filepath.Dir(path)
+	temporary, err := os.CreateTemp(directory, ".config-cleanup-*")
+	if err != nil {
+		return err
+	}
+	temporaryPath := temporary.Name()
+	defer func() {
+		_ = os.Remove(temporaryPath)
+	}()
+	if err := temporary.Chmod(0o600); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if _, err := temporary.Write(data); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temporaryPath, path); err != nil {
+		return err
+	}
+	if directoryHandle, err := os.Open(directory); err == nil {
+		_ = directoryHandle.Sync()
+		_ = directoryHandle.Close()
+	}
+	return nil
 }
 
 func findUnknownConfigKeys(node *yaml.Node, schema reflect.Type, prefix string) []unknownConfigKey {
@@ -378,13 +749,25 @@ func findUnknownSchedulerKeys(node *yaml.Node, prefix string) []unknownConfigKey
 }
 
 func configYAMLField(schema reflect.Type, name string) (reflect.StructField, bool) {
+	if strings.HasPrefix(name, "webhooks_") && (schema == reflect.TypeOf(ContactRoleConfig{}) || schema == reflect.TypeOf(SecretContactRoleConfig{})) {
+		field, ok := schema.FieldByName("Webhooks")
+		return field, ok
+	}
 	for index := 0; index < schema.NumField(); index++ {
 		field := schema.Field(index)
 		if field.PkgPath != "" {
 			continue
 		}
-		tag := strings.Split(field.Tag.Get("yaml"), ",")[0]
+		yamlTag := field.Tag.Get("yaml")
+		tagParts := strings.Split(yamlTag, ",")
+		tag := tagParts[0]
 		if tag == "-" {
+			continue
+		}
+		if len(tagParts) > 1 && tagParts[1] == "inline" {
+			if nested, ok := configYAMLField(field.Type, name); ok {
+				return nested, true
+			}
 			continue
 		}
 		if tag == "" {
@@ -398,7 +781,7 @@ func configYAMLField(schema reflect.Type, name string) (reflect.StructField, boo
 }
 
 func normalizeInvalidConfigTypes(values, defaults map[string]any, schema reflect.Type, serverPath, dropinDirectory string) {
-	dropins, err := migrationDropins(dropinDirectory)
+	dropins, err := configDropins(dropinDirectory)
 	if err != nil {
 		return
 	}
@@ -418,8 +801,14 @@ func normalizeConfigStruct(values, defaults map[string]any, schema reflect.Type,
 		if field.PkgPath != "" {
 			continue
 		}
-		name := strings.Split(field.Tag.Get("yaml"), ",")[0]
+		yamlTag := field.Tag.Get("yaml")
+		tagParts := strings.Split(yamlTag, ",")
+		name := tagParts[0]
 		if name == "-" {
+			continue
+		}
+		if len(tagParts) > 1 && tagParts[1] == "inline" {
+			normalizeConfigStruct(values, defaults, field.Type, prefix, sources)
 			continue
 		}
 		if name == "" {
@@ -449,6 +838,11 @@ func normalizeConfigStruct(values, defaults map[string]any, schema reflect.Type,
 
 func normalizeConfigValue(value, defaultValue any, hasDefault bool, schema reflect.Type, path string, sources []string) (any, bool) {
 	if _, duplicate := value.(duplicateConfigValue); duplicate {
+		if fallback, ok := lowerConfigValue(path, sources, defaultValue, hasDefault, schema, func(candidate any) bool {
+			return configValueMatchesType(candidate, schema)
+		}); ok {
+			return fallback, true
+		}
 		return defaultValue, false
 	}
 	for schema != nil && schema.Kind() == reflect.Pointer {
@@ -461,6 +855,11 @@ func normalizeConfigValue(value, defaultValue any, hasDefault bool, schema refle
 	}
 	if value == nil || schema == nil || !configValueMatchesType(value, schema) {
 		logInvalidConfigType(path, sources)
+		if fallback, ok := lowerConfigValue(path, sources, defaultValue, hasDefault, schema, func(candidate any) bool {
+			return configValueMatchesType(candidate, schema)
+		}); ok {
+			return fallback, true
+		}
 		return defaultValue, false
 	}
 	switch schema.Kind() {
@@ -502,6 +901,81 @@ func normalizeConfigValue(value, defaultValue any, hasDefault bool, schema refle
 	default:
 		return value, true
 	}
+}
+
+func lowerConfigValue(path string, sources []string, defaultValue any, hasDefault bool, schema reflect.Type, valid func(any) bool) (any, bool) {
+	parts := configPathParts(path)
+	if len(parts) == 0 || schema == nil {
+		return nil, false
+	}
+	highestSource := -1
+	for index, source := range sources {
+		if _, _, found := findConfigPathLocation([]string{source}, parts); found {
+			highestSource = index
+		}
+	}
+	if highestSource <= 0 || !hasDefault || valid == nil || !valid(defaultValue) {
+		return nil, false
+	}
+	fallback := cloneYAMLValue(defaultValue)
+	for _, source := range sources[:highestSource] {
+		data, err := os.ReadFile(source)
+		if err != nil {
+			continue
+		}
+		layer, err := decodeConfigMap(data, source, false)
+		if err != nil {
+			continue
+		}
+		candidate, found := configValueAtPath(layer, parts)
+		if !found || candidate == nil || !valid(candidate) {
+			continue
+		}
+		if schema.Kind() == reflect.Map || schema.Kind() == reflect.Struct {
+			fallbackMap, fallbackOK := fallback.(map[string]any)
+			candidateMap, candidateOK := candidate.(map[string]any)
+			if !fallbackOK || !candidateOK {
+				continue
+			}
+			lowerMap := cloneYAMLMap(fallbackMap)
+			mergeConfigMap(fallbackMap, candidateMap, lowerMap)
+			continue
+		}
+		fallback = cloneYAMLValue(candidate)
+	}
+	return fallback, true
+}
+
+func lowerValidatedConfigValue(path string, defaultValue any, schema reflect.Type, valid func(any) bool) (any, bool) {
+	validationSourceMu.RLock()
+	sources := append([]string(nil), validationSources...)
+	validationSourceMu.RUnlock()
+	return lowerConfigValue(path, sources, defaultValue, true, schema, valid)
+}
+
+func configValueAtPath(root any, parts []string) (any, bool) {
+	if len(parts) == 0 {
+		return root, true
+	}
+	if strings.HasPrefix(parts[0], configPathIndexPrefix) {
+		items, ok := root.([]any)
+		index, err := strconv.Atoi(strings.TrimPrefix(parts[0], configPathIndexPrefix))
+		if !ok || err != nil || index < 0 || index >= len(items) {
+			return nil, false
+		}
+		return configValueAtPath(items[index], parts[1:])
+	}
+	values, ok := root.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	for count := len(parts); count > 0; count-- {
+		key := strings.Join(parts[:count], ".")
+		if value, found := values[key]; found {
+			return configValueAtPath(value, parts[count:])
+		}
+	}
+	return nil, false
 }
 
 func configValueMatchesType(value any, schema reflect.Type) bool {
@@ -599,6 +1073,10 @@ func resetInvalidTypeWarnings() {
 }
 
 func findConfigKeyLocation(sources []string, dottedPath string) (string, int, bool) {
+	return findConfigPathLocation(sources, configPathParts(dottedPath))
+}
+
+func configPathParts(dottedPath string) []string {
 	parts := make([]string, 0, strings.Count(dottedPath, ".")+1)
 	for _, match := range validationPathPartRE.FindAllStringSubmatch(dottedPath, -1) {
 		parts = append(parts, match[1])
@@ -606,7 +1084,7 @@ func findConfigKeyLocation(sources []string, dottedPath string) (string, int, bo
 			parts = append(parts, configPathIndexPrefix+match[2])
 		}
 	}
-	return findConfigPathLocation(sources, parts)
+	return parts
 }
 
 func findConfigPathLocation(sources, parts []string) (string, int, bool) {

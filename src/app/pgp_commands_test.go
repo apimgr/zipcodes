@@ -5,9 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -513,28 +511,17 @@ func mustLoadPGPMetadata(t *testing.T, db *database.DB) (projectPGPMetadata, boo
 	return metadata, found
 }
 
-func TestLoadPGPMetadataMigratesLegacyAppSecret(t *testing.T) {
+func TestLoadPGPMetadataDoesNotReadLegacyAppSecret(t *testing.T) {
 	db, _, _, _ := newPGPCommandTestState(t)
-	createdAt := time.Now().UTC().Truncate(time.Second)
-	want := projectPGPMetadata{Fingerprint: strings.Repeat("A", 40), CreatedAt: createdAt, ExpiresAt: createdAt.Add(2 * 365 * 24 * time.Hour), KeyserversPublished: map[string]string{"keys.example": "2026-12-20T00:00:00Z"}}
-	encoded, err := json.Marshal(want)
-	if err != nil {
+	if err := db.SetAppSecret("pgp.metadata", "legacy-value"); err != nil {
 		t.Fatal(err)
 	}
-	legacyValue := base64.StdEncoding.EncodeToString(encoded)
-	if err := db.SetAppSecret("pgp.metadata", legacyValue); err != nil {
-		t.Fatal(err)
+	metadata, found, err := loadPGPMetadata(db)
+	if err != nil || found || metadata.Fingerprint != "" {
+		t.Fatalf("legacy metadata was read: %#v found=%v err=%v", metadata, found, err)
 	}
-	got, found, err := loadPGPMetadata(db)
-	if err != nil || !found || got.Fingerprint != want.Fingerprint || got.CreatedAt != want.CreatedAt || got.KeyserversPublished["keys.example"] != want.KeyserversPublished["keys.example"] {
-		t.Fatalf("migrated PGP metadata = %#v, found=%v, err=%v", got, found, err)
-	}
-	if _, found, err := db.GetAppSecret("pgp.metadata"); err != nil || found {
-		t.Fatalf("legacy PGP app secret remains: found=%v err=%v", found, err)
-	}
-	stored, storedFound, err := db.GetPGPKeyMetadata(context.Background())
-	if err != nil || !storedFound || stored.Fingerprint != want.Fingerprint {
-		t.Fatalf("migrated metadata row = %#v found=%v err=%v", stored, storedFound, err)
+	if value, found, err := db.GetAppSecret("pgp.metadata"); err != nil || !found || value != "legacy-value" {
+		t.Fatalf("legacy app secret was changed: value=%q found=%v err=%v", value, found, err)
 	}
 }
 

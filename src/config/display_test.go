@@ -15,9 +15,9 @@ func TestDisplayEntriesShowWinningSourcesAndMaskSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := map[string]string{
-		serverPath:                               "server:\n  port: '8080'\n  branding:\n    title: Main\n  database:\n    url: 'libsql://user:private@example.test'\nbackup:\n  retention:\n    max_backups: 3\n",
-		filepath.Join(dropInDir, "20-last.yaml"): "server:\n  port: '9090'\n  branding:\n    title: Drop-in\n",
-		filepath.Join(root, "secrets.yml"):       "server:\n  database:\n    token: private-token\nbackup:\n  encryption:\n    password: private-backup\n",
+		serverPath:                               "server:\n  port: '8080'\nbranding:\n  title: Main\ndb:\n  url: 'libsql://user:private@example.test'\nbackup:\n  retention:\n    max_backups: 3\n",
+		filepath.Join(dropInDir, "20-last.yaml"): "server:\n  port: '9090'\nbranding:\n  title: Drop-in\n",
+		filepath.Join(root, "secrets.yml"):       "db:\n  token: private-token\nbackup:\n  encryption:\n    password: private-backup\n",
 	}
 	for path, value := range files {
 		if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
@@ -34,7 +34,7 @@ func TestDisplayEntriesShowWinningSourcesAndMaskSecrets(t *testing.T) {
 	}
 	for key, want := range map[string]DisplayEntry{
 		"server.port":                  {Key: "server.port", Value: `"9090"`, Source: "20-last.yaml"},
-		"server.branding.title":        {Key: "server.branding.title", Value: `"Drop-in"`, Source: "20-last.yaml"},
+		"branding.title":               {Key: "branding.title", Value: `"Drop-in"`, Source: "20-last.yaml"},
 		"db.url":                       {Key: "db.url", Value: `"********"`, Source: "server.yml"},
 		"db.token":                     {Key: "db.token", Value: `"********"`, Source: "secrets.yml"},
 		"db.driver":                    {Key: "db.driver", Value: `"sqlite"`, Source: "default"},

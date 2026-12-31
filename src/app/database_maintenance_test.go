@@ -26,7 +26,7 @@ func TestStartupMaintenanceHealthContract(t *testing.T) {
 	last := since.Add(time.Minute)
 	next := last.Add(30 * time.Second)
 	serverConfig := config.DefaultConfig()
-	serverConfig.Server.Healthz.Root.Enabled = true
+	serverConfig.Server.Healthz.RootAlias = true
 	const privateFailure = "driver error: password=secret /srv/private/server.db"
 	handler := startupMaintenanceHandler(serverConfig, "v1", "1.2.3", "2026-11-28T00:00:00Z", "abcdef0", privateFailure, since, 2, 4, 30*time.Second, &last, &next)
 	for _, path := range []string{"/healthz", "/api/v1/server/healthz"} {
@@ -229,10 +229,10 @@ func TestWaitForDatabaseServesMaintenanceThenRecovers(t *testing.T) {
 		gotNotifications := append([]string(nil), notificationNames...)
 		gotValues := append([]map[string]string(nil), notificationValues...)
 		notificationsMu.Unlock()
-		if !reflect.DeepEqual(gotNotifications, []string{"database_error", "maintenance_recovered"}) {
+		if !reflect.DeepEqual(gotNotifications, []string{"maintenance_entered", "maintenance_recovered"}) {
 			t.Errorf("maintenance notifications = %#v", gotNotifications)
 		}
-		if len(gotValues) != 2 || gotValues[0]["error"] != "initial open failure" || gotValues[1]["duration"] == "" {
+		if len(gotValues) != 2 || gotValues[0]["reason"] != "database_connection" || gotValues[1]["duration"] == "" {
 			t.Errorf("maintenance notification values = %#v", gotValues)
 		}
 	case <-ctx.Done():
@@ -240,7 +240,7 @@ func TestWaitForDatabaseServesMaintenanceThenRecovers(t *testing.T) {
 	}
 }
 
-func TestStartupMaintenanceDatabaseErrorNotificationCanBeDisabled(t *testing.T) {
+func TestStartupMaintenanceEntryNotificationDoesNotDependOnDatabaseErrorSwitch(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Notifications.DatabaseError.Enabled = false
 	cfg.Server.Maintenance.Notify.OnEnter = true
@@ -280,10 +280,8 @@ func TestStartupMaintenanceDatabaseErrorNotificationCanBeDisabled(t *testing.T) 
 			}
 		}
 	}
-	for _, template := range notified {
-		if template == "database_error" {
-			t.Fatal("database_error notification was sent while disabled")
-		}
+	if !reflect.DeepEqual(notified, []string{"maintenance_entered", "maintenance_recovered"}) {
+		t.Fatalf("maintenance entry notification list = %#v", notified)
 	}
 }
 
@@ -325,7 +323,7 @@ func TestWaitForDatabaseAuditsExhaustedRecovery(t *testing.T) {
 	if !strings.Contains(string(audit), "server.self_healing_exhausted") {
 		t.Fatalf("audit log missing self-healing exhaustion: %s", audit)
 	}
-	if notificationName != "maintenance_exhausted" {
+	if notificationName != "self_healing_exhausted" {
 		t.Fatalf("exhaustion notification = %q", notificationName)
 	}
 }
@@ -504,7 +502,7 @@ func TestStartupMaintenanceFrontendHealthPageAndRootAlias(t *testing.T) {
 		t.Fatalf("disabled root health alias unexpectedly served health data: %s", recorder.Body.String())
 	}
 
-	serverConfig.Server.Healthz.Root.Enabled = true
+	serverConfig.Server.Healthz.RootAlias = true
 	handler = startupMaintenanceHandler(serverConfig, "v1", "1.2.3", "2026-11-28T00:00:00Z", "abcdef0", "database unavailable", time.Now(), 2, 4, 30*time.Second, nil, nil)
 	request = httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	request.Header.Set("Accept", "text/html")

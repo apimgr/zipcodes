@@ -29,12 +29,14 @@ type instrumentedSQLDB struct {
 	cacheDB                  *sql.DB
 	cacheWriteDB             *sql.DB
 	cachePath                string
+	cacheDirtyMarkerPath     string
 	cacheMaxAge              time.Duration
 	cacheSyncInterval        time.Duration
 	cacheMu                  sync.RWMutex
 	cacheSyncMu              sync.Mutex
 	cacheSyncedAt            time.Time
 	cacheDirty               bool
+	cacheDirtyGeneration     uint64
 	cacheStop                chan struct{}
 	cacheDone                chan struct{}
 	cacheSyncRequest         chan struct{}
@@ -137,6 +139,18 @@ func (db *instrumentedSQLDB) setRuntimeFailureNotifier(notify func(error)) {
 	db.runtimeFailureMu.Unlock()
 }
 
+func (db *instrumentedSQLDB) reportIntegrityFailure(err error) {
+	if err == nil {
+		return
+	}
+	db.runtimeFailureMu.RLock()
+	notify := db.runtimeFailureNotify
+	db.runtimeFailureMu.RUnlock()
+	if notify != nil {
+		notify(err)
+	}
+}
+
 func (db *instrumentedSQLDB) reportRuntimeFailure(err error) {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrDatabaseSync) || errors.Is(err, sql.ErrNoRows) || isSQLiteBusy(err) {
 		return
@@ -154,7 +168,7 @@ func (db *instrumentedSQLDB) reportRuntimeFailure(err error) {
 
 func isCriticalLocalWriteError(err error) bool {
 	message := strings.ToLower(err.Error())
-	for _, marker := range []string{"disk i/o error", "disk full", "database or disk is full", "readonly database", "read-only database", "permission denied", "database disk image is malformed", "sqlite_ioerr", "sqlite_full", "sqlite_readonly"} {
+	for _, marker := range []string{"disk i/o error", "disk full", "database or disk is full", "readonly database", "read-only database", "permission denied", "database disk image is malformed", "sqlite_ioerr", "sqlite_full", "sqlite_readonly", "database mirror dirty state could not be persisted"} {
 		if strings.Contains(message, marker) {
 			return true
 		}
@@ -371,6 +385,11 @@ func (db *instrumentedSQLDB) Transaction(ctx context.Context, timeout time.Durat
 			wrapped := &instrumentedTx{Tx: tx, remote: remote, postgres: db.postgres && !db.isDegraded(), mysql: db.mysql && !db.isDegraded(), mssql: db.mssql && !db.isDegraded(), parent: db, cacheWrites: cacheWritePointer, started: beginStarted, ctx: ctx}
 			if err = fn(wrapped); err == nil {
 				err = wrapped.Commit()
+				if err != nil && !remote {
+					if rollbackErr := rollbackFailedSQLiteCommit(target); rollbackErr != nil {
+						err = errors.Join(err, fmt.Errorf("rollback failed after commit error: %w", rollbackErr))
+					}
+				}
 			} else {
 				_ = wrapped.Rollback()
 			}
@@ -406,6 +425,28 @@ func (db *instrumentedSQLDB) Transaction(ctx context.Context, timeout time.Durat
 	}
 	db.reportRuntimeFailure(err)
 	return err
+}
+
+func rollbackFailedSQLiteCommit(target *sql.DB) (err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := target.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := conn.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close sqlite rollback connection: %w", closeErr))
+		}
+	}()
+	if _, err := conn.ExecContext(ctx, "ROLLBACK"); err != nil {
+		message := strings.ToLower(err.Error())
+		if strings.Contains(message, "no transaction") || strings.Contains(message, "no active transaction") {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 func (db *instrumentedSQLDB) runMirrorTransaction(ctx context.Context, fn func(*instrumentedTx) error) error {

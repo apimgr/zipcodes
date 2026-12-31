@@ -135,7 +135,7 @@ func (db *DB) IsEmpty(ctx context.Context) (bool, error) {
 
 func emptyDatabaseIgnoredTable(table string) bool {
 	switch table {
-	case "app_secrets", "audit_log", "audit_outbox", "rate_limits", "rate_limit_counters", "rate_limit_identity_groups", "rate_limit_identity_evictions", "rate_limit_identity_state":
+	case "app_secrets", "audit_log", "audit_outbox", "dataset_metadata", "rate_limits", "rate_limit_counters", "rate_limit_identity_groups", "rate_limit_identity_evictions", "rate_limit_identity_state":
 		return true
 	default:
 		return false
@@ -176,7 +176,7 @@ func (db *DB) SeedRemoteDatabaseFromSQLite(ctx context.Context, snapshotPath str
 
 	return db.conn.Transaction(ctx, 5*time.Minute, func(tx *instrumentedTx) error {
 		for _, table := range databaseTableNames {
-			if table == "app_secrets" {
+			if table == "app_secrets" || table == "dataset_metadata" {
 				continue
 			}
 			var exists int
@@ -191,7 +191,7 @@ func (db *DB) SeedRemoteDatabaseFromSQLite(ctx context.Context, snapshotPath str
 			}
 		}
 		for _, table := range databaseTableNames {
-			if table == "app_secrets" || table == "security_pgp_key_metadata" {
+			if table == "app_secrets" || table == "dataset_metadata" || table == "security_pgp_key_metadata" {
 				continue
 			}
 			if _, ok := sourceTables[table]; !ok {

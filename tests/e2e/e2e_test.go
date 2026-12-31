@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -59,6 +60,43 @@ func get(t *testing.T, path string) (*http.Response, string) {
 	return response, string(body)
 }
 
+func wellKnownPreviewMatchesServedBody(t *testing.T, pageHTML string) {
+	t.Helper()
+	const open = `<pre class="code-block"><code>`
+	const close = `</code></pre>`
+	start := strings.Index(pageHTML, open)
+	if start < 0 {
+		t.Fatal("well-known preview body is missing")
+	}
+	start += len(open)
+	end := strings.Index(pageHTML[start:], close)
+	if end < 0 {
+		t.Fatal("well-known preview body is not closed")
+	}
+	preview := html.UnescapeString(pageHTML[start : start+end])
+
+	request, err := http.NewRequest(http.MethodGet, baseURL(t)+"/.well-known/llms.txt", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	served, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("well-known body request returned %d", response.StatusCode)
+	}
+	if preview != string(served) {
+		t.Fatal("well-known preview does not match the exact served body")
+	}
+}
+
 func getWithBearer(t *testing.T, path, bearer string) (*http.Response, string) {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodGet, baseURL(t)+path, nil)
@@ -92,7 +130,7 @@ func operatorToken(t *testing.T) string {
 	}
 	var secrets struct {
 		Server struct {
-			Token string `yaml:"token"`
+			Token string `yaml:"operator_token"`
 		} `yaml:"server"`
 	}
 	if err := yaml.Unmarshal(data, &secrets); err != nil {
@@ -751,6 +789,31 @@ func TestTier2NoJavaScriptSearchForm(t *testing.T) {
 	}
 }
 
+func TestTier2NoJavaScriptWellKnownEntryPreview(t *testing.T) {
+	ctx, cancel := newBrowser(t, true)
+	defer cancel()
+	var pageURL, html string
+	err := chromedp.Run(ctx,
+		chromedp.Navigate(baseURL(t)+"/server/well-known"),
+		chromedp.WaitVisible("#well-known-entry", chromedp.ByID),
+		chromedp.SetValue("#well-known-entry", "llms", chromedp.ByID),
+		chromedp.Click(`section[aria-labelledby="well-known-preview"] button[type="submit"]`),
+		chromedp.Sleep(250*time.Millisecond),
+		chromedp.Location(&pageURL),
+		chromedp.OuterHTML("html", &html),
+	)
+	if err != nil {
+		t.Fatalf("no-JS well-known selection and preview failed: %v", err)
+	}
+	if !strings.Contains(pageURL, "entry=llms") || !strings.Contains(html, `option value="llms" selected`) {
+		t.Fatalf("no-JS selection did not preserve the chosen entry: URL=%q", pageURL)
+	}
+	if !strings.Contains(html, `<pre class="code-block">`) || strings.Contains(html, `name="token"`) {
+		t.Fatal("no-JS well-known selection did not render its body preview without a challenge token field")
+	}
+	wellKnownPreviewMatchesServedBody(t, html)
+}
+
 func TestTier3BannerDismissRateLimitRestoresSubmitState(t *testing.T) {
 	ctx, cancel := newBrowser(t, false)
 	defer cancel()
@@ -1278,6 +1341,53 @@ func TestTier3BrowserResponsiveAssetsAndTheme(t *testing.T) {
 	}
 	if len(consoleErrors) != 0 {
 		t.Errorf("browser console errors: %v", consoleErrors)
+	}
+}
+
+func TestTier3BrowserWellKnownEntryPreview(t *testing.T) {
+	ctx, cancel := newBrowser(t, false)
+	defer cancel()
+	var consoleErrors, failedRequests []string
+	chromedp.ListenTarget(ctx, func(event interface{}) {
+		switch value := event.(type) {
+		case *network.EventLoadingFailed:
+			failedRequests = append(failedRequests, value.ErrorText)
+		case *runtime.EventConsoleAPICalled:
+			if value.Type == "error" {
+				for _, argument := range value.Args {
+					consoleErrors = append(consoleErrors, fmt.Sprint(argument.Value))
+				}
+			}
+		}
+	})
+	if err := chromedp.Run(ctx, network.Enable(), runtime.Enable()); err != nil {
+		t.Fatal(err)
+	}
+	var pageURL, html string
+	err := chromedp.Run(ctx,
+		chromedp.Navigate(baseURL(t)+"/server/well-known"),
+		chromedp.WaitVisible("#well-known-entry", chromedp.ByID),
+		chromedp.SetValue("#well-known-entry", "llms", chromedp.ByID),
+		chromedp.Click(`section[aria-labelledby="well-known-preview"] button[type="submit"]`),
+		chromedp.Sleep(250*time.Millisecond),
+		chromedp.Location(&pageURL),
+		chromedp.OuterHTML("html", &html),
+	)
+	if err != nil {
+		t.Fatalf("browser well-known selection and preview failed: %v", err)
+	}
+	if !strings.Contains(pageURL, "entry=llms") || !strings.Contains(html, `option value="llms" selected`) {
+		t.Fatalf("browser selection did not preserve the chosen entry: URL=%q", pageURL)
+	}
+	if !strings.Contains(html, `<pre class="code-block">`) || strings.Contains(html, `name="token"`) {
+		t.Fatal("browser well-known selection did not render its body preview without a challenge token field")
+	}
+	wellKnownPreviewMatchesServedBody(t, html)
+	if len(failedRequests) != 0 {
+		t.Errorf("well-known page browser requests failed: %v", failedRequests)
+	}
+	if len(consoleErrors) != 0 {
+		t.Errorf("well-known page console errors: %v", consoleErrors)
 	}
 }
 

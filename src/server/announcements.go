@@ -61,6 +61,9 @@ func (s *Server) dismissedAnnouncementIDs(r *http.Request) map[string]bool {
 }
 
 func (s *Server) dismissedAnnouncementIDList(r *http.Request) []string {
+	if privacySignalsForRequest(r).OptOut() {
+		return nil
+	}
 	cookie, err := r.Cookie(dismissedAnnouncementsCookie)
 	if err != nil {
 		return nil
@@ -118,10 +121,12 @@ func (s *Server) handleAnnouncementDismiss(w http.ResponseWriter, r *http.Reques
 	if !seen[id] {
 		ordered = append(ordered, id)
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name: dismissedAnnouncementsCookie, Value: url.PathEscape(strings.Join(ordered, ",")),
-		Path: "/", MaxAge: 31536000, Secure: requestIsSecureContext(r), SameSite: http.SameSiteLaxMode,
-	})
+	if !privacySignalsForRequest(r).OptOut() {
+		http.SetCookie(w, &http.Cookie{
+			Name: dismissedAnnouncementsCookie, Value: url.PathEscape(strings.Join(ordered, ",")),
+			Path: "/", MaxAge: 31536000, Secure: requestIsSecureContext(r), SameSite: http.SameSiteLaxMode,
+		})
+	}
 	r.Form.Set("redirect", r.Form.Get("return_to"))
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, safePreferenceRedirect(r, "/"), http.StatusSeeOther)

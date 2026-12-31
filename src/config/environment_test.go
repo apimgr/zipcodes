@@ -12,13 +12,13 @@ func TestConfigEnvironmentExpansionCoversMergedStringsAndSecrets(t *testing.T) {
 	t.Setenv("ZIPCODES_TEST_SECRET_VALUE", "secret-value")
 	t.Setenv("ZIPCODES_TEST_EMPTY_VALUE", "")
 	values := map[string]any{
-		"server": map[string]any{"branding": map[string]any{
+		"branding": map[string]any{
 			"title":       "${ZIPCODES_TEST_CONFIG_VALUE}",
 			"description": "${ZIPCODES_TEST_EMPTY_VALUE:-fallback}",
-		}},
+		},
 	}
 	got := expandConfigEnvironmentValues(values).(map[string]any)
-	branding := got["server"].(map[string]any)["branding"].(map[string]any)
+	branding := got["branding"].(map[string]any)
 	if branding["title"] != "configured" || branding["description"] != "fallback" {
 		t.Fatalf("expanded ordinary strings = %#v", branding)
 	}
@@ -32,7 +32,7 @@ func TestLoadReadOnlyExpandsMergedValuesWithoutWritingReferences(t *testing.T) {
 	t.Setenv("ZIPCODES_TEST_TITLE", "runtime title")
 	directory := t.TempDir()
 	path := filepath.Join(directory, "server.yml")
-	original := "server:\n  branding:\n    title: ${ZIPCODES_TEST_TITLE}\n    description: ${ZIPCODES_TEST_MISSING:-fallback}\n"
+	original := "branding:\n  title: ${ZIPCODES_TEST_TITLE}\n  description: ${ZIPCODES_TEST_MISSING:-fallback}\n"
 	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -55,11 +55,9 @@ func TestLoadFileExpandsConfigAndSecretsWithoutPersistingValues(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "server.yml")
 	originalConfig := "server:\n  api_version: ${ZIPCODES_LOAD_TITLE}\n"
-	if err := os.WriteFile(path, []byte(originalConfig), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeConfigTestFile(t, path, originalConfig)
 	secretPath := filepath.Join(directory, "secrets.yml")
-	originalSecrets := "server:\n  token: ${ZIPCODES_LOAD_TOKEN}\n"
+	originalSecrets := "server:\n  operator_token: ${ZIPCODES_LOAD_TOKEN}\n"
 	if err := os.WriteFile(secretPath, []byte(originalSecrets), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -92,8 +90,8 @@ func TestSaveConfigPreservesRawEnvironmentReference(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(data), "${ZIPCODES_SAVE_API_VERSION}") {
-		t.Fatalf("saveConfig persisted expanded value: %q, %v", data, err)
+	if err != nil || !strings.Contains(string(data), "api_version: ${ZIPCODES_SAVE_API_VERSION}") || strings.Contains(string(data), "api_version: v1") {
+		t.Fatalf("saveConfig did not preserve the raw environment reference: %q, %v", data, err)
 	}
 }
 
@@ -101,7 +99,7 @@ func TestReadSecretsReadOnlyExpandsWithoutWritingReferences(t *testing.T) {
 	t.Setenv("ZIPCODES_TEST_SECRET", "runtime-secret")
 	directory := t.TempDir()
 	path := filepath.Join(directory, "secrets.yml")
-	original := "server:\n  token: ${ZIPCODES_TEST_SECRET}\n  backup:\n    encryption_password: ${ZIPCODES_TEST_UNSET:-backup-default}\n"
+	original := "server:\n  operator_token: ${ZIPCODES_TEST_SECRET}\nbackup:\n  encryption:\n    password: ${ZIPCODES_TEST_UNSET:-backup-default}\n"
 	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -121,12 +119,12 @@ func TestReadSecretsReadOnlyExpandsWithoutWritingReferences(t *testing.T) {
 func TestConfigReloadReexpandsEnvironmentEachTime(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "server.yml")
-	original := "server:\n  branding:\n    title: ${ZIPCODES_RELOAD_TITLE}\n"
+	original := "branding:\n  title: ${ZIPCODES_RELOAD_TITLE}\n"
 	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	secretPath := filepath.Join(directory, "secrets.yml")
-	secretOriginal := "server:\n  token: ${ZIPCODES_RELOAD_SECRET}\n"
+	secretOriginal := "server:\n  operator_token: ${ZIPCODES_RELOAD_SECRET}\n"
 	if err := os.WriteFile(secretPath, []byte(secretOriginal), 0o600); err != nil {
 		t.Fatal(err)
 	}

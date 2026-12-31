@@ -145,7 +145,7 @@
       "invalid_cache_ttl": "cache.ttl debe ser una duración positiva.",
       "invalid_cache_size": "cache.max_size debe ser un tamaño positivo, como 10MB.",
       "invalid_cache_size_units": "cache.max_size debe usar unidades B, KB, MB o GB.",
-      "invalid_logging_level": "logging.level debe ser debug, info, warn o error.",
+      "invalid_logging_level": "log.level debe ser debug, info, warn o error.",
       "invalid_server_retry_env": "ZIPCODES_SERVER_RETRY debe ser un número entero.",
       "invalid_boolean_environment": "{name} debe tener un valor booleano válido.",
       "invalid_environment_setting": "Configuración de entorno del CLI no válida",
@@ -1042,13 +1042,24 @@
       "subject": "Poco espacio en disco - {app_name}",
       "body": "POCO ESPACIO EN DISCO\n\nDe: {app_name} ({fqdn})\nHora: {timestamp}\n\nRuta: {path}\nUsado: {used_percent}% (umbral {threshold_percent}%)\nLibre: {free}\n\n{app_name}\n{app_url}"
     },
+    "self_healing_exhausted": {
+      "subject": "Se requiere acción del operador - {app_name}"
+    },
     "maintenance_exhausted": {
       "subject": "El servidor requiere atención - {app_name}",
       "body": "LA AUTORRECUPERACIÓN DEL SERVIDOR REQUIERE INTERVENCIÓN\n\nDe: {app_name} ({fqdn})\nHora: {timestamp}\n\nSe agotaron los intentos automáticos de recuperación de la base de datos. Corrige el problema y reinicia el servicio.\nCausa: {reason}\nIntentos fallidos: {attempts}\nMantenimiento iniciado: {since}\n\n{app_name}\n{app_url}"
     },
+    "maintenance_entered": {
+      "subject": "Mantenimiento iniciado - {app_name}",
+      "body": "MANTENIMIENTO INICIADO\n\nDe: {app_name} ({fqdn})\nHora: {timestamp}\n\nEl servidor entró en modo de mantenimiento.\nMotivo: {reason}\nMantenimiento iniciado: {since}\nConsulta {app_url}/server/healthz para ver el estado de recuperación.\n\n{app_name}\n{app_url}"
+    },
+    "database_recovered": {
+      "subject": "Base de datos recuperada - {app_name}",
+      "body": "BASE DE DATOS RECUPERADA\n\nDe: {app_name} ({fqdn})\nHora: {timestamp}\n\nLa base de datos remota está disponible y el espejo local está sincronizado.\nInterrupción iniciada: {since}\nDuración degradada: {duration}\nEscrituras locales reproducidas: {replayed}\nConflictos conservados desde remoto: {conflicts}\n\n{app_name}\n{app_url}"
+    },
     "maintenance_recovered": {
       "subject": "El servidor salió del modo de mantenimiento - {app_name}",
-      "body": "SERVIDOR RECUPERADO DEL MANTENIMIENTO\n\nDe: {app_name} ({fqdn})\nHora: {timestamp}\n\nEl servidor reanudó su funcionamiento normal después del mantenimiento.\nCausa de recuperación: {recovery_cause}\nHora de recuperación: {recovered_at}\nEstado: {status}\nDuración del mantenimiento: {duration}\n\n{app_name}\n{app_url}"
+      "body": "SERVIDOR RECUPERADO DEL MANTENIMIENTO\n\nDe: {app_name} ({fqdn})\nHora: {timestamp}\n\nEl servidor reanudó su funcionamiento normal después del mantenimiento.\nCausa de recuperación: {cause}\nHora de recuperación: {recovered_at}\nEstado: {status}\nDuración del mantenimiento: {duration}\n\n{app_name}\n{app_url}"
     },
     "scheduler_error": {
       "subject": "Falló una tarea programada - {app_name}",
@@ -1092,7 +1103,7 @@
     },
     "update_failed": {
       "subject": "Falló la actualización - {app_name}",
-      "body": "No se pudo instalar una actualización de {app_name}. El binario anterior sigue disponible.\n\nVersión anterior: {previous_version}\nVersión intentada: {version}\nEtapa del fallo: {failure_stage}\nMotivo: {reason}\n\n{app_name} ({fqdn})\n{app_url}",
+      "body": "No se pudo instalar una actualización de {app_name}. El binario anterior sigue disponible.\n\nVersión anterior: {previous_version}\nVersión intentada: {version}\nEtapa del fallo: {stage}\nMotivo: {reason}\n\n{app_name} ({fqdn})\n{app_url}",
       "details_redacted": "Se redactaron los detalles confidenciales."
     },
     "update_installed": {
@@ -1118,6 +1129,26 @@
     "security_status_encrypted": {
       "subject": "Actualización del estado del informe de seguridad {tracking_id} de {app_name}",
       "body": "El estado de triaje de tu informe de seguridad ha cambiado. Los detalles del estado están en el mensaje OpenPGP cifrado adjunto.\n\nEste mensaje no contiene detalles de vulnerabilidades.\n\n{app_name} ({fqdn})\n{app_url}"
+    }
+  },
+  "email_values": {
+    "channel": {
+      "stable": "Estable",
+      "beta": "Beta",
+      "devel": "Desarrollo"
+    },
+    "stage": {
+      "checksum": "Verificación de suma",
+      "replace": "Reemplazo"
+    },
+    "cause": {
+      "self_healing": "Recuperación automática",
+      "operator_restart": "Reinicio del operador"
+    },
+    "status": {
+      "healthy": "Saludable",
+      "degraded": "Degradado",
+      "normal": "Normal"
     }
   },
   "web": {
@@ -1365,7 +1396,11 @@
     },
     "health": {
       "service_status": "Estado del servicio",
-      "degraded_reasons": "Motivos de degradación",
+      "degraded_reasons_title": "Motivos de degradación",
+      "degraded_reasons": {
+        "server_token_invalid": "Token de operador no válido",
+        "secrets_unreadable": "No se pudo leer el archivo de secretos"
+      },
       "guidance": "Orientación del servicio",
       "maintenance": "Detalles del mantenimiento",
       "maintenance_status": "Mantenimiento",
@@ -1517,6 +1552,10 @@
     },
     "privacy": {
       "consent_fallback": "Usamos cookies esenciales para operar este servicio. Las cookies de preferencias y análisis son opcionales.",
+      "signal": {
+        "gpc_notice": "Se recibió Global Privacy Control. Las cookies no esenciales y el análisis del comportamiento están desactivados para esta solicitud.",
+        "dnt_notice": "Se recibió No rastrear. Las cookies no esenciales y el análisis del comportamiento están desactivados para esta solicitud."
+      },
       "usage_not_sold": "El servicio usa información de solicitudes para consultas ZIP, mejorar la fiabilidad y prevenir abusos. No se venden datos personales.",
       "usage_sold": "El servicio usa información de solicitudes para consultas ZIP, mejorar la fiabilidad y prevenir abusos. Los datos pueden compartirse o venderse según esta política.",
       "lead": "Cómo gestiona esta instancia los datos de solicitudes y las búsquedas geográficas.",
@@ -1755,6 +1794,36 @@
       "report_project_vulnerability": "Informar de forma privada de una vulnerabilidad del proyecto",
       "copy": "Copiar",
       "project_guidance": "Zipcodes ofrece consultas ZIP, búsquedas, autocompletado, listas por ciudad y estado, búsquedas cercanas, estadísticas, registros aleatorios, el conjunto de datos completo y operaciones GeoIP. Prueba: buscar el código ZIP de Beverly Hills; listar códigos ZIP cerca de 90210 en un radio de 10 millas; o consultar la ubicación de la IP pública del solicitante. Los registros ZIP son de solo lectura. Las búsquedas cercanas respetan el radio máximo configurado. Los datos GeoIP pueden no estar disponibles hasta descargar su base."
+    },
+    "well_known": {
+      "title": "Recursos well-known",
+      "lead": "Consulta los recursos públicos que se sirven en /.well-known. Esta página es de solo lectura.",
+      "entries": "Recursos compatibles",
+      "preview": "Vista previa de una respuesta",
+      "path": "Ruta",
+      "tier": "Requisito",
+      "availability": "Estado de la función",
+      "source": "Origen de la respuesta",
+      "required": "Obligatorio",
+      "optional": "Opcional",
+      "feature_gated": "Según la función",
+      "available": "Disponible",
+      "unavailable": "No se sirve actualmente (404)",
+      "config_routes": "Generado a partir de la configuración, la solicitud y las rutas públicas",
+      "generated": "Respuesta generada",
+      "data_override": "Archivo de sustitución del directorio de datos (solo clearnet)",
+      "stored_key": "Clave pública de seguridad almacenada",
+      "dynamic": "Desafío HTTP-01 dinámico",
+      "select_label": "Recurso para previsualizar",
+      "select_submit": "Mostrar vista previa",
+      "token_label": "Token activo del desafío HTTP-01",
+      "token_help": "Introduce el token proporcionado durante la validación del certificado. Aquí no se enumeran tokens.",
+      "token_required": "Se necesita un token de desafío activo y específico de la solicitud para mostrar la respuesta exacta.",
+      "preview_status": "Estado HTTP {status}",
+      "response_status": "Estado de la respuesta",
+      "content_type": "Tipo de contenido",
+      "not_available": "No disponible",
+      "unsupported_note": "Las rutas desconocidas de /.well-known/* devuelven 404. Esta vista no es un listado de directorios."
     }
   },
   "homepage": {

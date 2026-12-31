@@ -145,7 +145,7 @@
       "invalid_cache_ttl": "cache.ttl must be a positive duration.",
       "invalid_cache_size": "cache.max_size must be a positive size such as 10MB.",
       "invalid_cache_size_units": "cache.max_size must use B, KB, MB, or GB units.",
-      "invalid_logging_level": "logging.level must be debug, info, warn, or error.",
+      "invalid_logging_level": "log.level must be debug, info, warn, or error.",
       "invalid_server_retry_env": "ZIPCODES_SERVER_RETRY must be an integer.",
       "invalid_boolean_environment": "{name} must be a valid boolean value.",
       "invalid_environment_setting": "Invalid CLI environment setting",
@@ -1042,13 +1042,24 @@
       "subject": "Disk Space Low - {app_name}",
       "body": "DISK SPACE LOW\n\nFrom: {app_name} ({fqdn})\nTime: {timestamp}\n\nPath: {path}\nUsed: {used_percent}% (threshold {threshold_percent}%)\nFree: {free}\n\n{app_name}\n{app_url}"
     },
+    "self_healing_exhausted": {
+      "subject": "Operator Action Needed - {app_name}"
+    },
     "maintenance_exhausted": {
       "subject": "Server Requires Attention - {app_name}",
       "body": "SERVER SELF-HEALING NEEDS OPERATOR ACTION\n\nFrom: {app_name} ({fqdn})\nTime: {timestamp}\n\nAutomatic database recovery attempts are exhausted. Correct the database issue and restart the service.\nCause: {reason}\nFailed attempts: {attempts}\nMaintenance began: {since}\n\n{app_name}\n{app_url}"
     },
+    "maintenance_entered": {
+      "subject": "Maintenance Started - {app_name}",
+      "body": "MAINTENANCE STARTED\n\nFrom: {app_name} ({fqdn})\nTime: {timestamp}\n\nThe server entered maintenance mode.\nReason: {reason}\nMaintenance began: {since}\nCheck {app_url}/server/healthz for recovery status.\n\n{app_name}\n{app_url}"
+    },
+    "database_recovered": {
+      "subject": "Database Recovered - {app_name}",
+      "body": "DATABASE RECOVERED\n\nFrom: {app_name} ({fqdn})\nTime: {timestamp}\n\nThe remote database is available and the local mirror is synchronized.\nOutage began: {since}\nDegraded duration: {duration}\nLocal writes replayed: {replayed}\nConflicts kept from remote: {conflicts}\n\n{app_name}\n{app_url}"
+    },
     "maintenance_recovered": {
       "subject": "Server Recovered from Maintenance - {app_name}",
-      "body": "SERVER RECOVERED FROM MAINTENANCE\n\nFrom: {app_name} ({fqdn})\nTime: {timestamp}\n\nThe server resumed normal operation after maintenance.\nRecovery cause: {recovery_cause}\nRecovered at: {recovered_at}\nStatus: {status}\nMaintenance duration: {duration}\n\n{app_name}\n{app_url}"
+      "body": "SERVER RECOVERED FROM MAINTENANCE\n\nFrom: {app_name} ({fqdn})\nTime: {timestamp}\n\nThe server resumed normal operation after maintenance.\nRecovery cause: {cause}\nRecovered at: {recovered_at}\nStatus: {status}\nMaintenance duration: {duration}\n\n{app_name}\n{app_url}"
     },
     "scheduler_error": {
       "subject": "Scheduled Task Failed - {app_name}",
@@ -1092,7 +1103,7 @@
     },
     "update_failed": {
       "subject": "Update Failed - {app_name}",
-      "body": "An update of {app_name} could not be installed. The previous binary remains available.\n\nPrevious version: {previous_version}\nAttempted version: {version}\nFailure stage: {failure_stage}\nReason: {reason}\n\n{app_name} ({fqdn})\n{app_url}",
+      "body": "An update of {app_name} could not be installed. The previous binary remains available.\n\nPrevious version: {previous_version}\nAttempted version: {version}\nFailure stage: {stage}\nReason: {reason}\n\n{app_name} ({fqdn})\n{app_url}",
       "details_redacted": "Sensitive details were redacted."
     },
     "update_installed": {
@@ -1118,6 +1129,26 @@
     "security_status_encrypted": {
       "subject": "{app_name} security report {tracking_id} status update",
       "body": "The triage status of your security report has changed. The status details are in the attached encrypted OpenPGP message.\n\nThis message contains no vulnerability details.\n\n{app_name} ({fqdn})\n{app_url}"
+    }
+  },
+  "email_values": {
+    "channel": {
+      "stable": "Stable",
+      "beta": "Beta",
+      "devel": "Development"
+    },
+    "stage": {
+      "checksum": "Checksum",
+      "replace": "Replacement"
+    },
+    "cause": {
+      "self_healing": "Automatic recovery",
+      "operator_restart": "Operator restart"
+    },
+    "status": {
+      "healthy": "Healthy",
+      "degraded": "Degraded",
+      "normal": "Normal"
     }
   },
   "web": {
@@ -1365,7 +1396,11 @@
     },
     "health": {
       "service_status": "Service status",
-      "degraded_reasons": "Degraded reasons",
+      "degraded_reasons_title": "Degraded reasons",
+      "degraded_reasons": {
+        "server_token_invalid": "Invalid operator token",
+        "secrets_unreadable": "Secrets file could not be read"
+      },
       "guidance": "Service guidance",
       "maintenance": "Maintenance details",
       "maintenance_status": "Maintenance",
@@ -1517,6 +1552,10 @@
     },
     "privacy": {
       "consent_fallback": "We use essential cookies to operate this service. Preference and analytics cookies are optional.",
+      "signal": {
+        "gpc_notice": "Global Privacy Control was received. Non-essential cookies and behavioral analytics are disabled for this request.",
+        "dnt_notice": "Do Not Track was received. Non-essential cookies and behavioral analytics are disabled for this request."
+      },
       "usage_not_sold": "The service uses request information to provide ZIP code lookups, improve reliability and protect against abuse. Personal information is not sold.",
       "usage_sold": "The service uses request information to provide ZIP code lookups, improve reliability and protect against abuse. Data may be shared or sold under the conditions listed in this policy.",
       "lead": "How this instance handles request data and geographic lookup information.",
@@ -1755,6 +1794,36 @@
       "report_project_vulnerability": "Report a project vulnerability privately",
       "copy": "Copy",
       "project_guidance": "Zipcodes offers ZIP lookup, search, autocomplete, city and state lists, nearby searches, statistics, random records, the complete dataset, and GeoIP operations. Try: find the ZIP code for Beverly Hills; list ZIP codes near 90210 within 10 miles; or look up the caller’s public IP location. ZIP records are read-only. Nearby searches are limited by the configured maximum radius. GeoIP data may be unavailable until its database is downloaded."
+    },
+    "well_known": {
+      "title": "Well-known resources",
+      "lead": "Inspect the public resources served under /.well-known. This page is read-only.",
+      "entries": "Supported entries",
+      "preview": "Preview a response",
+      "path": "Path",
+      "tier": "Requirement",
+      "availability": "Feature status",
+      "source": "Response source",
+      "required": "Required",
+      "optional": "Optional",
+      "feature_gated": "Feature-gated",
+      "available": "Available",
+      "unavailable": "Not currently served (404)",
+      "config_routes": "Generated from configuration, request context, and public routes",
+      "generated": "Generated response",
+      "data_override": "Operator data-directory override (clearnet only)",
+      "stored_key": "Stored public security key",
+      "dynamic": "Dynamic HTTP-01 challenge",
+      "select_label": "Entry to preview",
+      "select_submit": "Show preview",
+      "token_label": "Active HTTP-01 challenge token",
+      "token_help": "Enter the token supplied during certificate validation. Tokens are never listed here.",
+      "token_required": "An active request-specific challenge token is required for an exact preview.",
+      "preview_status": "HTTP status {status}",
+      "response_status": "Response status",
+      "content_type": "Content type",
+      "not_available": "Not available",
+      "unsupported_note": "Unknown /.well-known/* paths return 404. This overview is not a directory listing."
     }
   },
   "homepage": {

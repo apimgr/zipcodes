@@ -1,4 +1,4 @@
-package notifications
+package notification
 
 import (
 	"bufio"
@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/apimgr/zipcodes/src/common/i18n"
 )
 
 func TestBuildMessageStandardsAndInjection(t *testing.T) {
@@ -84,6 +86,12 @@ func TestBuildMessageRejectsUnfoldableOversizedHeader(t *testing.T) {
 	}
 }
 
+func TestBuildMessageRequiresResolvedFQDN(t *testing.T) {
+	if _, err := BuildMessage(Sender{Email: "sender@example.test"}, "one@example.test", "subject", "body", "", time.Now()); err == nil {
+		t.Fatal("message without a resolved FQDN was accepted")
+	}
+}
+
 func TestAttachmentMessageRejectsOversizedFilenameHeader(t *testing.T) {
 	message, err := BuildMessage(Sender{Email: "sender@example.test"}, "reader@example.test", "subject", "body", "example.test", time.Now())
 	if err != nil {
@@ -116,6 +124,44 @@ func TestRenderEmbeddedAndRejectUnknownVariable(t *testing.T) {
 	}
 	if !strings.Contains(subject, "Zipcodes") {
 		t.Fatalf("invalid override did not fall back to embedded default: %q", subject)
+	}
+}
+
+func TestRenderMissingKnownVariablesAsNA(t *testing.T) {
+	directory := t.TempDir()
+	if err := os.WriteFile(filepath.Join(directory, "notice.tmpl"), []byte("Subject: Notice\n---\nReason: {reason}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	subject, body, err := Render(directory, "notice", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if subject != "Notice" || body != "Reason: n/a" || strings.Contains(subject+body, "{reason}") {
+		t.Fatalf("rendered missing known variable = %q / %q", subject, body)
+	}
+}
+
+func TestNotifyWithSubjectPrefixAppliesPrefixToDeliveredMessage(t *testing.T) {
+	directory := t.TempDir()
+	if err := os.WriteFile(filepath.Join(directory, "test.tmpl"), []byte("Subject: Test status\n---\nA test notification."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	transport := &testTransport{}
+	manager := New(Config{
+		SMTP:        SMTPConfig{Host: "relay.example.test", Port: 25},
+		Sender:      Sender{Name: "Zipcodes", Email: "sender@example.test"},
+		TemplateDir: directory,
+		FQDN:        "api.example.test",
+	}, nil)
+	manager.transport = transport
+	if status := manager.Reload(context.Background(), manager.cfg); !status.Enabled {
+		t.Fatalf("SMTP status = %#v", status)
+	}
+	if err := manager.NotifyWithSubjectPrefix(context.Background(), "test", "operator@example.test", "[TEST]", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(transport.sentBody), "Subject: [TEST] Test status\r\n") {
+		t.Fatalf("delivered test subject was not prefixed: %q", transport.sentBody)
 	}
 }
 
@@ -174,13 +220,13 @@ func TestUpdateFailedTemplateRendersFailureStage(t *testing.T) {
 	_, body, err := manager.RenderTemplate("update_failed", map[string]string{
 		"previous_version": "1.2.3",
 		"version":          "1.2.4",
-		"failure_stage":    "replace",
+		"stage":            "replace",
 		"reason":           "permission denied",
 	})
 	if err != nil {
 		t.Fatalf("render update failure notification: %v", err)
 	}
-	if !strings.Contains(body, "Failure stage: replace") || strings.Contains(body, "{failure_stage}") {
+	if !strings.Contains(body, "Failure stage: Replacement") || strings.Contains(body, "{stage}") {
 		t.Fatalf("update failure stage was not rendered: %q", body)
 	}
 }
@@ -197,6 +243,48 @@ func TestOperatorEmailTemplateOverrideRemainsVerbatim(t *testing.T) {
 	}
 	if subject != "Custom notice" || body != "Operator-authored text for Zipcodes." {
 		t.Fatalf("operator override was translated or altered: %q / %q", subject, body)
+	}
+}
+
+func TestOperatorTemplateDeliveryLocalizesEnumeratedValues(t *testing.T) {
+	directory := t.TempDir()
+	if err := os.WriteFile(filepath.Join(directory, "notice.tmpl"), []byte("Subject: Operator-authored notice\n---\nLiteral text: {cause}; {status}; {channel}; {stage}.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	transport := &testTransport{}
+	manager := New(Config{
+		SMTP:            SMTPConfig{Host: "relay.example.test", Port: 25},
+		Sender:          Sender{Name: "Zipcodes", Email: "sender@example.test"},
+		TemplateDir:     directory,
+		AppName:         "Zipcodes",
+		FQDN:            "api.example.test",
+		DefaultLanguage: "de",
+	}, nil)
+	manager.transport = transport
+	if status := manager.Reload(context.Background(), manager.cfg); !status.Enabled {
+		t.Fatalf("SMTP status = %#v", status)
+	}
+	if err := manager.Notify(context.Background(), "notice", "operator@example.test", map[string]string{
+		"cause": "self_healing", "status": "healthy", "channel": "stable", "stage": "replace",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	body := string(transport.sentBody)
+	for _, expected := range []string{
+		"Literal text:",
+		i18n.T("de", "email_values.cause.self_healing", nil),
+		i18n.T("de", "email_values.status.healthy", nil),
+		i18n.T("de", "email_values.channel.stable", nil),
+		i18n.T("de", "email_values.stage.replace", nil),
+	} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("delivered override email is missing %q: %q", expected, body)
+		}
+	}
+	for _, untranslated := range []string{"self_healing", "healthy", "stable", "replace"} {
+		if strings.Contains(body, untranslated) {
+			t.Errorf("delivered override email kept untranslated enum %q: %q", untranslated, body)
+		}
 	}
 }
 
@@ -292,7 +380,37 @@ func TestPreviewTemplatesRendersAllEmbeddedDefaults(t *testing.T) {
 
 func TestMaintenanceNotificationTemplatesRender(t *testing.T) {
 	t.Setenv("TZ", "UTC")
-	shared := map[string]string{"app_name": "Zipcodes", "app_url": "https://api.example.test", "fqdn": "api.example.test", "timestamp": "2026-11-28T12:00:00Z", "reason": "self_healing", "recovery_cause": "self_healing", "recovered_at": "2026-11-28T12:00:45Z", "status": "normal"}
+	shared := map[string]string{"app_name": "Zipcodes", "app_url": "https://api.example.test", "fqdn": "api.example.test", "timestamp": "2026-11-28T12:00:00Z", "reason": "self_healing", "cause": "self_healing", "recovered_at": "2026-11-28T12:00:45Z", "status": "normal"}
+	entered := make(map[string]string, len(shared))
+	for key, value := range shared {
+		entered[key] = value
+	}
+	entered["reason"] = "database_connection"
+	entered["since"] = "2026-11-28T11:00:00Z"
+	_, enteredBody, err := Render("", "maintenance_entered", entered)
+	if err != nil {
+		t.Fatalf("render maintenance entry notification: %v", err)
+	}
+	if !strings.Contains(enteredBody, "database_connection") || !strings.Contains(enteredBody, "https://api.example.test/server/healthz") {
+		t.Fatalf("maintenance entry notification body = %q", enteredBody)
+	}
+	recoveredDatabase := make(map[string]string, len(shared)+3)
+	for key, value := range shared {
+		recoveredDatabase[key] = value
+	}
+	recoveredDatabase["since"] = "2026-11-28T11:00:00Z"
+	recoveredDatabase["duration"] = "1h"
+	recoveredDatabase["replayed"] = "12"
+	recoveredDatabase["conflicts"] = "2"
+	_, recoveredDatabaseBody, err := Render("", "database_recovered", recoveredDatabase)
+	if err != nil {
+		t.Fatalf("render database recovery notification: %v", err)
+	}
+	for _, value := range []string{"1h", "12", "2", "https://api.example.test"} {
+		if !strings.Contains(recoveredDatabaseBody, value) {
+			t.Fatalf("database recovery notification body omits %q: %q", value, recoveredDatabaseBody)
+		}
+	}
 	recovered := make(map[string]string, len(shared)+1)
 	for key, value := range shared {
 		recovered[key] = value
@@ -302,7 +420,7 @@ func TestMaintenanceNotificationTemplatesRender(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render recovered notification: %v", err)
 	}
-	if !strings.Contains(body, "45s") || !strings.Contains(body, "self_healing") || !strings.Contains(body, "November 28, 2026 at 12:00:45 UTC") || !strings.Contains(body, "normal") {
+	if !strings.Contains(body, "45s") || !strings.Contains(body, "Automatic recovery") || !strings.Contains(body, "November 28, 2026 at 12:00:45 UTC") || !strings.Contains(body, "Normal") {
 		t.Fatalf("recovered notification body = %q", body)
 	}
 	exhausted := make(map[string]string, len(shared)+2)
@@ -317,6 +435,49 @@ func TestMaintenanceNotificationTemplatesRender(t *testing.T) {
 	}
 	if !strings.Contains(body, "5") || !strings.Contains(body, "OPERATOR ACTION") {
 		t.Fatalf("exhausted notification body = %q", body)
+	}
+}
+
+func TestSelfHealingExhaustedTemplateNameUsesEmbeddedDefaultAndOverride(t *testing.T) {
+	values := map[string]string{
+		"app_name":  "Zipcodes",
+		"app_url":   "https://api.example.test",
+		"fqdn":      "api.example.test",
+		"timestamp": "2026-11-28T12:00:00Z",
+		"reason":    "database_connection",
+		"attempts":  "5",
+		"since":     "2026-11-28T11:00:00Z",
+	}
+	subject, body, err := Render("", "self_healing_exhausted", values)
+	if err != nil {
+		t.Fatalf("render required self-healing template: %v", err)
+	}
+	if !strings.Contains(subject, "Operator Action Needed") || !strings.Contains(body, "5") || !strings.Contains(body, "database_connection") {
+		t.Fatalf("self-healing template output = %q / %q", subject, body)
+	}
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "self_healing_exhausted.tmpl"), []byte("Subject: Custom {app_name}\n---\nCustom notice for {attempts} attempts."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	subject, body, err = Render(dir, "self_healing_exhausted", values)
+	if err != nil {
+		t.Fatalf("render self-healing override: %v", err)
+	}
+	if subject != "Custom Zipcodes" || body != "Custom notice for 5 attempts." {
+		t.Fatalf("self-healing override output = %q / %q", subject, body)
+	}
+
+	previews := PreviewTemplatesForLanguage("", values, "en")
+	found := false
+	for _, preview := range previews {
+		if preview.Name == "self_healing_exhausted" && len(preview.Errors) == 0 && preview.Subject != "" && preview.Body != "" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("required self-healing template was missing from previews")
 	}
 }
 

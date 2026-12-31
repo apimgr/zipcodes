@@ -99,16 +99,18 @@ func TestRemoteRestoreOnlyImportsAbsentApplicationSecrets(t *testing.T) {
 	for _, test := range []struct {
 		name              string
 		remote            bool
+		remoteWasEmpty    bool
 		hasCurrentSecrets bool
 		want              bool
 	}{
 		{name: "local restore replaces secrets", want: true},
-		{name: "empty remote without secrets imports snapshot", remote: true, want: true},
-		{name: "remote with existing secrets keeps its values", remote: true, hasCurrentSecrets: true, want: false},
-		{name: "populated remote without app-secret rows imports snapshot", remote: true, want: true},
+		{name: "empty remote without secrets imports snapshot", remote: true, remoteWasEmpty: true, want: true},
+		{name: "empty remote with generated secrets keeps its values", remote: true, remoteWasEmpty: true, hasCurrentSecrets: true, want: false},
+		{name: "populated remote without app-secret rows stays untouched", remote: true, want: false},
+		{name: "populated remote with secrets keeps its values", remote: true, hasCurrentSecrets: true, want: false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := shouldRestoreBackupAppSecrets(test.remote, test.hasCurrentSecrets); got != test.want {
+			if got := shouldRestoreBackupAppSecrets(test.remote, test.remoteWasEmpty, test.hasCurrentSecrets); got != test.want {
 				t.Fatalf("shouldRestoreBackupAppSecrets() = %t, want %t", got, test.want)
 			}
 		})
@@ -133,8 +135,13 @@ func TestOpenMaintenanceDatabaseUsesDatabaseDirectory(t *testing.T) {
 
 func TestManualBackupCreationAndVerification(t *testing.T) {
 	configDir, dataDir, backupDir := t.TempDir(), t.TempDir(), t.TempDir()
-	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server:\n  maintenance:\n    cleanup:\n      disk_threshold: 100\n  backup:\n    retention:\n      keep_weekly: 1\n      keep_monthly: 1\n      keep_yearly: 1\n"), 0o600); err != nil {
+	writeCurrentConfigFixture(t, filepath.Join(configDir, "server.yml"), "maintenance:\n  cleanup:\n    disk_threshold: 100\nbackup:\n  retention:\n    keep_weekly: 1\n    keep_monthly: 1\n    keep_yearly: 1\n")
+	loaded, err := config.LoadFile(filepath.Join(configDir, "server.yml"))
+	if err != nil {
 		t.Fatal(err)
+	}
+	if loaded.Server.Maintenance.Cleanup.DiskThreshold != 100 {
+		t.Fatalf("backup disk threshold = %d, want configured value 100", loaded.Server.Maintenance.Cleanup.DiskThreshold)
 	}
 	output := captureStdout(t, func() {
 		if err := handleBackupMaintenance("backup", nil, configDir, dataDir, backupDir, false, false); err != nil {
@@ -170,9 +177,7 @@ func TestManualBackupUsesFallbackAndPersistsPrimary(t *testing.T) {
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server:\n  maintenance:\n    cleanup:\n      disk_threshold: 100\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeCurrentConfigFixture(t, filepath.Join(configDir, "server.yml"), "maintenance:\n  cleanup:\n    disk_threshold: 100\n")
 	if err := os.WriteFile(primary, []byte("primary is unavailable"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -212,10 +217,8 @@ func TestMaintenanceBackupUsesTopLevelBackupDirectory(t *testing.T) {
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	contents := "backup:\n  dir: " + configuredBackup + "\nserver:\n  maintenance:\n    cleanup:\n      disk_threshold: 100\n"
-	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte(contents), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	contents := "maintenance:\n  cleanup:\n    disk_threshold: 100\nbackup:\n  dir: " + configuredBackup + "\n"
+	writeCurrentConfigFixture(t, filepath.Join(configDir, "server.yml"), contents)
 	t.Setenv("BACKUP_DIR", "")
 	if err := handleBackupMaintenance("backup", nil, configDir, dataDir, "", false, false); err != nil {
 		t.Fatal(err)

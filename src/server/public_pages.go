@@ -142,7 +142,7 @@ type privacyPageTemplateData struct {
 	Lang, EssentialDescription, PreferenceDescription, AnalyticsDescription, Usage, RetentionPeriod, ConsentMessage string
 	CSRF, CCPAChoice, CCPAButtonKey                                                                                 string
 	Consent                                                                                                         cookieConsent
-	Sold, StoredOnServer, ExportAvailable, DeletionAvailable                                                        bool
+	Sold, StoredOnServer, ExportAvailable, DeletionAvailable, GPCNotice, DNTNotice                                  bool
 	Sharing                                                                                                         []privacySharingTemplateRow
 	ThirdParty                                                                                                      []privacyServiceTemplateRow
 	Extension                                                                                                       template.HTML
@@ -245,14 +245,15 @@ func webTemplateFuncs() template.FuncMap {
 		"humanTimestamp": func(lang, value string, zone any) string {
 			return humanTimestamp(lang, value, templateTimeZone(zone))
 		},
-		"count":             formatCount,
-		"healthStatusClass": healthStatusClass,
-		"checkStatusClass":  checkStatusClass,
-		"healthModeBadge":   healthModeBadge,
-		"healthCheckLabel":  func(lang, key string) string { return healthCheckLabel(lang, key) },
-		"healthStatLabel":   func(lang, key string) string { return healthStatLabel(lang, key) },
-		"siteBannerRole":    siteBannerRole,
-		"resultCount":       localizedSearchResultCount,
+		"count":                     formatCount,
+		"healthStatusClass":         healthStatusClass,
+		"checkStatusClass":          checkStatusClass,
+		"healthModeBadge":           healthModeBadge,
+		"healthCheckLabel":          func(lang, key string) string { return healthCheckLabel(lang, key) },
+		"healthDegradedReasonLabel": func(lang, key string) string { return healthDegradedReasonLabel(lang, key) },
+		"healthStatLabel":           func(lang, key string) string { return healthStatLabel(lang, key) },
+		"siteBannerRole":            siteBannerRole,
+		"resultCount":               localizedSearchResultCount,
 	}
 }
 
@@ -371,7 +372,8 @@ func (s *Server) handlePrivacy(w http.ResponseWriter, r *http.Request) {
 	} else {
 		analytics += " " + privacy.Cookies.Analytics.DescriptionSuffixNotSold
 	}
-	ccpaOptOut := r.Header.Get("Sec-GPC") == "1"
+	signalState := privacySignalsForRequest(r)
+	ccpaOptOut := signalState.GPC
 	if cookie, err := r.Cookie("ccpa_opt_out"); err == nil && config.IsTruthy(cookie.Value) {
 		ccpaOptOut = true
 	}
@@ -399,10 +401,17 @@ func (s *Server) handlePrivacy(w http.ResponseWriter, r *http.Request) {
 		}})
 		return
 	}
+	consentState := readCookieConsent(r)
+	if signalState.OptOut() {
+		consentState.Preferences = false
+		consentState.Analytics = false
+	}
 	data := privacyPageTemplateData{
 		Lang:                  lang,
 		CSRF:                  csrfToken(w, r),
-		Consent:               readCookieConsent(r),
+		Consent:               consentState,
+		GPCNotice:             signalState.GPC,
+		DNTNotice:             signalState.DNT,
 		ConsentMessage:        consent,
 		EssentialDescription:  privacy.Cookies.Essential.Description,
 		PreferenceDescription: privacy.Cookies.Preferences.Description,
@@ -943,19 +952,30 @@ func offlineCacheEligible(r *http.Request, page publicPage, status int) bool {
 
 func offlineVariantForRequest(r *http.Request, page publicPage) string {
 	consent := readCookieConsent(r)
+	signals := privacySignalsForRequest(r)
+	if signals.OptOut() {
+		consent.Preferences = false
+		consent.Analytics = false
+	}
 	acknowledged := "0"
 	if cookie, err := r.Cookie("cookie_consent"); err == nil && validConsentCookie(cookie.Value) {
 		acknowledged = "1"
 	}
 	ccpa := "0"
-	if cookie, err := r.Cookie("ccpa_opt_out"); err == nil && config.IsTruthy(cookie.Value) {
+	if signals.GPC {
+		ccpa = "1"
+	} else if cookie, err := r.Cookie("ccpa_opt_out"); err == nil && config.IsTruthy(cookie.Value) {
 		ccpa = "1"
 	}
 	gpc := "0"
-	if r.Header.Get("Sec-GPC") == "1" {
+	if signals.GPC {
 		gpc = "1"
 	}
-	consentVariant := fmt.Sprintf("s%se%dp%da%dc%sg%s", acknowledged, boolDigit(consent.Essential), boolDigit(consent.Preferences), boolDigit(consent.Analytics), ccpa, gpc)
+	dnt := "0"
+	if signals.DNT {
+		dnt = "1"
+	}
+	consentVariant := fmt.Sprintf("s%se%dp%da%dc%sg%sd%s", acknowledged, boolDigit(consent.Essential), boolDigit(consent.Preferences), boolDigit(consent.Analytics), ccpa, gpc, dnt)
 	variant := strings.Join([]string{page.Theme, page.Lang, consentVariant}, ".")
 	if !offlineVariantPattern.MatchString(variant) {
 		return ""
@@ -1381,6 +1401,14 @@ func healthCheckLabel(lang, key string) string {
 	return i18n.T(lang, "web.health.check.unknown", map[string]any{"key": key})
 }
 
+func healthDegradedReasonLabel(lang, key string) string {
+	labelKey := "web.health.degraded_reasons." + key
+	if label := i18n.T(lang, labelKey, map[string]any{"key": key}); label != labelKey {
+		return label
+	}
+	return i18n.T(lang, "web.health.check.unknown", map[string]any{"key": key})
+}
+
 func healthStatLabel(lang, key string) string {
 	labelKey := "web.health.stat." + key
 	if label := i18n.T(lang, labelKey, map[string]any{"key": key}); label != labelKey {
@@ -1399,7 +1427,9 @@ func (s *Server) setHTMLResponseHeaders(w http.ResponseWriter, r *http.Request, 
 	if cookie, err := r.Cookie("zipcodes_build"); err == nil && cookie.Value != stamp {
 		w.Header().Set("Clear-Site-Data", `"cache", "storage"`)
 	}
-	http.SetCookie(w, &http.Cookie{Name: "zipcodes_build", Value: stamp, Path: "/", MaxAge: 31536000, Secure: requestIsSecureContext(r), SameSite: http.SameSiteLaxMode})
+	if !privacySignalsForRequest(r).OptOut() {
+		http.SetCookie(w, &http.Cookie{Name: "zipcodes_build", Value: stamp, Path: "/", MaxAge: 31536000, Secure: requestIsSecureContext(r), SameSite: http.SameSiteLaxMode})
+	}
 }
 
 func isSuccessfulTopLevelDocument(r *http.Request, status int) bool {
@@ -1415,6 +1445,9 @@ func isSuccessfulTopLevelDocument(r *http.Request, status int) bool {
 }
 
 func themeForRequest(r *http.Request) string {
+	if privacySignalsForRequest(r).OptOut() {
+		return configuredTheme()
+	}
 	cookie, err := r.Cookie("theme")
 	if err == nil {
 		switch cookie.Value {
@@ -1422,6 +1455,10 @@ func themeForRequest(r *http.Request) string {
 			return cookie.Value
 		}
 	}
+	return configuredTheme()
+}
+
+func configuredTheme() string {
 	theme := config.Get().WebUI.Theme
 	if theme == "light" || theme == "dark" || theme == "auto" {
 		return theme

@@ -25,8 +25,11 @@ func TestPrepareStartupDatabaseInitializesSecretsIdempotently(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
+	if _, _, err := db.EnsureTemplateVersion(config.TemplateVersion); err != nil {
+		t.Fatal(err)
+	}
 
-	if err := prepareStartupDatabase(configPath, db); err != nil {
+	if err := prepareStartupDatabase(configPath, false, "", db); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"installation_secret", "cookie_signing_key", "csrf_token_secret"} {
@@ -36,7 +39,7 @@ func TestPrepareStartupDatabaseInitializesSecretsIdempotently(t *testing.T) {
 			t.Fatalf("first %s length = %d, found=%t, error = %v", name, len(decoded), found, err)
 		}
 	}
-	if err := prepareStartupDatabase(configPath, db); err != nil {
+	if err := prepareStartupDatabase(configPath, false, "", db); err != nil {
 		t.Fatal(err)
 	}
 	if err := refreshRuntimeCSRFSecretKeys(db, time.Now().UTC()); err != nil {
@@ -54,7 +57,7 @@ func TestPrepareStartupDatabaseInitializesSecretsIdempotently(t *testing.T) {
 		}
 	}
 	if csrfCookie == nil || !strings.Contains(getResponse.Body.String(), `name="csrf_token" value="`+csrfCookie.Value+`"`) {
-		t.Fatalf("initialized CSRF secret did not issue a matching form token and cookie: cookie=%v", csrfCookie)
+		t.Fatalf("initialized CSRF secret did not issue a matching form token and cookie: status=%d cookie=%v body=%q", getResponse.Code, csrfCookie, getResponse.Body.String())
 	}
 	form := url.Values{"csrf_token": {csrfCookie.Value}}
 	post := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(form.Encode()))
@@ -68,6 +71,30 @@ func TestPrepareStartupDatabaseInitializesSecretsIdempotently(t *testing.T) {
 	}
 }
 
+func TestPrepareStartupDatabaseResetsDatabaseWhenConfigurationIsOutdated(t *testing.T) {
+	db, err := database.InitializeWithPool(":memory:", 1, 1, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if err := db.CreateOwnerWithPrimaryToken("owner-before-config-reset", database.APIToken{
+		Kind: "primary", TokenHash: "owner-before-config-reset-hash", TokenPrefix: "own_12345678",
+		TokenLast4: "5678", TokenEnc: "encrypted",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareStartupDatabase("", true, "202601010000", db); err != nil {
+		t.Fatal(err)
+	}
+	if count, legacyCount, err := db.CountOwnerTokens("owner-before-config-reset"); err != nil || count != 0 || legacyCount != 0 {
+		t.Fatalf("owner tokens after outdated configuration reset = %d/%d, error = %v", count, legacyCount, err)
+	}
+	version, reset, err := db.EnsureTemplateVersion(config.TemplateVersion)
+	if err != nil || reset || version != config.TemplateVersion {
+		t.Fatalf("database template version after configuration reset = %q, error = %v", version, err)
+	}
+}
+
 func TestFinishStartupDatabaseRetriesEmbeddedDatasetFailure(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "server.yml")
 	db, err := database.InitializeWithPool(":memory:", 1, 1, 0, 0)
@@ -77,14 +104,14 @@ func TestFinishStartupDatabaseRetriesEmbeddedDatasetFailure(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	audit := func(*database.DB) error { return nil }
-	if err := finishStartupDatabase(configPath, db, []byte("not json"), audit); err == nil {
+	if err := finishStartupDatabase(configPath, false, "", db, []byte("not json"), audit); err == nil {
 		t.Fatal("invalid embedded data did not fail database initialization")
 	}
 	zipcodeData, err := data.ReadFile("zipcodes.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := finishStartupDatabase(configPath, db, zipcodeData, audit); err != nil {
+	if err := finishStartupDatabase(configPath, false, "", db, zipcodeData, audit); err != nil {
 		t.Fatalf("retry with valid embedded data: %v", err)
 	}
 	stats, err := db.GetStats()
@@ -94,20 +121,20 @@ func TestFinishStartupDatabaseRetriesEmbeddedDatasetFailure(t *testing.T) {
 }
 
 func TestRecordGeneratedSecretAuditsRetriesFromFirstKey(t *testing.T) {
-	keys := []string{"server.token", "server.security.encryption_key", "metrics.prometheus.token"}
+	keys := []string{"server.operator_token", "security.encryption_key", "metric.prometheus.token"}
 	recorded := make(map[string]struct{}, len(keys))
 	var attempted []string
 	transient := errors.New("audit file unavailable")
 	failedOnce := false
 	err := recordGeneratedSecretAudits(keys, recorded, func(key string) error {
 		attempted = append(attempted, key)
-		if key == "server.security.encryption_key" && !failedOnce {
+		if key == "security.encryption_key" && !failedOnce {
 			failedOnce = true
 			return transient
 		}
 		return nil
 	})
-	if !errors.Is(err, transient) || !reflect.DeepEqual(attempted, []string{"server.token", "server.security.encryption_key"}) {
+	if !errors.Is(err, transient) || !reflect.DeepEqual(attempted, []string{"server.operator_token", "security.encryption_key"}) {
 		t.Fatalf("first generated-secret audit error=%v attempts=%v", err, attempted)
 	}
 	attempted = nil
@@ -117,7 +144,7 @@ func TestRecordGeneratedSecretAuditsRetriesFromFirstKey(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("retry generated-secret audits: %v", err)
 	}
-	wantRetry := []string{"server.security.encryption_key", "metrics.prometheus.token"}
+	wantRetry := []string{"security.encryption_key", "metric.prometheus.token"}
 	if !reflect.DeepEqual(attempted, wantRetry) {
 		t.Fatalf("retry audit order=%v, want %v", attempted, wantRetry)
 	}

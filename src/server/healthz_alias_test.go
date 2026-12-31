@@ -10,7 +10,7 @@ import (
 
 func TestRootHealthAliasDisabledByDefault(t *testing.T) {
 	server, _ := newTestServer(t, func(cfg *config.ServerConfig) {
-		cfg.Server.Healthz.Root.Enabled = false
+		cfg.Server.Healthz.RootAlias = false
 	})
 
 	rootResponse := httptest.NewRecorder()

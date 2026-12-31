@@ -145,7 +145,7 @@
       "invalid_cache_ttl": "cache.ttl deve essere una durata positiva.",
       "invalid_cache_size": "cache.max_size deve essere una dimensione positiva, ad esempio 10MB.",
       "invalid_cache_size_units": "cache.max_size deve usare le unità B, KB, MB o GB.",
-      "invalid_logging_level": "logging.level deve essere debug, info, warn o error.",
+      "invalid_logging_level": "log.level deve essere debug, info, warn o error.",
       "invalid_server_retry_env": "ZIPCODES_SERVER_RETRY deve essere un numero intero.",
       "invalid_boolean_environment": "{name} deve avere un valore booleano valido.",
       "invalid_environment_setting": "Impostazione dell’ambiente CLI non valida",
@@ -1046,13 +1046,24 @@
       "subject": "Spazio su disco insufficiente - {app_name}",
       "body": "SPAZIO SU DISCO INSUFFICIENTE\n\nDa: {app_name} ({fqdn})\nOra: {timestamp}\n\nPercorso: {path}\nUsato: {used_percent}% (soglia {threshold_percent}%)\nLibero: {free}\n\n{app_name}\n{app_url}"
     },
+    "self_healing_exhausted": {
+      "subject": "Azione dell’operatore richiesta - {app_name}"
+    },
     "maintenance_exhausted": {
       "subject": "Il server richiede attenzione - {app_name}",
       "body": "IL RIPRISTINO AUTOMATICO DEL SERVER RICHIEDE INTERVENTO\n\nDa: {app_name} ({fqdn})\nOra: {timestamp}\n\nI tentativi automatici di ripristino del database sono esauriti. Correggi il problema e riavvia il servizio.\nCausa: {reason}\nTentativi non riusciti: {attempts}\nManutenzione iniziata: {since}\n\n{app_name}\n{app_url}"
     },
+    "maintenance_entered": {
+      "subject": "Manutenzione avviata - {app_name}",
+      "body": "MANUTENZIONE AVVIATA\n\nDa: {app_name} ({fqdn})\nOra: {timestamp}\n\nIl server è entrato in modalità manutenzione.\nMotivo: {reason}\nManutenzione iniziata: {since}\nControlla {app_url}/server/healthz per lo stato del ripristino.\n\n{app_name}\n{app_url}"
+    },
+    "database_recovered": {
+      "subject": "Database ripristinato - {app_name}",
+      "body": "DATABASE RIPRISTINATO\n\nDa: {app_name} ({fqdn})\nOra: {timestamp}\n\nIl database remoto è disponibile e il mirror locale è sincronizzato.\nInterruzione iniziata: {since}\nDurata in modalità degradata: {duration}\nScritture locali riprodotte: {replayed}\nConflitti mantenuti dal remoto: {conflicts}\n\n{app_name}\n{app_url}"
+    },
     "maintenance_recovered": {
       "subject": "Il server è uscito dalla manutenzione - {app_name}",
-      "body": "SERVER RIPRISTINATO DALLA MANUTENZIONE\n\nDa: {app_name} ({fqdn})\nOra: {timestamp}\n\nIl server ha ripreso il normale funzionamento dopo la manutenzione.\nCausa del ripristino: {recovery_cause}\nRipristinato il: {recovered_at}\nStato: {status}\nDurata della manutenzione: {duration}\n\n{app_name}\n{app_url}"
+      "body": "SERVER RIPRISTINATO DALLA MANUTENZIONE\n\nDa: {app_name} ({fqdn})\nOra: {timestamp}\n\nIl server ha ripreso il normale funzionamento dopo la manutenzione.\nCausa del ripristino: {cause}\nRipristinato il: {recovered_at}\nStato: {status}\nDurata della manutenzione: {duration}\n\n{app_name}\n{app_url}"
     },
     "scheduler_error": {
       "subject": "Attività pianificata non riuscita - {app_name}",
@@ -1096,7 +1107,7 @@
     },
     "update_failed": {
       "subject": "Aggiornamento non riuscito - {app_name}",
-      "body": "Non è stato possibile installare un aggiornamento di {app_name}. Il programma precedente è ancora disponibile.\n\nVersione precedente: {previous_version}\nVersione tentata: {version}\nFase dell’errore: {failure_stage}\nMotivo: {reason}\n\n{app_name} ({fqdn})\n{app_url}",
+      "body": "Non è stato possibile installare un aggiornamento di {app_name}. Il programma precedente è ancora disponibile.\n\nVersione precedente: {previous_version}\nVersione tentata: {version}\nFase dell’errore: {stage}\nMotivo: {reason}\n\n{app_name} ({fqdn})\n{app_url}",
       "details_redacted": "I dettagli sensibili sono stati oscurati."
     },
     "update_installed": {
@@ -1122,6 +1133,26 @@
     "security_status_encrypted": {
       "subject": "Aggiornamento dello stato della segnalazione {tracking_id} di {app_name}",
       "body": "Lo stato di triage della tua segnalazione di sicurezza è cambiato. I dettagli dello stato sono nel messaggio OpenPGP cifrato allegato.\n\nQuesto messaggio non contiene dettagli sulle vulnerabilità.\n\n{app_name} ({fqdn})\n{app_url}"
+    }
+  },
+  "email_values": {
+    "channel": {
+      "stable": "Stabile",
+      "beta": "Beta",
+      "devel": "Sviluppo"
+    },
+    "stage": {
+      "checksum": "Verifica checksum",
+      "replace": "Sostituzione"
+    },
+    "cause": {
+      "self_healing": "Ripristino automatico",
+      "operator_restart": "Riavvio dell’operatore"
+    },
+    "status": {
+      "healthy": "Integro",
+      "degraded": "Degradato",
+      "normal": "Normale"
     }
   },
   "web": {
@@ -1369,7 +1400,11 @@
     },
     "health": {
       "service_status": "Stato del servizio",
-      "degraded_reasons": "Motivi dello stato degradato",
+      "degraded_reasons_title": "Motivi dello stato degradato",
+      "degraded_reasons": {
+        "server_token_invalid": "Token operatore non valido",
+        "secrets_unreadable": "Impossibile leggere il file dei segreti"
+      },
       "guidance": "Indicazioni sul servizio",
       "maintenance": "Dettagli della manutenzione",
       "maintenance_status": "Manutenzione",
@@ -1521,6 +1556,10 @@
     },
     "privacy": {
       "consent_fallback": "Usiamo cookie essenziali per il servizio. I cookie di preferenza e analisi sono facoltativi.",
+      "signal": {
+        "gpc_notice": "È stato ricevuto Global Privacy Control. I cookie non essenziali e l’analisi comportamentale sono disattivati per questa richiesta.",
+        "dnt_notice": "È stato ricevuto Do Not Track. I cookie non essenziali e l’analisi comportamentale sono disattivati per questa richiesta."
+      },
       "usage_not_sold": "Il servizio usa le informazioni delle richieste per le ricerche ZIP, l’affidabilità e la protezione dagli abusi. I dati personali non sono venduti.",
       "usage_sold": "Il servizio usa le informazioni delle richieste per ricerche ZIP, affidabilità e protezione dagli abusi. I dati possono essere condivisi o venduti secondo questa informativa.",
       "lead": "Come questa istanza gestisce i dati delle richieste e le ricerche geografiche.",
@@ -1759,6 +1798,36 @@
       "report_project_vulnerability": "Segnala privatamente una vulnerabilità del progetto",
       "copy": "Copia",
       "project_guidance": "Zipcodes offre ricerche ZIP, ricerca testuale, completamento automatico, elenchi per città e stato, ricerche nelle vicinanze, statistiche, record casuali, il dataset completo e operazioni GeoIP. Prova a trovare il codice ZIP di Beverly Hills, elencare i codici vicino a 90210 entro 10 miglia o cercare la posizione dell’IP pubblico del chiamante. I record ZIP sono di sola lettura. Le ricerche vicine rispettano il raggio massimo configurato. I dati GeoIP potrebbero non essere disponibili finché non viene scaricato il database."
+    },
+    "well_known": {
+      "title": "Risorse well-known",
+      "lead": "Esamina le risorse pubbliche disponibili in /.well-known. Questa pagina è di sola lettura.",
+      "entries": "Voci supportate",
+      "preview": "Anteprima della risposta",
+      "path": "Percorso",
+      "tier": "Requisito",
+      "availability": "Stato della funzione",
+      "source": "Origine della risposta",
+      "required": "Obbligatoria",
+      "optional": "Facoltativo",
+      "feature_gated": "Dipendente dalla funzione",
+      "available": "Disponibile",
+      "unavailable": "Non disponibile al momento (404)",
+      "config_routes": "Generato dalla configurazione, dalla richiesta e dalle route pubbliche",
+      "generated": "Risposta generata",
+      "data_override": "File sostitutivo nella directory dati (solo clearnet)",
+      "stored_key": "Chiave pubblica di sicurezza archiviata",
+      "dynamic": "Sfida HTTP-01 dinamica",
+      "select_label": "Voce da visualizzare",
+      "select_submit": "Mostra anteprima",
+      "token_label": "Token attivo della sfida HTTP-01",
+      "token_help": "Inserisci il token fornito durante la verifica del certificato. I token non vengono mai elencati qui.",
+      "token_required": "Per l’anteprima esatta è necessario un token di sfida attivo e specifico della richiesta.",
+      "preview_status": "Stato HTTP {status}",
+      "response_status": "Stato della risposta",
+      "content_type": "Tipo di contenuto",
+      "not_available": "Non disponibile",
+      "unsupported_note": "I percorsi /.well-known/* sconosciuti restituiscono 404. Questa panoramica non è un indice di directory."
     }
   },
   "homepage": {

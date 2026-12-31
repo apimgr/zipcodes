@@ -333,7 +333,11 @@ func TestSSLManagerConfigurationMapping(t *testing.T) {
 	cfg.Server.SSL.LetsEncrypt.Challenge = "dns-01"
 	cfg.Server.SSL.LetsEncrypt.Staging = true
 	cfg.Server.SSL.LetsEncrypt.DNSProvider = "route53"
-	cfg.Server.SSL.LetsEncrypt.DNSCredentials = map[string]string{"AWS_ACCESS_KEY_ID": "key"}
+	cfg.Server.SSL.LetsEncrypt.DNSCredentials = map[string]string{
+		"AWS_ACCESS_KEY_ID":   "key",
+		"DNSUPDATE_TSIG_FILE": "/etc/certbot/dns.conf",
+		"RFC2136_TSIG_FILE":   "legacy.conf",
+	}
 	cfg.Secrets.Server.Security.EncryptionKey = strings.Repeat("ab", 32)
 	got := ToSSLManagerConfig(cfg, "/etc/zipcodes", db)
 	if got.ProjectName != "zipcodes" || !got.Enabled || got.Cert != "/etc/zipcodes/ssl/server.crt" || got.Key != "/custom/server.key" || got.CertPath != "/etc/zipcodes/ssl" || got.MinVersion != "1.3" {
@@ -341,6 +345,12 @@ func TestSSLManagerConfigurationMapping(t *testing.T) {
 	}
 	if !got.LetsEncrypt.Enabled || got.LetsEncrypt.Email != "ops@example.test" || got.LetsEncrypt.Challenge != "dns-01" || !got.LetsEncrypt.Staging || got.LetsEncrypt.DNSProvider != "route53" || got.LetsEncrypt.DNSCredentials["AWS_ACCESS_KEY_ID"] != "key" || len(got.LetsEncrypt.EncryptionKey) != 32 {
 		t.Fatalf("Let's Encrypt config = %#v", got.LetsEncrypt)
+	}
+	if _, exists := got.LetsEncrypt.DNSCredentials["DNSUPDATE_TSIG_FILE"]; exists {
+		t.Fatal("SSL provider config exposed the TSIG key file path")
+	}
+	if _, exists := got.LetsEncrypt.DNSCredentials["RFC2136_TSIG_FILE"]; exists {
+		t.Fatal("SSL provider config exposed the legacy TSIG key file path")
 	}
 	validatedAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	if err := got.LetsEncrypt.OnDNSValidated(validatedAt); err != nil {
@@ -389,6 +399,40 @@ func TestCleanupRetiredPGPKeyRetentionBoundary(t *testing.T) {
 	}
 }
 
+func TestCleanupRetiredPGPKeyPreservesNestedSymlink(t *testing.T) {
+	directory := t.TempDir()
+	keyPath := filepath.Join(directory, "security", "pgp.priv.old.asc.enc")
+	if err := os.MkdirAll(filepath.Dir(keyPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "retired-key")
+	if err := os.WriteFile(target, []byte("encrypted key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-31 * 24 * time.Hour)
+	if err := os.Chtimes(target, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, keyPath); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	if err := CleanupRetiredPGPKey(directory, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(keyPath)
+	if err != nil {
+		t.Fatalf("nested retired-key symlink was removed: %v", err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("retired-key path mode = %v, want symlink", info.Mode())
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || string(data) != "encrypted key" {
+		t.Fatalf("retired-key target changed: %q, %v", data, err)
+	}
+}
+
 func TestPrintUpdateHelp(t *testing.T) {
 	output := captureStdout(t, func() { printUpdateHelp() })
 	if !strings.Contains(output, "Update management:") || !strings.Contains(output, "branch <name>") {
@@ -403,9 +447,7 @@ func TestPrintUpdateHelp(t *testing.T) {
 func TestPrintHelpUsesConfiguredLanguageAndListsServerFlags(t *testing.T) {
 	configDir := t.TempDir()
 	configPath := filepath.Join(configDir, "server.yml")
-	if err := os.WriteFile(configPath, []byte("lang: es\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeCurrentConfigFixture(t, configPath, "i18n:\n  default_language: es\n")
 	output := captureStdout(t, func() { printHelp("", configDir) })
 	for _, expected := range []string{"Uso:", "--baseurl PATH", "--debug", "--color MODE", "--lang CODE", "--shell COMMAND", "production, development, debug"} {
 		if !strings.Contains(output, expected) {

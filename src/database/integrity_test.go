@@ -2,6 +2,8 @@ package database
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,6 +22,33 @@ func TestDatabaseIntegrityChecks(t *testing.T) {
 	})
 	if err := db.VerifyIntegrity(context.Background()); err != nil {
 		t.Fatalf("clean database integrity check failed: %v", err)
+	}
+}
+
+func TestMySQLIntegrityIdentifiersAreQuoted(t *testing.T) {
+	if got, want := quoteMySQLIdentifier("srv_zipcodes`backup"), "`srv_zipcodes``backup`"; got != want {
+		t.Fatalf("quoted MySQL identifier = %q, want %q", got, want)
+	}
+}
+
+func TestReportIntegrityFailureInvokesRuntimeNotifier(t *testing.T) {
+	db, err := Initialize(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	want := fmt.Errorf("integrity invariant failed")
+	got := make(chan error, 1)
+	db.SetRuntimeFailureNotifier(func(err error) { got <- err })
+	db.ReportIntegrityFailure(want)
+	select {
+	case err := <-got:
+		if !errors.Is(err, want) {
+			t.Fatalf("notified error = %v, want wrapped %v", err, want)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("integrity failure did not enter runtime maintenance")
 	}
 }
 

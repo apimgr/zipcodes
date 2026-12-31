@@ -8,7 +8,8 @@ on:
       - 'docs/**'
       - '.claude/**'
     tags:
-      - 'v*'
+      - '[vV][0-9]*'
+      - '[0-9]*'
       - '*-beta'
   schedule:
     - cron: '0 4 * * *'
@@ -155,7 +156,9 @@ jobs:
           annotations: ${{ steps.meta.outputs.annotations }}
 
       - name: Validate standard image
-        run: sh tests/docker-image.sh "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.COMMIT_ID }}"
+        run: sh tests/docker-image.sh "$IMAGE_REF"
+        env:
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.COMMIT_ID }}
 
   build-devel:
     runs-on: ubuntu-26.04
@@ -257,4 +260,6 @@ jobs:
           annotations: ${{ steps.meta.outputs.annotations }}
 
       - name: Validate development image
-        run: sh tests/docker-image.sh "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:devel"
+        run: sh tests/docker-image.sh "$IMAGE_REF"
+        env:
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:devel

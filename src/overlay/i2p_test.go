@@ -63,6 +63,32 @@ func TestB32AddressShape(t *testing.T) {
 	}
 }
 
+func TestWriteI2PHostnameUsesPublicModeOnCreateAndReuse(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hostname")
+	address := strings.Repeat("a", 52) + ".b32.i2p"
+	if err := writeI2PHostname(path, address); err != nil {
+		t.Fatalf("write hostname: %v", err)
+	}
+	assertHostnameMode := func(want os.FileMode) {
+		t.Helper()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat hostname: %v", err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Fatalf("hostname mode = %04o, want %04o", got, want)
+		}
+	}
+	assertHostnameMode(0o644)
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeI2PHostname(path, address); err != nil {
+		t.Fatalf("reuse hostname: %v", err)
+	}
+	assertHostnameMode(0o644)
+}
+
 func TestI2PDConfigDisablesUnmanagedServices(t *testing.T) {
 	config := i2pdConfig(64001)
 	for _, service := range []string{"[http]\nenabled = false", "[httpproxy]\nenabled = false", "[socksproxy]\nenabled = false", "[bob]\nenabled = false", "[i2cp]\nenabled = false", "[i2pcontrol]\nenabled = false", "[upnp]\nenabled = false"} {

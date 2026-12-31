@@ -144,9 +144,9 @@
 .input:hover { border-color: var(--color-border-hover); background: var(--color-bg-hover); }
 .input::placeholder { color: var(--color-muted); opacity: 1; }
 .input:where(textarea) { min-height: var(--size-xl); resize: vertical; }
-.form-group { display: grid; min-width: 0; gap: var(--space-1); }
+.form-group { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: var(--space-1); }
 .form-group-label { font-weight: var(--font-weight-semibold); }
-.form-group-help { color: var(--color-muted); }
+.form-group-help { min-width: 0; color: var(--color-muted); overflow-wrap: anywhere; }
 .form-group-error { color: var(--color-error-text); }
 .form-group [aria-invalid="true"] { border-color: var(--color-error); }
 
@@ -317,7 +317,7 @@
 .status-banner { display: flex; min-width: 0; flex-wrap: wrap; align-items: flex-start; gap: var(--space-2); }
 .status-icon { flex: 0 0 auto; }
 .status-text { min-width: 0; }
-.honeypot { position: absolute; inset-inline-start: var(--component-honeypot-offset); width: var(--space-px); height: var(--space-px); overflow: hidden; }
+.honeypot { position: absolute; inset-inline-start: var(--component-honeypot-offset); width: var(--space-px); height: var(--space-px); overflow: hidden; clip-path: inset(50%); }
 .honeypot-field { width: var(--space-px); min-width: 0; max-width: var(--space-px); }
 .status-banner { padding: var(--space-3); border: var(--border-width) solid var(--color-border-strong); }
 .stats-grid { display: grid; gap: var(--space-3); }

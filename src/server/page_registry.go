@@ -28,6 +28,7 @@ var serverPageRegistry = []serverPageDefinition{
 	{Path: "/server/preferences/tokens", Parent: "/server/preferences", TitleKey: "pages.tokens.title", DescriptionKey: "pages.tokens.description", Order: 1, Enabled: func(*config.ServerConfig) bool { return true }},
 	{Path: "/server/preferences/sync", Parent: "/server/preferences", TitleKey: "pages.sync.title", DescriptionKey: "pages.sync.description", Order: 2, Enabled: func(*config.ServerConfig) bool { return true }},
 	{Path: "/server/help/mcp", Parent: "/server/help", TitleKey: "pages.mcp.title", DescriptionKey: "pages.mcp.description", Order: 1, Enabled: func(*config.ServerConfig) bool { return true }},
+	{Path: "/server/well-known", Parent: "/server/help", TitleKey: "server_pages.well_known.title", DescriptionKey: "server_pages.well_known.lead", Order: 2, Enabled: func(*config.ServerConfig) bool { return true }},
 }
 
 // serverPageRouteRegistry lists browser pages and methodless public resources
@@ -43,6 +44,7 @@ var serverPageRouteRegistry = []string{
 	"/server/about",
 	"/server/help",
 	"/server/help/mcp",
+	"/server/well-known",
 	"/server/healthz",
 	"/healthz",
 	"/server/privacy",

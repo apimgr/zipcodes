@@ -145,7 +145,7 @@
       "invalid_cache_ttl": "cache.ttl muss eine positive Dauer sein.",
       "invalid_cache_size": "cache.max_size muss eine positive Größe sein, zum Beispiel 10MB.",
       "invalid_cache_size_units": "cache.max_size muss die Einheiten B, KB, MB oder GB verwenden.",
-      "invalid_logging_level": "logging.level muss debug, info, warn oder error sein.",
+      "invalid_logging_level": "log.level muss debug, info, warn oder error sein.",
       "invalid_server_retry_env": "ZIPCODES_SERVER_RETRY muss eine Ganzzahl sein.",
       "invalid_boolean_environment": "{name} muss einen gültigen booleschen Wert haben.",
       "invalid_environment_setting": "Ungültige CLI-Umgebungseinstellung",
@@ -1042,13 +1042,24 @@
       "subject": "Wenig Speicherplatz - {app_name}",
       "body": "WENIG SPEICHERPLATZ\n\nVon: {app_name} ({fqdn})\nZeit: {timestamp}\n\nPfad: {path}\nBelegt: {used_percent}% (Schwelle {threshold_percent}%)\nFrei: {free}\n\n{app_name}\n{app_url}"
     },
+    "self_healing_exhausted": {
+      "subject": "Maßnahme durch den Betreiber erforderlich - {app_name}"
+    },
     "maintenance_exhausted": {
       "subject": "Server erfordert Aufmerksamkeit - {app_name}",
       "body": "DIE SELBSTHEILUNG DES SERVERS ERFORDERT EINGRIFF\n\nVon: {app_name} ({fqdn})\nZeit: {timestamp}\n\nDie automatischen Versuche zur Datenbankwiederherstellung sind erschöpft. Beheben Sie das Problem und starten Sie den Dienst neu.\nUrsache: {reason}\nFehlgeschlagene Versuche: {attempts}\nWartungsbeginn: {since}\n\n{app_name}\n{app_url}"
     },
+    "maintenance_entered": {
+      "subject": "Wartung gestartet - {app_name}",
+      "body": "WARTUNG GESTARTET\n\nVon: {app_name} ({fqdn})\nZeit: {timestamp}\n\nDer Server ist in den Wartungsmodus gewechselt.\nGrund: {reason}\nWartungsbeginn: {since}\nDen Wiederherstellungsstatus finden Sie unter {app_url}/server/healthz.\n\n{app_name}\n{app_url}"
+    },
+    "database_recovered": {
+      "subject": "Datenbank wiederhergestellt - {app_name}",
+      "body": "DATENBANK WIEDERHERGESTELLT\n\nVon: {app_name} ({fqdn})\nZeit: {timestamp}\n\nDie entfernte Datenbank ist wieder verfügbar und der lokale Spiegel ist synchronisiert.\nAusfallbeginn: {since}\nDauer des eingeschränkten Betriebs: {duration}\nÜbertragene lokale Schreibvorgänge: {replayed}\nVom entfernten System beibehaltene Konflikte: {conflicts}\n\n{app_name}\n{app_url}"
+    },
     "maintenance_recovered": {
       "subject": "Server hat den Wartungsmodus verlassen - {app_name}",
-      "body": "SERVER AUS DEM WARTUNGSMODUS WIEDERHERGESTELLT\n\nVon: {app_name} ({fqdn})\nZeit: {timestamp}\n\nDer Server hat nach der Wartung den Normalbetrieb wieder aufgenommen.\nWiederherstellungsgrund: {recovery_cause}\nWiederhergestellt am: {recovered_at}\nStatus: {status}\nWartungsdauer: {duration}\n\n{app_name}\n{app_url}"
+      "body": "SERVER AUS DEM WARTUNGSMODUS WIEDERHERGESTELLT\n\nVon: {app_name} ({fqdn})\nZeit: {timestamp}\n\nDer Server hat nach der Wartung den Normalbetrieb wieder aufgenommen.\nWiederherstellungsgrund: {cause}\nWiederhergestellt am: {recovered_at}\nStatus: {status}\nWartungsdauer: {duration}\n\n{app_name}\n{app_url}"
     },
     "scheduler_error": {
       "subject": "Geplante Aufgabe fehlgeschlagen - {app_name}",
@@ -1092,7 +1103,7 @@
     },
     "update_failed": {
       "subject": "Update fehlgeschlagen - {app_name}",
-      "body": "Ein Update von {app_name} konnte nicht installiert werden. Das vorherige Programm ist weiterhin verfügbar.\n\nVorherige Version: {previous_version}\nVersuchte Version: {version}\nFehlerphase: {failure_stage}\nGrund: {reason}\n\n{app_name} ({fqdn})\n{app_url}",
+      "body": "Ein Update von {app_name} konnte nicht installiert werden. Das vorherige Programm ist weiterhin verfügbar.\n\nVorherige Version: {previous_version}\nVersuchte Version: {version}\nFehlerphase: {stage}\nGrund: {reason}\n\n{app_name} ({fqdn})\n{app_url}",
       "details_redacted": "Vertrauliche Details wurden entfernt."
     },
     "update_installed": {
@@ -1118,6 +1129,26 @@
     "security_status_encrypted": {
       "subject": "Statusaktualisierung zum Sicherheitsbericht {tracking_id} von {app_name}",
       "body": "Der Triage-Status Ihres Sicherheitsberichts hat sich geändert. Die Statusdetails stehen in der angehängten verschlüsselten OpenPGP-Nachricht.\n\nDiese Nachricht enthält keine Schwachstellendetails.\n\n{app_name} ({fqdn})\n{app_url}"
+    }
+  },
+  "email_values": {
+    "channel": {
+      "stable": "Stabil",
+      "beta": "Beta",
+      "devel": "Entwicklung"
+    },
+    "stage": {
+      "checksum": "Prüfsumme",
+      "replace": "Ersetzung"
+    },
+    "cause": {
+      "self_healing": "Automatische Wiederherstellung",
+      "operator_restart": "Neustart durch den Betreiber"
+    },
+    "status": {
+      "healthy": "Gesund",
+      "degraded": "Beeinträchtigt",
+      "normal": "Normal"
     }
   },
   "web": {
@@ -1365,7 +1396,11 @@
     },
     "health": {
       "service_status": "Dienststatus",
-      "degraded_reasons": "Gründe für den eingeschränkten Status",
+      "degraded_reasons_title": "Gründe für den eingeschränkten Status",
+      "degraded_reasons": {
+        "server_token_invalid": "Ungültiges Betreibertoken",
+        "secrets_unreadable": "Geheimnisdatei kann nicht gelesen werden"
+      },
       "guidance": "Servicehinweise",
       "maintenance": "Wartungsdetails",
       "maintenance_status": "Wartung",
@@ -1517,6 +1552,10 @@
     },
     "privacy": {
       "consent_fallback": "Für den Betrieb verwenden wir notwendige Cookies. Präferenz- und Analyse-Cookies sind optional.",
+      "signal": {
+        "gpc_notice": "Global Privacy Control wurde empfangen. Nicht notwendige Cookies und Verhaltensanalysen sind für diese Anfrage deaktiviert.",
+        "dnt_notice": "Do Not Track wurde empfangen. Nicht notwendige Cookies und Verhaltensanalysen sind für diese Anfrage deaktiviert."
+      },
       "usage_not_sold": "Der Dienst verwendet Anfragedaten für ZIP-Abfragen, Zuverlässigkeit und Missbrauchsschutz. Personenbezogene Daten werden nicht verkauft.",
       "usage_sold": "Der Dienst verwendet Anfragedaten für ZIP-Abfragen, Zuverlässigkeit und Missbrauchsschutz. Daten können gemäß dieser Richtlinie geteilt oder verkauft werden.",
       "lead": "Umgang dieser Instanz mit Anfragedaten und geografischen Suchinformationen.",
@@ -1755,6 +1794,36 @@
       "report_project_vulnerability": "Eine Projektsicherheitslücke vertraulich melden",
       "copy": "Kopieren",
       "project_guidance": "Zipcodes bietet ZIP-Suche, Textsuche, Autovervollständigung, Listen nach Stadt und Bundesstaat, Umkreissuche, Statistiken, zufällige Datensätze, den vollständigen Datenbestand und GeoIP-Operationen. Beispiele: ZIP-Code von Beverly Hills finden; ZIP-Codes nahe 90210 im Umkreis von 10 Meilen auflisten; oder den Standort der öffentlichen IP-Adresse des Aufrufers ermitteln. ZIP-Datensätze sind schreibgeschützt. Die Umkreissuche ist auf den konfigurierten Maximalradius begrenzt. GeoIP-Daten sind eventuell erst nach dem Herunterladen der Datenbank verfügbar."
+    },
+    "well_known": {
+      "title": "Well-known-Ressourcen",
+      "lead": "Prüfen Sie die öffentlichen Ressourcen unter /.well-known. Diese Seite ist schreibgeschützt.",
+      "entries": "Unterstützte Einträge",
+      "preview": "Antwortvorschau",
+      "path": "Pfad",
+      "tier": "Anforderung",
+      "availability": "Funktionsstatus",
+      "source": "Antwortquelle",
+      "required": "Erforderlich",
+      "optional": "Optional",
+      "feature_gated": "Funktionsabhängig",
+      "available": "Verfügbar",
+      "unavailable": "Derzeit nicht verfügbar (404)",
+      "config_routes": "Aus Konfiguration, Anfragekontext und öffentlichen Routen erzeugt",
+      "generated": "Generierte Antwort",
+      "data_override": "Überschreibungsdatei im Datenverzeichnis (nur Clearnet)",
+      "stored_key": "Gespeicherter öffentlicher Sicherheitsschlüssel",
+      "dynamic": "Dynamische HTTP-01-Challenge",
+      "select_label": "Eintrag für die Vorschau",
+      "select_submit": "Vorschau anzeigen",
+      "token_label": "Aktives HTTP-01-Challenge-Token",
+      "token_help": "Geben Sie das bei der Zertifikatsprüfung bereitgestellte Token ein. Tokens werden hier nie aufgelistet.",
+      "token_required": "Für eine exakte Vorschau ist ein aktives, anfragebezogenes Challenge-Token erforderlich.",
+      "preview_status": "HTTP-Status {status}",
+      "response_status": "Antwortstatus",
+      "content_type": "Inhaltstyp",
+      "not_available": "Nicht verfügbar",
+      "unsupported_note": "Unbekannte /.well-known/*-Pfade geben 404 zurück. Diese Übersicht ist kein Verzeichnisindex."
     }
   },
   "homepage": {

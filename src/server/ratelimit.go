@@ -99,8 +99,6 @@ func rateLimitMiddlewareWithAlertAndWriter(db *database.DB, cache *rateCache, al
 	}
 	var alertMu sync.Mutex
 	alertUntil := make(map[string]time.Time)
-	var apiAbuseMu sync.Mutex
-	apiAbuseUntil := make(map[string]time.Time)
 	notifyAbuse := func(address, details string) {
 		if alert == nil {
 			return
@@ -164,8 +162,11 @@ func rateLimitMiddlewareWithAlertAndWriter(db *database.DB, cache *rateCache, al
 				metrics.RateLimitRequests.WithLabelValues("api_abuse", "limited").Inc()
 				metrics.RateLimitBlocked.WithLabelValues("api_abuse").Inc()
 				reportKey := tokenAbuseReportKey(identity)
-				if markTokenAbuseReported(apiAbuseUntil, &apiAbuseMu, reportKey, now) {
-					if err := db.RecordAuditEventFromSourceWithUserAgent("security", "security.rate_limit_exceeded", auditRequestSource(r), clientAddress, r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"limit": "api_abuse", "class": class, "scope": "token"}, false); err != nil {
+				report, err := reserveTokenAbuseReport(db, identity, now)
+				if err != nil {
+					log.Printf("WARN could not reserve token-abuse alert")
+				} else if report {
+					if err := db.RecordAuditEventFromSourceWithUserAgent("security", "abuse.api_abuse", auditRequestSource(r), clientAddress, r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"limit": "api_abuse", "class": class, "scope": "token"}, false); err != nil {
 						log.Printf("WARN could not record token-abuse audit event")
 					}
 					notifyAbuse(clientAddress, "token-scoped API abuse; reference "+reportKey)
@@ -301,24 +302,13 @@ func tokenAbuseReportKey(identity string) string {
 	return "token:" + hex.EncodeToString(digest[:8])
 }
 
-func markTokenAbuseReported(reported map[string]time.Time, mu *sync.Mutex, key string, now time.Time) bool {
-	mu.Lock()
-	defer mu.Unlock()
-	if until := reported[key]; now.Before(until) {
-		return false
+func reserveTokenAbuseReport(db *database.DB, identity string, now time.Time) (bool, error) {
+	if db == nil || !strings.HasPrefix(identity, "token:") {
+		return false, errors.New("token-abuse alert database unavailable")
 	}
-	if len(reported) >= 4096 {
-		for token, until := range reported {
-			if !now.Before(until) {
-				delete(reported, token)
-			}
-		}
-		if len(reported) >= 4096 {
-			return false
-		}
-	}
-	reported[key] = now.Add(tokenAbuseAlertInterval)
-	return true
+	refillPerMinute := float64(time.Minute) / float64(tokenAbuseAlertInterval)
+	wait, err := db.ConsumeRateLimitTokenBucket(identity, "api_abuse:alert", 1, refillPerMinute, now)
+	return wait == 0, err
 }
 
 func blockRequestFlood(db *database.DB, cfg *config.ServerConfig, r *http.Request, class string, limit config.RateLimitRule, now time.Time, alert func(string, string)) bool {

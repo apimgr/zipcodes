@@ -57,12 +57,21 @@ func TestSecurityMaintenanceHelpUsesSelectedLanguage(t *testing.T) {
 }
 
 func TestSecurityDatabaseOpenFailureUsesSelectedLanguage(t *testing.T) {
-	dataDir := filepath.Join(t.TempDir(), "not-a-directory")
-	if err := os.WriteFile(dataDir, []byte("occupied"), 0o600); err != nil {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	dataDir := filepath.Join(root, "data")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("DATABASE_DIR", dataDir)
-	err := handleSecurityMaintenance([]string{"list"}, t.TempDir(), dataDir, "es")
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	databaseDir := filepath.Join(root, "not-a-directory")
+	if err := os.WriteFile(databaseDir, []byte("occupied"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DATABASE_DIR", databaseDir)
+	err := handleSecurityMaintenance([]string{"list"}, configDir, dataDir, "es")
 	if err == nil || !strings.HasPrefix(err.Error(), "No se pudo abrir la base de datos de informes de seguridad:") {
 		t.Fatalf("Spanish security database error = %v", err)
 	}

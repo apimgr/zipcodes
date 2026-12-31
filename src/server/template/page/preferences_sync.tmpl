@@ -1,9 +1,9 @@
 {{define "content" -}}
 <section class="section-card" aria-labelledby="sync-export-heading">
   <h2 id="sync-export-heading">{{t .Lang "preferences.export"}}</h2>
-  <label for="sync-url">{{t .Lang "preferences.preference_url"}}</label>
+  <p class="form-group-label">{{t .Lang "preferences.preference_url"}}</p>
   <p class="copy-value"><a id="sync-url" href="{{.URL}}">{{.URL}}</a> {{if not $.NoJS}}<button class="copy-btn" type="button" data-js-copy data-copy="{{.URL}}" data-copied-label="{{t .Lang "common.copied"}}" aria-live="polite">{{t .Lang "common.copy"}}</button>{{end}}</p>
-  <label for="sync-code">{{t .Lang "preferences.preference_code"}}</label>
+  <p class="form-group-label">{{t .Lang "preferences.preference_code"}}</p>
   <p class="copy-value"><code id="sync-code">{{.Code}}</code> {{if not $.NoJS}}<button class="copy-btn" type="button" data-js-copy data-copy="{{.Code}}" data-copied-label="{{t .Lang "common.copied"}}" aria-live="polite">{{t .Lang "common.copy"}}</button>{{end}}</p>
 </section>
 <section class="section-card" aria-labelledby="sync-import-heading">

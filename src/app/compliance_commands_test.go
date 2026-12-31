@@ -144,10 +144,8 @@ func TestHandleComplianceMaintenanceBuildsReportAndAuditEvent(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	contents := fmt.Sprintf("server:\n  database:\n    driver: sqlite\n    url: %q\n  logs:\n    audit:\n      enabled: true\n      events: {}\n  compliance:\n    gdpr: true\n  privacy:\n    retention:\n      period: 90 days\n      export_available: true\n      deletion_available: true\n", databasePath)
-	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte(contents), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	contents := fmt.Sprintf("db:\n  driver: sqlite\n  url: %q\nlogging:\n  audit_log:\n    enabled: true\n    events: {}\ncompliance:\n  gdpr: true\nprivacy:\n  retention:\n    period: 90 days\n    export_available: true\n    deletion_available: true\n", databasePath)
+	writeCurrentConfigFixture(t, filepath.Join(configDir, "server.yml"), contents)
 	output := captureStdout(t, func() {
 		if err := HandleComplianceMaintenance([]string{"report"}, configDir, dataDir, "", backupDir, "en"); err != nil {
 			t.Errorf("HandleComplianceMaintenance() error = %v", err)

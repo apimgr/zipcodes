@@ -42,7 +42,7 @@ func TestConfigReloadManagerKeepsLastGoodDropIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	brandingPath := filepath.Join(dropIns, "branding.yml")
-	if err := os.WriteFile(brandingPath, []byte("server:\n  branding:\n    title: Original\n"), 0o600); err != nil {
+	if err := os.WriteFile(brandingPath, []byte("branding:\n  title: Original\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	manager := NewConfigReloadManager(configPath, DefaultConfig(), nil)
@@ -72,7 +72,7 @@ func TestConfigReloadManagerReadsAndWatchesExternalDropInSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	linkedDropIn := filepath.Join(externalDir, "branding.yml")
-	if err := os.WriteFile(linkedDropIn, []byte("server:\n  branding:\n    title: External first\n"), 0o600); err != nil {
+	if err := os.WriteFile(linkedDropIn, []byte("branding:\n  title: External first\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(linkedDropIn, 0o644); err != nil {
@@ -90,7 +90,7 @@ func TestConfigReloadManagerReadsAndWatchesExternalDropInSymlink(t *testing.T) {
 	if got := manager.Current().Server.Branding.Title; got != "External first" {
 		t.Fatalf("initial linked drop-in title = %q", got)
 	}
-	if err := os.WriteFile(linkedDropIn, []byte("server:\n  branding:\n    title: External second\n"), 0o600); err != nil {
+	if err := os.WriteFile(linkedDropIn, []byte("branding:\n  title: External second\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if changed, err := manager.Reload(); err != nil || !changed {
@@ -132,7 +132,7 @@ func TestConfigReloadManagerUsesSharedBooleanParser(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := NewConfigReloadManager(configPath, DefaultConfig(), nil)
-	if err := os.WriteFile(configPath, []byte("server:\n  ssl:\n    enabled: yep\n"), 0o600); err != nil {
+	if err := os.WriteFile(configPath, []byte("ssl:\n  enabled: yep\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if changed, err := manager.Reload(); err != nil || !changed {
@@ -150,11 +150,11 @@ func TestConfigReloadManagerRestoresWebhookURLsFromSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	secretPath := filepath.Join(directory, "secrets.yml")
-	if err := os.WriteFile(secretPath, []byte("server:\n  contact:\n    general:\n      webhooks:\n        generic: https://old.example.test/hook\n        generic_secret: signing-secret\n"), 0o600); err != nil {
+	if err := os.WriteFile(secretPath, []byte("contact:\n  general:\n    webhooks_generic: https://old.example.test/hook\n    webhooks_generic_secret: signing-secret\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	manager := NewConfigReloadManager(configPath, DefaultConfig(), nil)
-	if err := os.WriteFile(secretPath, []byte("server:\n  contact:\n    general:\n      webhooks:\n        generic: https://new.example.test/hook\n        generic_secret: signing-secret\n"), 0o600); err != nil {
+	if err := os.WriteFile(secretPath, []byte("contact:\n  general:\n    webhooks_generic: https://new.example.test/hook\n    webhooks_generic_secret: signing-secret\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if changed, err := manager.Reload(); err != nil || !changed {
@@ -176,13 +176,13 @@ func TestConfigReloadManagerKeepsLastGoodSecretsWhenCurrentFileIsInvalid(t *test
 	}
 	secretPath := filepath.Join(directory, "secrets.yml")
 	const token = "adm_0123456789abcdefghijklmnopqrstuv"
-	if err := os.WriteFile(secretPath, []byte("server:\n  token: "+token+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(secretPath, []byte("server:\n  operator_token: "+token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	initial := DefaultConfig()
 	initial.Secrets.Server.Token = token
 	manager := NewConfigReloadManager(configPath, initial, nil)
-	if err := os.WriteFile(secretPath, []byte("server:\n  token: [invalid\n"), 0o600); err != nil {
+	if err := os.WriteFile(secretPath, []byte("server:\n  operator_token: [invalid\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if changed, err := manager.Reload(); err != nil || !changed {
@@ -201,14 +201,14 @@ func TestConfigReloadManagerRecoversUnavailableSecretsAfterRepair(t *testing.T) 
 		t.Fatal(err)
 	}
 	secretPath := filepath.Join(directory, "secrets.yml")
-	if err := os.WriteFile(secretPath, []byte("server:\n  token: [invalid\n"), 0o600); err != nil {
+	if err := os.WriteFile(secretPath, []byte("server:\n  operator_token: [invalid\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	initial := DefaultConfig()
 	initial.Secrets = SecretsConfig{Unavailable: true, ErrorLine: 2}
 	manager := NewConfigReloadManager(configPath, initial, nil)
 	const token = "adm_0123456789abcdefghijklmnopqrstuv"
-	if err := os.WriteFile(secretPath, []byte("server:\n  token: "+token+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(secretPath, []byte("server:\n  operator_token: "+token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if changed, err := manager.Reload(); err != nil || !changed {
@@ -221,11 +221,11 @@ func TestConfigReloadManagerRecoversUnavailableSecretsAfterRepair(t *testing.T) 
 }
 
 func TestOverlayConfigurationChangesAreHotReloaded(t *testing.T) {
-	hot, restart := categorizeConfigChanges([]string{"tor.enabled", "tor.expose", "i2p.enabled"})
+	hot, restart := categorizeConfigChanges([]string{"tor.enabled", "tor.publish_address", "i2p.enabled"})
 	if len(restart) != 0 {
 		t.Fatalf("overlay settings require restart: %v", restart)
 	}
-	if !slices.Equal(hot, []string{"tor.enabled", "tor.expose", "i2p.enabled"}) {
+	if !slices.Equal(hot, []string{"tor.enabled", "tor.publish_address", "i2p.enabled"}) {
 		t.Fatalf("hot overlay settings = %v", hot)
 	}
 }

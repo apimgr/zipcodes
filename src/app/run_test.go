@@ -21,6 +21,28 @@ import (
 	"github.com/apimgr/zipcodes/src/database"
 )
 
+func minimalRuntimeZipcodeData() []byte {
+	return []byte(`[{"zip":"12345","state":"NY","state_full":"New York","city":"Example","county":"Example","zip_code":12345,"latitude":0,"longitude":0,"timezone":"America/New_York","area_codes":[]}]`)
+}
+
+func ensureCurrentRuntimeDatabase(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := database.Initialize(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.EnsureTemplateVersion(config.TemplateVersion); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRunServesAndShutsDownOnContextCancellation(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -207,7 +229,7 @@ func TestRunImmediateCommandHelpIgnoresUnsafeConfigPath(t *testing.T) {
 	}
 }
 
-func TestRunRuntimeDegradesAfterPGPLockFailureAndShutsDownWithCanceledContext(t *testing.T) {
+func TestRunRuntimeDegradesAfterPGPLockFailureRepairsUserLogTreeAndShutsDownWithCanceledContext(t *testing.T) {
 	root := t.TempDir()
 	configDir := filepath.Join(root, "config")
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
@@ -225,7 +247,9 @@ func TestRunRuntimeDegradesAfterPGPLockFailureAndShutsDownWithCanceledContext(t 
 		t.Fatal(err)
 	}
 	t.Setenv("SMTP_HOST", "")
-	t.Setenv("DATABASE_DIR", filepath.Join(root, "database"))
+	databaseDir := filepath.Join(root, "database")
+	t.Setenv("DATABASE_DIR", databaseDir)
+	ensureCurrentRuntimeDatabase(t, filepath.Join(databaseDir, "server.db"))
 	cfg := config.DefaultConfig()
 	cfg.Tor.Binary = filepath.Join(root, "missing-tor")
 	cfg.I2P.Enabled = false
@@ -237,20 +261,24 @@ func TestRunRuntimeDegradesAfterPGPLockFailureAndShutsDownWithCanceledContext(t 
 		task.Enabled = false
 		cfg.Server.Scheduler.Tasks[name] = task
 	}
-	zipcodeData, err := data.ReadFile("zipcodes.json")
-	if err != nil {
-		t.Fatal(err)
-	}
+	zipcodeData := minimalRuntimeZipcodeData()
 	backupPath := filepath.Join(root, "backups-not-a-directory")
 	if err := os.WriteFile(backupPath, []byte("unavailable backup path"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	logsPath := filepath.Join(root, "logs-not-a-directory")
-	if err := os.WriteFile(logsPath, []byte("unavailable logs path"), 0o600); err != nil {
+	logsPath := filepath.Join(root, "logs")
+	if err := os.MkdirAll(logsPath, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cachePath := filepath.Join(root, "cache-not-a-directory")
-	if err := os.WriteFile(cachePath, []byte("unavailable cache path"), 0o600); err != nil {
+	staleLogPath := filepath.Join(logsPath, "stale.log")
+	if err := os.WriteFile(staleLogPath, []byte("old log"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(staleLogPath, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	cachePath := filepath.Join(root, "cache")
+	if err := os.MkdirAll(cachePath, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -320,6 +348,10 @@ func TestRunRuntimeDegradesAfterPGPLockFailureAndShutsDownWithCanceledContext(t 
 		cancel()
 		t.Fatalf("health response after PGP startup failure = %d %q, want HTTP 200 degraded", response.StatusCode, healthBody)
 	}
+	if info, err := os.Stat(staleLogPath); err != nil || info.Mode().Perm() != 0o600 {
+		cancel()
+		t.Fatalf("user-mode startup left stale log permissions unchanged: info=%v err=%v", info, err)
+	}
 	if !strings.Contains(string(healthBody), "checks.security_secrets: degraded") {
 		cancel()
 		t.Fatalf("health response did not expose the PGP startup failure: %q", healthBody)
@@ -339,11 +371,11 @@ func TestRunRuntimeDegradesAfterPGPLockFailureAndShutsDownWithCanceledContext(t 
 	if info, err := os.Stat(backupPath); err != nil || !info.Mode().IsRegular() {
 		t.Fatalf("unwritable backup path prevented startup or was modified: info=%v err=%v", info, err)
 	}
-	if info, err := os.Stat(logsPath); err != nil || !info.Mode().IsRegular() {
-		t.Fatalf("unwritable log path prevented startup or was modified: info=%v err=%v", info, err)
+	if info, err := os.Stat(logsPath); err != nil || !info.IsDir() {
+		t.Fatalf("log directory was not preserved: info=%v err=%v", info, err)
 	}
-	if info, err := os.Stat(cachePath); err != nil || !info.Mode().IsRegular() {
-		t.Fatalf("unwritable cache path prevented startup or was modified: info=%v err=%v", info, err)
+	if info, err := os.Stat(cachePath); err != nil || !info.IsDir() {
+		t.Fatalf("cache directory was not preserved: info=%v err=%v", info, err)
 	}
 }
 
@@ -356,6 +388,10 @@ func TestRunRuntimeDegradesAfterHMACRotationFailure(t *testing.T) {
 	databasePath := filepath.Join(databaseDir, "server.db")
 	db, err := database.Initialize(databasePath)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.EnsureTemplateVersion(config.TemplateVersion); err != nil {
+		_ = db.Close()
 		t.Fatal(err)
 	}
 	secrets, err := db.InitializeProjectSecrets()
@@ -399,10 +435,7 @@ func TestRunRuntimeDegradesAfterHMACRotationFailure(t *testing.T) {
 		task.Enabled = false
 		cfg.Server.Scheduler.Tasks[name] = task
 	}
-	zipcodeData, err := data.ReadFile("zipcodes.json")
-	if err != nil {
-		t.Fatal(err)
-	}
+	zipcodeData := minimalRuntimeZipcodeData()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ready := make(chan net.Addr, 1)
@@ -476,6 +509,89 @@ func TestRunRuntimeDegradesAfterHMACRotationFailure(t *testing.T) {
 	}
 }
 
+func TestRunRuntimeDegradesAfterInvalidAtRestEncryptionKey(t *testing.T) {
+	root := t.TempDir()
+	testPort, err := selectAvailableServerPort("127.0.0.1", net.Listen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SMTP_HOST", "")
+	databaseDir := filepath.Join(root, "database")
+	t.Setenv("DATABASE_DIR", databaseDir)
+	ensureCurrentRuntimeDatabase(t, filepath.Join(databaseDir, "server.db"))
+	cfg := config.DefaultConfig()
+	cfg.Tor.Binary = filepath.Join(root, "missing-tor")
+	cfg.I2P.Enabled = false
+	cfg.Server.PIDFile = false
+	cfg.Server.Port = testPort
+	cfg.Server.Notifications.Email.SMTP.Host = ""
+	cfg.Secrets.Server.Security.EncryptionKey = "invalid-at-rest-key"
+	for name, task := range cfg.Server.Scheduler.Tasks {
+		task.Enabled = false
+		cfg.Server.Scheduler.Tasks[name] = task
+	}
+	zipcodeData := minimalRuntimeZipcodeData()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan net.Addr, 1)
+	runResult := make(chan error, 1)
+	go func() {
+		runResult <- run(ctx, RunConfig{
+			ApplicationConfig: cfg,
+			ConfigPath:        filepath.Join(root, "config", "server.yml"),
+			ConfigDir:         filepath.Join(root, "config"),
+			DataDir:           filepath.Join(root, "data"),
+			LogsDir:           filepath.Join(root, "logs"),
+			CacheDir:          filepath.Join(root, "cache"),
+			BackupDir:         filepath.Join(root, "backup"),
+			AddressOverride:   "127.0.0.1",
+			PortOverride:      testPort,
+			Version:           "test",
+			CommitID:          "test",
+			BuildDate:         "2026-01-01T00:00:00Z",
+			ZipcodeData:       zipcodeData,
+			InitializeGeoIP:   func(string) error { return nil },
+			Listen: func(network, address string) (net.Listener, error) {
+				listener, listenErr := net.Listen(network, address)
+				if listenErr == nil {
+					ready <- listener.Addr()
+				}
+				return listener, listenErr
+			},
+		})
+	}()
+	var address net.Addr
+	select {
+	case address = <-ready:
+	case runErr := <-runResult:
+		t.Fatalf("runtime returned before listener became ready with an invalid at-rest key: %v", runErr)
+	case <-time.After(30 * time.Second):
+		t.Fatal("runtime did not bind its listener with an invalid at-rest key")
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	response, err := client.Get("http://" + address.String() + "/api/v1/server/healthz.txt")
+	if err != nil {
+		t.Fatalf("request health with an invalid at-rest key: %v", err)
+	}
+	healthBody, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil {
+		t.Fatalf("read health with an invalid at-rest key: %v", err)
+	}
+	if response.StatusCode != http.StatusOK || !strings.Contains(string(healthBody), "status: degraded") || !strings.Contains(string(healthBody), "checks.security_secrets: degraded") {
+		t.Fatalf("health with an invalid at-rest key = %d %q, want HTTP 200 with degraded security_secrets", response.StatusCode, healthBody)
+	}
+	cancel()
+	select {
+	case runErr := <-runResult:
+		if runErr != nil {
+			t.Fatalf("runtime shutdown after invalid at-rest key: %v", runErr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("runtime did not shut down after cancellation")
+	}
+}
+
 func TestRunRuntimeKeepsUnparseableSecretsUnavailable(t *testing.T) {
 	root := t.TempDir()
 	configDir := filepath.Join(root, "config")
@@ -483,9 +599,7 @@ func TestRunRuntimeKeepsUnparseableSecretsUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	configPath := filepath.Join(configDir, "server.yml")
-	if err := os.WriteFile(configPath, []byte("server:\n  database:\n    driver: sqlite\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeCurrentConfigFixture(t, configPath, "db:\n  driver: sqlite\n")
 	secretsPath := filepath.Join(configDir, "secrets.yml")
 	secretsContents := []byte("server:\n  token: [unparseable-secret-value\n")
 	if err := os.WriteFile(secretsPath, secretsContents, 0o600); err != nil {
@@ -496,7 +610,7 @@ func TestRunRuntimeKeepsUnparseableSecretsUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !cfg.Secrets.Unavailable {
-		t.Fatal("malformed secrets file did not load as unavailable")
+		t.Fatalf("malformed secrets file did not load as unavailable: %#v", cfg.Secrets)
 	}
 	rootPort, err := selectAvailableServerPort("127.0.0.1", net.Listen)
 	if err != nil {
@@ -511,10 +625,7 @@ func TestRunRuntimeKeepsUnparseableSecretsUnavailable(t *testing.T) {
 		task.Enabled = false
 		cfg.Server.Scheduler.Tasks[name] = task
 	}
-	zipcodeData, err := data.ReadFile("zipcodes.json")
-	if err != nil {
-		t.Fatal(err)
-	}
+	zipcodeData := minimalRuntimeZipcodeData()
 	t.Setenv("SMTP_HOST", "")
 	t.Setenv("DATABASE_DIR", filepath.Join(root, "database"))
 	ctx, cancel := context.WithCancel(context.Background())

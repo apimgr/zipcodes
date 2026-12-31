@@ -80,31 +80,3 @@ func (db *DB) SavePGPKeyMetadata(ctx context.Context, metadata PGPKeyMetadata) e
 		return err
 	})
 }
-
-// MigrateLegacyPGPKeyMetadata stores legacy PGP metadata and removes its app_secrets row atomically.
-func (db *DB) MigrateLegacyPGPKeyMetadata(ctx context.Context, metadata PGPKeyMetadata, legacyValue string) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if metadata.KeyserversPublished == nil {
-		metadata.KeyserversPublished = map[string]string{}
-	}
-	published, err := json.Marshal(metadata.KeyserversPublished)
-	if err != nil {
-		return fmt.Errorf("encode legacy project PGP keyserver metadata: %w", err)
-	}
-	var lastRotatedAt any
-	if metadata.LastRotatedAt != nil {
-		lastRotatedAt = metadata.LastRotatedAt.UTC().Format(time.RFC3339Nano)
-	}
-	return db.Write(ctx, func(tx *instrumentedTx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO security_pgp_key_metadata(id,fingerprint,created_at,expires_at,last_rotated_at,keyservers_published,revoked) VALUES(1,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, metadata.Fingerprint, metadata.CreatedAt.UTC().Format(time.RFC3339Nano), metadata.ExpiresAt.UTC().Format(time.RFC3339Nano), lastRotatedAt, string(published), metadata.Revoked)
-		if err != nil {
-			return fmt.Errorf("migrate legacy project PGP metadata: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM app_secrets WHERE name='pgp.metadata' AND value=?`, legacyValue); err != nil {
-			return fmt.Errorf("remove migrated project PGP metadata: %w", err)
-		}
-		return nil
-	})
-}

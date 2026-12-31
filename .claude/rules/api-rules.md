@@ -20,6 +20,7 @@
 - Apply the documented API/frontend content-negotiation order, `.txt` representation rules, canonical errors, and `Vary` behavior.
 - Set public caching only for explicitly public-safe successful reads. Use `no-store` on private responses, errors, and mutating routes.
 - Keep health JSON and dotted text output canonical, ordered, public-safe, and aligned with OpenAPI and docs.
+- In health tests, distinguish transport status from reported health. A full-health assertion requires `status == "healthy"` and every required, enabled component ready; assert `degraded` only when the test expects and identifies its check or reason. Diagnose unexpected degradation from checks, reasons, features, fixture configuration, runtime dependencies, startup, and logs.
 - Support manual TLS certificates and the configured ACME challenge/renewal behavior. Validate domains and credential inputs before issuance; keep encrypted DNS values in the secrets store.
 
 ## KEY DECISIONS

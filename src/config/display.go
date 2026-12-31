@@ -44,10 +44,6 @@ func DisplayEntries(serverPath string) ([]DisplayEntry, error) {
 		if decodeErr != nil {
 			continue
 		}
-		if migrateErr := migrateLegacyKeys(sourceValues); migrateErr != nil {
-			return nil, fmt.Errorf("normalize display configuration %s: %w", filepath.Base(source), migrateErr)
-		}
-		normalizeLegacyWebConfig(sourceValues)
 		flat := make(map[string]any)
 		flattenConfigDisplayValues(sourceValues, "", flat)
 		name := filepath.Base(source)
@@ -57,7 +53,6 @@ func DisplayEntries(serverPath string) ([]DisplayEntry, error) {
 			}
 			continue
 		}
-		normalizeLegacyWebConfig(sourceValues)
 		expanded, ok := expandConfigEnvironmentValues(sourceValues).(map[string]any)
 		if !ok {
 			continue

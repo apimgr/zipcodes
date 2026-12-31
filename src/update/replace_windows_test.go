@@ -63,6 +63,107 @@ func TestMarkWindowsServerProcess(t *testing.T) {
 	}
 }
 
+func TestWindowsServiceMayReadPendingSystemUpdate(t *testing.T) {
+	tests := []struct {
+		name            string
+		serverProcess   bool
+		startedElevated bool
+		fileOwner       string
+		dirOwner        string
+		want            bool
+	}{
+		{name: "service account reads administrator-owned install", serverProcess: true, fileOwner: "S-1-5-32-544", dirOwner: "S-1-5-18", want: true},
+		{name: "ordinary process cannot use service read path", fileOwner: "S-1-5-32-544", dirOwner: "S-1-5-18"},
+		{name: "elevated updater uses normal install classification", serverProcess: true, startedElevated: true, fileOwner: "S-1-5-32-544", dirOwner: "S-1-5-18"},
+		{name: "unprotected executable owner rejected", serverProcess: true, fileOwner: "S-1-5-21-100", dirOwner: "S-1-5-18"},
+		{name: "unprotected directory owner rejected", serverProcess: true, fileOwner: "S-1-5-32-544", dirOwner: "S-1-5-21-100"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := windowsServicePendingReadAllowed(test.serverProcess, test.startedElevated, test.fileOwner, test.dirOwner); got != test.want {
+				t.Fatalf("pending read allowed = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
+func TestWindowsServicePendingReaderRequiresSCMMarker(t *testing.T) {
+	previous, hadPrevious := os.LookupEnv(windowsServiceEnvironment)
+	t.Cleanup(func() {
+		if hadPrevious {
+			_ = os.Setenv(windowsServiceEnvironment, previous)
+		} else {
+			_ = os.Unsetenv(windowsServiceEnvironment)
+		}
+	})
+	if err := os.Unsetenv(windowsServiceEnvironment); err != nil {
+		t.Fatal(err)
+	}
+	if windowsServicePendingReader(false) {
+		t.Fatal("ordinary server process was classified as a Windows service")
+	}
+	if err := os.Setenv(windowsServiceEnvironment, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if !windowsServicePendingReader(false) {
+		t.Fatal("SCM-marked non-elevated service was not allowed to read pending state")
+	}
+	if windowsServicePendingReader(true) {
+		t.Fatal("elevated updater was classified as a read-only service")
+	}
+}
+
+func TestWindowsServiceExecutablePathStripsArguments(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "zip codes.exe")
+	if err := os.WriteFile(path, []byte("binary"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"\"" + path + "\" --config C:\\ProgramData\\zipcodes\\config", path} {
+		got, err := windowsServiceExecutablePath(command)
+		if err != nil || !strings.EqualFold(got, abs) {
+			t.Fatalf("service executable path for %q = %q, %v; want %q", command, got, err, abs)
+		}
+	}
+	if _, err := windowsServiceExecutablePath("\"unclosed"); err == nil {
+		t.Fatal("unmatched service executable quotes were accepted")
+	}
+}
+
+func TestRestoreWindowsPendingSnapshotRestoresVerifiedOwnerAndMode(t *testing.T) {
+	installer, rollback, current := preparePendingUpdateForTest(t)
+	installer.CurrentVersion = "2.0.0"
+	want, err := os.ReadFile(rollback.binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(current, []byte("failed candidate"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreWindowsPendingSnapshot(installer); err != nil {
+		t.Fatalf("restore previous Windows executable: %v", err)
+	}
+	got, err := os.ReadFile(current)
+	if err != nil || string(got) != string(want) {
+		t.Fatalf("restored Windows executable = %q, %v; want %q", got, err, want)
+	}
+	metadata, err := readRollbackMetadata(rollback, installTarget{kind: userInstall, owner: rollback.owner, mode: rollback.mode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := windowsOwner(current)
+	if err != nil || owner != metadata.Owner || !sameWindowsMode(info.Mode(), os.FileMode(metadata.Mode)) {
+		t.Fatalf("restored Windows metadata owner=%q mode=%v err=%v; want owner=%q mode=%v", owner, info.Mode().Perm(), err, metadata.Owner, os.FileMode(metadata.Mode).Perm())
+	}
+}
+
 func TestWindowsHelperFailurePersistsForNextStartup(t *testing.T) {
 	dataDir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dataDir, "update"), 0o700); err != nil {

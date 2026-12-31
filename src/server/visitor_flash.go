@@ -36,7 +36,10 @@ func withVisitorFlashMessage(r *http.Request, message visitorFlashMessage) *http
 }
 
 func (s *Server) setVisitorFlash(w http.ResponseWriter, r *http.Request, kind, key string) {
-	if _, allowed := visitorFlashKeys[key]; !allowed || !validVisitorFlashType(kind) {
+	if privacySignalsForRequest(r).OptOut() || !validVisitorFlashType(kind) {
+		return
+	}
+	if _, allowed := visitorFlashKeys[key]; !allowed {
 		return
 	}
 	value := s.signTokenViewCookie("flash:" + kind + ":" + key)
@@ -50,7 +53,7 @@ func (s *Server) setVisitorFlash(w http.ResponseWriter, r *http.Request, kind, k
 }
 
 func (s *Server) setVisitorFlashText(w http.ResponseWriter, r *http.Request, kind, text string) {
-	if !validVisitorFlashType(kind) || text == "" || len(text) > 512 || !utf8.ValidString(text) {
+	if privacySignalsForRequest(r).OptOut() || !validVisitorFlashType(kind) || text == "" || len(text) > 512 || !utf8.ValidString(text) {
 		return
 	}
 	encoded := base64.RawURLEncoding.EncodeToString([]byte(text))
@@ -66,6 +69,13 @@ func (s *Server) setVisitorFlashText(w http.ResponseWriter, r *http.Request, kin
 
 func (s *Server) visitorFlashMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if privacySignalsForRequest(r).OptOut() {
+			if _, err := r.Cookie(visitorFlashCookie); err == nil {
+				http.SetCookie(w, &http.Cookie{Name: visitorFlashCookie, Value: "", Path: "/", MaxAge: -1, Secure: requestIsSecureContext(r), HttpOnly: true, SameSite: http.SameSiteLaxMode})
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
 		if !visitorFlashNavigation(r) {
 			next.ServeHTTP(w, r)
 			return

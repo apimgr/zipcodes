@@ -104,9 +104,17 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
+          CTX_VERSION: ${{ env.VERSION }}
+          CTX_COMMIT_ID: ${{ env.COMMIT_ID }}
+          CTX_BUILD_EPOCH: ${{ env.BUILD_EPOCH }}
+          CTX_OFFICIAL_SITE: ${{ env.OFFICIAL_SITE }}
+          CTX_PROJECT_NAME: ${{ env.PROJECT_NAME }}
+          CTX_MATRIX_GOOS: ${{ matrix.goos }}
+          CTX_MATRIX_GOARCH: ${{ matrix.goarch }}
+          CTX_MATRIX_EXT: ${{ matrix.ext }}
         run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
-          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src
+          LDFLAGS="-s -w -X 'main.Version=$CTX_VERSION' -X 'main.CommitID=$CTX_COMMIT_ID' -X 'main.BuildEpoch=$CTX_BUILD_EPOCH' -X 'main.OfficialSite=$CTX_OFFICIAL_SITE'"
+          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$CTX_PROJECT_NAME-$CTX_MATRIX_GOOS-$CTX_MATRIX_GOARCH$CTX_MATRIX_EXT" ./src
 
       # CLI build - only if src/client/ directory exists
       - name: Build CLI
@@ -115,9 +123,17 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
+          CTX_VERSION: ${{ env.VERSION }}
+          CTX_COMMIT_ID: ${{ env.COMMIT_ID }}
+          CTX_BUILD_EPOCH: ${{ env.BUILD_EPOCH }}
+          CTX_OFFICIAL_SITE: ${{ env.OFFICIAL_SITE }}
+          CTX_PROJECT_NAME: ${{ env.PROJECT_NAME }}
+          CTX_MATRIX_GOOS: ${{ matrix.goos }}
+          CTX_MATRIX_GOARCH: ${{ matrix.goarch }}
+          CTX_MATRIX_EXT: ${{ matrix.ext }}
         run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
-          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
+          LDFLAGS="-s -w -X 'main.Version=$CTX_VERSION' -X 'main.CommitID=$CTX_COMMIT_ID' -X 'main.BuildEpoch=$CTX_BUILD_EPOCH' -X 'main.OfficialSite=$CTX_OFFICIAL_SITE'"
+          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$CTX_PROJECT_NAME-cli-$CTX_MATRIX_GOOS-$CTX_MATRIX_GOARCH$CTX_MATRIX_EXT" ./src/client
 
       - name: Upload server artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
@@ -151,23 +167,33 @@ jobs:
           merge-multiple: true
 
       - name: Set version
-        run: echo "VERSION=${{ needs.version.outputs.version }}" >> "$GITEA_ENV"
+        run: printf 'VERSION=%s\n' "$RELEASE_VERSION" >> "$GITEA_ENV"
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
 
       - name: Create version.txt
-        run: echo "${{ env.VERSION }}" > binaries/version.txt
+        run: printf '%s\n' "$VERSION" > binaries/version.txt
+        env:
+          VERSION: ${{ env.VERSION }}
 
       - name: Create source archive
         run: |
           tar --exclude='.git' --exclude='.github' --exclude='.gitea' \
             --exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
-            -czf binaries/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-source.tar.gz .
+            -czf "binaries/$CTX_PROJECT_NAME-$CTX_VERSION-source.tar.gz" .
 
       # SBOM tooling lives in the build image — never install it on the runner
+        env:
+          CTX_PROJECT_NAME: ${{ env.PROJECT_NAME }}
+          CTX_VERSION: ${{ env.VERSION }}
       - name: Generate SBOM (CycloneDX)
         run: |
           docker run --rm --name "${PROJECT_NAME}-$(head -c4 /dev/urandom | od -An -tx1 | tr -d ' \n')" -v "$PWD:/app:ro" -v "$PWD/binaries:/artifacts" -w /app -e GOFLAGS=-buildvcs=false casjaysdev/go:latest \
-            cyclonedx-gomod mod -json -output "/artifacts/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-sbom.cdx.json"
+            cyclonedx-gomod mod -json -output "/artifacts/$CTX_PROJECT_NAME-$CTX_VERSION-sbom.cdx.json"
 
+        env:
+          CTX_PROJECT_NAME: ${{ env.PROJECT_NAME }}
+          CTX_VERSION: ${{ env.VERSION }}
       - name: Generate checksums
         shell: bash
         run: |

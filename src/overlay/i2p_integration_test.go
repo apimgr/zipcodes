@@ -121,8 +121,8 @@ func TestStartI2PUsesSAMAndPersistsDestination(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hostnameInfo.Mode().Perm() != 0o600 {
-		t.Fatalf("I2P hostname mode = %04o, want 0600", hostnameInfo.Mode().Perm())
+	if hostnameInfo.Mode().Perm() != 0o644 {
+		t.Fatalf("I2P hostname mode = %04o, want 0644", hostnameInfo.Mode().Perm())
 	}
 	keyPath := filepath.Join(root, "data", "i2p", "site", "site-keys.dat")
 	keyData, err := os.ReadFile(keyPath)

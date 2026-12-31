@@ -161,7 +161,11 @@ func DatabaseAvailable(databaseID string) bool {
 
 func databaseHealth(reader *maxminddb.Reader, path, databaseID string) string {
 	updatedAt, updated := lastSuccessfulUpdate(path, databaseID)
-	updateFailed := geoIPUpdateFailed(path, databaseID)
+	failureStatus := geoIPUpdateFailureStatus(path, databaseID)
+	if failureStatus == "error" && reader != nil {
+		return "error"
+	}
+	updateFailed := failureStatus == "degraded"
 	return databaseCategoryHealth(reader, path, updatedAt, updated, updateFailed)
 }
 
@@ -195,12 +199,18 @@ func databaseCategoryHealth(reader *maxminddb.Reader, path string, updatedAt tim
 	return "ok"
 }
 
-func geoIPUpdateFailed(path, databaseID string) bool {
+func geoIPUpdateFailureStatus(path, databaseID string) string {
 	if path == "" {
-		return false
+		return ""
 	}
-	_, err := os.Stat(filepath.Join(filepath.Dir(path), databaseID+".update_failed"))
-	return err == nil
+	value, err := os.ReadFile(filepath.Join(filepath.Dir(path), databaseID+".update_failed"))
+	if err != nil {
+		return ""
+	}
+	if strings.TrimSpace(string(value)) == "error" {
+		return "error"
+	}
+	return "degraded"
 }
 
 func lastSuccessfulUpdate(path, databaseID string) (time.Time, bool) {

@@ -29,9 +29,7 @@ func TestInvalidMaxActiveRequestsUsesDefaultWithOneSourceWarning(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			directory := t.TempDir()
 			serverPath := filepath.Join(directory, "server.yml")
-			if err := os.WriteFile(serverPath, []byte("server:\n  limits:\n    max_active_requests: "+test.value+"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			writeConfigTestFile(t, serverPath, "limit:\n  max_active_requests: "+test.value+"\n")
 
 			var output bytes.Buffer
 			previousWriter := log.Writer()
@@ -57,7 +55,7 @@ func TestInvalidMaxActiveRequestsUsesDefaultWithOneSourceWarning(t *testing.T) {
 			warning := output.String()
 			warningCount := 0
 			for _, line := range strings.Split(warning, "\n") {
-				if strings.HasPrefix(line, "Warning:") && strings.Contains(line, "server.limits.max_active_requests") {
+				if strings.HasPrefix(line, "Warning:") && strings.Contains(line, "limit.max_active_requests") {
 					warningCount++
 				}
 			}
@@ -74,9 +72,7 @@ func TestInvalidMaxActiveRequestsUsesDefaultWithOneSourceWarning(t *testing.T) {
 func TestInvalidSliceElementEmitsOneFallbackWarning(t *testing.T) {
 	directory := t.TempDir()
 	serverPath := filepath.Join(directory, "server.yml")
-	if err := os.WriteFile(serverPath, []byte("server:\n  geoip:\n    deny_countries: [42]\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeConfigTestFile(t, serverPath, "geoip:\n  deny_countries: [42]\n")
 	var output bytes.Buffer
 	previousWriter := log.Writer()
 	previousFlags := log.Flags()
@@ -98,15 +94,15 @@ func TestInvalidSliceElementEmitsOneFallbackWarning(t *testing.T) {
 		t.Fatalf("deny_countries = %v, want invalid element omitted", cfg.Server.GeoIP.DenyCountries)
 	}
 	warning := output.String()
-	if strings.Count(warning, "server.geoip.deny_countries[0]") != 1 {
-		t.Fatalf("invalid slice element warning count = %d, want one: %s", strings.Count(warning, "server.geoip.deny_countries[0]"), warning)
+	if strings.Count(warning, "geoip.deny_countries[0]") != 1 {
+		t.Fatalf("invalid slice element warning count = %d, want one: %s", strings.Count(warning, "geoip.deny_countries[0]"), warning)
 	}
 }
 
 func TestInvalidSMTPPortWarnsOnceForEachLoad(t *testing.T) {
 	directory := t.TempDir()
 	serverPath := filepath.Join(directory, "notifications.yml")
-	if err := os.WriteFile(serverPath, []byte("server:\n  notifications:\n    email:\n      smtp:\n        port: invalid\n"), 0o600); err != nil {
+	if err := os.WriteFile(serverPath, []byte("notify:\n  email:\n    smtp:\n      port: invalid\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
@@ -123,10 +119,10 @@ func TestInvalidSMTPPortWarnsOnceForEachLoad(t *testing.T) {
 	})
 
 	for range 2 {
-		values := map[string]any{"notify": map[string]any{"email": map[string]any{"smtp_port": "invalid"}}}
+		values := map[string]any{"notify": map[string]any{"email": map[string]any{"smtp": map[string]any{"port": "invalid"}}}}
 		normalizeSMTPPort(values, []string{serverPath})
 	}
-	if count := strings.Count(output.String(), "Warning: invalid notify.email.smtp_port"); count != 2 {
+	if count := strings.Count(output.String(), "Warning: invalid notify.email.smtp.port"); count != 2 {
 		t.Fatalf("invalid SMTP port warning count across two loads = %d, want two: %s", count, output.String())
 	}
 }
@@ -135,7 +131,7 @@ func TestInvalidSMTPPortWarnsAgainOnEachReload(t *testing.T) {
 	t.Setenv("SMTP_PORT", "587")
 	directory := t.TempDir()
 	serverPath := filepath.Join(directory, "server.yml")
-	if err := os.WriteFile(serverPath, []byte("server:\n  notifications:\n    email:\n      smtp:\n        port: invalid\n"), 0o600); err != nil {
+	if err := os.WriteFile(serverPath, []byte("notify:\n  email:\n    smtp:\n      port: invalid\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
@@ -157,7 +153,7 @@ func TestInvalidSMTPPortWarnsAgainOnEachReload(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if count := strings.Count(output.String(), "Warning: invalid notify.email.smtp_port"); count != 2 {
+	if count := strings.Count(output.String(), "Warning: invalid notify.email.smtp.port"); count != 2 {
 		t.Fatalf("invalid SMTP port warning count across two reloads = %d, want two: %s", count, output.String())
 	}
 }

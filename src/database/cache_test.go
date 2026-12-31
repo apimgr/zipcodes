@@ -27,11 +27,11 @@ func TestCacheTableSelectQueryNamesColumnsExplicitly(t *testing.T) {
 
 func TestCacheWriteThroughFailureInvalidatesAffectedTable(t *testing.T) {
 	for _, test := range []struct {
-		name          string
-		blockDelete   bool
-		wantDirty     bool
-		wantRows      int
-		wantMetadata  int
+		name         string
+		blockDelete  bool
+		wantDirty    bool
+		wantRows     int
+		wantMetadata int
 	}{
 		{name: "invalidation succeeds", wantRows: 0, wantMetadata: 0},
 		{name: "invalidation fails", blockDelete: true, wantDirty: true, wantRows: 1, wantMetadata: 1},
@@ -50,6 +50,8 @@ func TestCacheWriteThroughFailureInvalidatesAffectedTable(t *testing.T) {
 			for _, statement := range []string{
 				`CREATE TABLE zipcodes (zip_code INTEGER PRIMARY KEY, city TEXT NOT NULL)`,
 				`CREATE TABLE cache_meta (table_name TEXT PRIMARY KEY, synced_at INTEGER NOT NULL, watermark TEXT NOT NULL DEFAULT '')`,
+				`CREATE TABLE mirror_control (id INTEGER PRIMARY KEY, dirty INTEGER NOT NULL DEFAULT 0)`,
+				`INSERT INTO mirror_control(id,dirty) VALUES(1,0)`,
 				`CREATE TRIGGER fail_cache_update BEFORE UPDATE ON zipcodes BEGIN SELECT RAISE(ABORT, 'injected cache update failure'); END`,
 				`INSERT INTO zipcodes(zip_code,city) VALUES(90210,'Cached City')`,
 				`INSERT INTO cache_meta(table_name,synced_at,watermark) VALUES('zipcodes',1,'')`,
@@ -80,7 +82,168 @@ func TestCacheWriteThroughFailureInvalidatesAffectedTable(t *testing.T) {
 			if mirror.cacheDirty != test.wantDirty {
 				t.Fatalf("cache dirty=%v, want %v", mirror.cacheDirty, test.wantDirty)
 			}
+			var durableDirty int
+			if err := cache.QueryRow(`SELECT dirty FROM mirror_control WHERE id=1`).Scan(&durableDirty); err != nil {
+				t.Fatal(err)
+			}
+			if (durableDirty == 1) != test.wantDirty {
+				t.Fatalf("durable cache dirty=%d, want %v", durableDirty, test.wantDirty)
+			}
 		})
+	}
+}
+
+func TestCacheWriteThroughFailureKeepsDirtyStateAcrossRestart(t *testing.T) {
+	cachePath := filepath.Join(t.TempDir(), "cache.db")
+	dirtyMarkerPath := cachePath + ".dirty"
+	cache, err := sql.Open("sqlite", sqliteDSN(cachePath, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache.SetMaxOpenConns(1)
+	for _, statement := range []string{
+		`CREATE TABLE zipcodes (zip_code INTEGER PRIMARY KEY, city TEXT NOT NULL)`,
+		`CREATE TABLE cache_meta (table_name TEXT PRIMARY KEY, synced_at INTEGER NOT NULL, watermark TEXT NOT NULL DEFAULT '')`,
+		`INSERT INTO zipcodes(zip_code,city) VALUES(90210,'Cached City')`,
+		`INSERT INTO cache_meta(table_name,synced_at,watermark) VALUES('zipcodes',1,'')`,
+	} {
+		if _, err := cache.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mirror := &instrumentedSQLDB{DB: cache, cacheDB: cache, cacheWriteDB: cache}
+	mirror.cacheDirtyMarkerPath = dirtyMarkerPath
+	if err := mirror.initializeMirrorJournal(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.Exec(`CREATE TRIGGER fail_cache_update BEFORE UPDATE ON zipcodes BEGIN SELECT RAISE(ABORT, 'injected cache update failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.Exec(`CREATE TRIGGER fail_cache_invalidation BEFORE DELETE ON zipcodes BEGIN SELECT RAISE(ABORT, 'injected cache invalidation failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.Exec(`CREATE TRIGGER fail_dirty_state BEFORE UPDATE OF dirty ON mirror_control WHEN NEW.dirty=1 BEGIN SELECT RAISE(ABORT, 'injected dirty state persistence failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	mirror.applyCacheWrites(context.Background(), []cacheStatement{{query: `UPDATE zipcodes SET city=? WHERE zip_code=?`, args: []any{"Remote City", 90210}}})
+	if !mirror.cacheDirty {
+		t.Fatal("failed cache invalidation did not mark the mirror dirty")
+	}
+	if dirty, err := mirrorDirtyMarker(dirtyMarkerPath); err != nil || !dirty {
+		t.Fatalf("durable dirty marker present=%v error=%v", dirty, err)
+	}
+	if err := cache.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	restartedCache, err := sql.Open("sqlite", sqliteDSN(cachePath, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := restartedCache.Close(); err != nil {
+			t.Errorf("close restarted cache: %v", err)
+		}
+	}()
+	restartedCache.SetMaxOpenConns(1)
+	restarted := &instrumentedSQLDB{DB: restartedCache, cacheDB: restartedCache, cacheWriteDB: restartedCache}
+	restarted.cacheDirtyMarkerPath = dirtyMarkerPath
+	if err := restarted.initializeMirrorJournal(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.loadMirrorState(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !restarted.cacheDirty {
+		t.Fatal("restart did not restore the durable dirty state")
+	}
+	remote, err := sql.Open("sqlite", sqliteDSN(filepath.Join(t.TempDir(), "remote.db"), false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := remote.Close(); err != nil {
+			t.Errorf("close remote database: %v", err)
+		}
+	}()
+	restarted.DB = remote
+	restarted.cacheSyncedAt = time.Now().UTC()
+	restarted.cacheMaxAge = time.Hour
+	target, _, cached := restarted.cacheReadTarget(context.Background(), `SELECT city FROM zipcodes WHERE zip_code=?`)
+	if cached || target != remote {
+		t.Fatal("dirty mirror was selected for reads after restart")
+	}
+}
+
+func TestCacheDirtyStatePersistenceFailureReportsRuntimeFailure(t *testing.T) {
+	cache, err := sql.Open("sqlite", sqliteDSN(filepath.Join(t.TempDir(), "cache.db"), false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := cache.Close(); err != nil {
+			t.Errorf("close cache database: %v", err)
+		}
+	}()
+	cache.SetMaxOpenConns(1)
+	mirror := &instrumentedSQLDB{DB: cache, cacheDB: cache, cacheWriteDB: cache}
+	if err := mirror.initializeMirrorJournal(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.Exec(`CREATE TRIGGER fail_dirty_state BEFORE UPDATE OF dirty ON mirror_control WHEN NEW.dirty=1 BEGIN SELECT RAISE(ABORT, 'injected dirty state persistence failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	markerDirectory := filepath.Join(t.TempDir(), "not-a-marker-file")
+	if err := os.Mkdir(markerDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mirror.cacheDirtyMarkerPath = markerDirectory
+	runtimeFailure := false
+	mirror.setRuntimeFailureNotifier(func(error) { runtimeFailure = true })
+	mirror.markCacheDirty()
+	if !mirror.cacheDirty {
+		t.Fatal("cache did not remain dirty after both durable marker writes failed")
+	}
+	if !runtimeFailure {
+		t.Fatal("durable dirty-state failure did not report a critical runtime failure")
+	}
+}
+
+func TestCacheDirtyMarkerFailureDoesNotReportRuntimeFailureWhenSQLiteStatePersists(t *testing.T) {
+	cache, err := sql.Open("sqlite", sqliteDSN(filepath.Join(t.TempDir(), "cache.db"), false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := cache.Close(); err != nil {
+			t.Errorf("close cache database: %v", err)
+		}
+	}()
+	cache.SetMaxOpenConns(1)
+	mirror := &instrumentedSQLDB{DB: cache, cacheDB: cache, cacheWriteDB: cache}
+	if err := mirror.initializeMirrorJournal(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	markerPath := filepath.Join(t.TempDir(), "not-a-marker-file")
+	if err := os.Mkdir(markerPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mirror.cacheDirtyMarkerPath = markerPath
+	runtimeFailure := false
+	mirror.setRuntimeFailureNotifier(func(error) { runtimeFailure = true })
+	mirror.markCacheDirty()
+	if !mirror.cacheDirty {
+		t.Fatal("cache did not remain dirty after marker persistence failed")
+	}
+	var dirty int
+	if err := cache.QueryRow(`SELECT dirty FROM mirror_control WHERE id=1`).Scan(&dirty); err != nil {
+		t.Fatal(err)
+	}
+	if dirty != 1 {
+		t.Fatalf("durable SQLite dirty state = %d, want 1", dirty)
+	}
+	if runtimeFailure {
+		t.Fatal("runtime failure was reported even though SQLite persisted the dirty state")
 	}
 }
 
@@ -308,11 +471,31 @@ func TestRemoteSQLiteCacheReconcilesAndSupportsOfflineReads(t *testing.T) {
 	if _, err := remoteSQL.Exec(`DELETE FROM srv_security_reports WHERE tracking_id='sec_cache_2'`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := remoteSQL.Exec(`UPDATE srv_security_reports SET status='closed',updated_at='2026-01-15T00:00:00Z' WHERE tracking_id='sec_cache_1'`); err != nil {
+		t.Fatal(err)
+	}
+	remoteDB.conn.cacheMu.Lock()
+	remoteDB.conn.cacheDirty = true
+	remoteDB.conn.cacheDirtyGeneration++
+	if err := writeMirrorDirtyMarker(remoteDB.conn.cacheDirtyMarkerPath); err != nil {
+		remoteDB.conn.cacheMu.Unlock()
+		t.Fatal(err)
+	}
+	remoteDB.conn.cacheMu.Unlock()
+	if _, err := remoteDB.conn.cacheWriteDB.Exec(`UPDATE mirror_control SET dirty=1 WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
 	if err := remoteDB.conn.syncCache(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if err := remoteDB.conn.cacheDB.QueryRow(`SELECT COUNT(*) FROM security_reports`).Scan(&cachedReports); err != nil || cachedReports != 1 {
 		t.Fatalf("reconciled cached report count=%d error=%v", cachedReports, err)
+	}
+	if err := remoteDB.conn.cacheDB.QueryRow(`SELECT status FROM security_reports WHERE tracking_id='sec_cache_1'`).Scan(&cachedStatus); err != nil || cachedStatus != "closed" {
+		t.Fatalf("dirty full sync cached status=%q error=%v, want remote value closed below the prior watermark", cachedStatus, err)
+	}
+	if dirty, err := mirrorDirtyMarker(remoteDB.conn.cacheDirtyMarkerPath); err != nil || dirty {
+		t.Fatalf("dirty marker after committed full sync present=%v error=%v", dirty, err)
 	}
 	snapshotPath := filepath.Join(t.TempDir(), "cache-snapshot.db")
 	if err := remoteDB.SnapshotCacheTo(context.Background(), snapshotPath); err != nil {

@@ -13,12 +13,14 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/apimgr/zipcodes/src/common/i18n"
+	"github.com/apimgr/zipcodes/src/common/templateversion"
 	"github.com/apimgr/zipcodes/src/logging"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "github.com/microsoft/go-mssqldb"
@@ -119,20 +121,19 @@ func (z *Zipcode) GetLongitudeString() string {
 
 // DB holds the database connection
 type DB struct {
-	conn                          *instrumentedSQLDB
-	auditOutboxMu                 sync.Mutex
-	rateTable                     string
-	legacyTokenIDs                bool
-	schedulerHistoryTextID        bool
-	schedulerHistoryHasName       bool
-	schedulerHistoryErrorRequired bool
-	hotMu                         sync.Mutex
-	hotTokens                     map[string]int64
-	hotRates                      map[string]RateLimitCounter
-	hotStop                       chan struct{}
-	hotDone                       chan struct{}
-	closeOnce                     sync.Once
-	closeErr                      error
+	conn                  *instrumentedSQLDB
+	databaseExisted       bool
+	templateReset         bool
+	templateResetRecorded string
+	auditOutboxMu         sync.Mutex
+	rateTable             string
+	hotMu                 sync.Mutex
+	hotTokens             map[string]int64
+	hotRates              map[string]RateLimitCounter
+	hotStop               chan struct{}
+	hotDone               chan struct{}
+	closeOnce             sync.Once
+	closeErr              error
 }
 
 // Initialize creates and initializes the database
@@ -151,9 +152,13 @@ func InitializeWithPool(dbPath string, maxOpen, maxIdle int, maxLifetime, maxIdl
 			return nil, fmt.Errorf("SQLite file URL requires a path")
 		}
 	}
+	databaseExisted := false
 	if dbPath != ":memory:" {
 		if err := validateDatabaseFilesystem(dbPath); err != nil {
 			return nil, err
+		}
+		if info, err := os.Stat(dbPath); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			databaseExisted = true
 		}
 	}
 	if maxOpen <= 0 {
@@ -201,7 +206,7 @@ func InitializeWithPool(dbPath string, maxOpen, maxIdle int, maxLifetime, maxIdl
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("set SQLite synchronous mode: %w", err)
 	}
-	db := &DB{conn: &instrumentedSQLDB{DB: readDB, writeDB: writeDB}, rateTable: "rate_limits", hotTokens: make(map[string]int64), hotRates: make(map[string]RateLimitCounter), hotStop: make(chan struct{}), hotDone: make(chan struct{})}
+	db := &DB{conn: &instrumentedSQLDB{DB: readDB, writeDB: writeDB}, databaseExisted: databaseExisted, rateTable: "rate_limits", hotTokens: make(map[string]int64), hotRates: make(map[string]RateLimitCounter), hotStop: make(chan struct{}), hotDone: make(chan struct{})}
 
 	// Create schema
 	if err := db.createSchema(); err != nil {
@@ -722,6 +727,9 @@ func sqliteDSN(path string, readOnly bool) string {
 
 // createSchema creates the database tables
 func (db *DB) createSchema() error {
+	if err := db.resetDatabaseForTemplateVersion(templateversion.Current); err != nil {
+		return err
+	}
 	schema := `
 	CREATE TABLE IF NOT EXISTS dataset_metadata (
 		key TEXT PRIMARY KEY,
@@ -940,13 +948,11 @@ func (db *DB) createSchema() error {
 	ctx, cancel := context.WithTimeout(context.Background(), migrationDatabaseOperationTimeout)
 	defer cancel()
 	ctx = withDatabaseQueryTimeout(ctx, migrationDatabaseOperationTimeout)
-	if err := db.migrateRateLimitSchema(ctx); err != nil {
-		return err
-	}
 	if db.rateTable == "" {
 		db.rateTable = "rate_limits"
 	}
-	for _, statement := range strings.Split(schema, ";") {
+	statements, indexes := splitSchemaIndexes(schema)
+	for _, statement := range statements {
 		statement = strings.TrimSpace(statement)
 		if statement == "" {
 			continue
@@ -957,20 +963,18 @@ func (db *DB) createSchema() error {
 			}
 			return schemaMigrationError(statement, err)
 		}
-		if db.conn.mysql && strings.HasPrefix(strings.ToUpper(statement), "CREATE TABLE IF NOT EXISTS API_TOKENS") {
-			if err := db.ensureMySQLAPITokenIndexColumns(ctx); err != nil {
-				return fmt.Errorf("add MySQL API token index columns: %w", err)
-			}
+	}
+	if db.conn.mysql {
+		if err := db.ensureMySQLAPITokenIndexColumns(ctx); err != nil {
+			return fmt.Errorf("add MySQL API token index columns: %w", err)
 		}
-		if db.conn.mysql && strings.HasPrefix(strings.ToUpper(statement), "CREATE TABLE IF NOT EXISTS ZIPCODES") {
-			if err := db.ensureMySQLZipcodeIndexColumns(ctx); err != nil {
-				return fmt.Errorf("add MySQL ZIP index columns: %w", err)
-			}
+		if err := db.ensureMySQLZipcodeIndexColumns(ctx); err != nil {
+			return fmt.Errorf("add MySQL ZIP index columns: %w", err)
 		}
-		if db.conn.mssql && strings.HasPrefix(strings.ToUpper(statement), "CREATE TABLE IF NOT EXISTS ZIPCODES") {
-			if err := db.ensureMSSQLZipcodeIndexColumns(ctx); err != nil {
-				return fmt.Errorf("add SQL Server ZIP index columns: %w", err)
-			}
+	}
+	if db.conn.mssql {
+		if err := db.ensureMSSQLZipcodeIndexColumns(ctx); err != nil {
+			return fmt.Errorf("add SQL Server ZIP index columns: %w", err)
 		}
 	}
 	if err := db.ensureRateLimitBucketColumns(ctx); err != nil {
@@ -978,20 +982,6 @@ func (db *DB) createSchema() error {
 	}
 	if err := db.ensureRateLimitIdentityColumns(ctx); err != nil {
 		return fmt.Errorf("migrate rate-limit identity columns: %w", err)
-	}
-	if _, err := db.conn.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_rate_limit_identity_key ON `+db.rateLimitTable()+`(identity_key)`); err != nil {
-		if !db.conn.mysql || !mysqlDuplicateIndex(err) {
-			return fmt.Errorf("create rate-limit identity index: %w", err)
-		}
-	}
-	rateIndex := "idx_rate_limits_window"
-	if db.rateTable == "rate_limit_counters" {
-		rateIndex = "idx_rate_limit_counters_window"
-	}
-	if _, err := db.conn.ExecContext(ctx, fmt.Sprintf(`CREATE INDEX IF NOT EXISTS %s ON %s(window_start)`, rateIndex, db.rateTable)); err != nil {
-		if !db.conn.mysql || !mysqlDuplicateIndex(err) {
-			return fmt.Errorf("create rate-limit window index: %w", err)
-		}
 	}
 	for _, statement := range []string{
 		`ALTER TABLE zipcodes ADD COLUMN state_full TEXT NOT NULL DEFAULT ''`,
@@ -1004,13 +994,47 @@ func (db *DB) createSchema() error {
 			return schemaMigrationError(statement, err)
 		}
 	}
-	if err := db.migrateAPITokenIDs(ctx); err != nil {
+	if err := db.ensureSecurityReportIDWindow(ctx); err != nil {
 		return err
 	}
-	if err := db.migrateAPITokenScopes(ctx); err != nil {
-		return err
+	rateIndex := "idx_rate_limits_window"
+	indexes = append(indexes,
+		`CREATE INDEX IF NOT EXISTS idx_rate_limit_identity_key ON `+db.rateLimitTable()+`(identity_key)`,
+		fmt.Sprintf(`CREATE INDEX IF NOT EXISTS %s ON %s(window_start)`, rateIndex, db.rateTable),
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_scheduler_tasks_id ON scheduler_tasks(id)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_scheduler_history_id ON scheduler_history(id)`,
+		`CREATE INDEX IF NOT EXISTS idx_scheduler_history_task ON scheduler_history(task_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_scheduler_history_started ON scheduler_history(started_at)`,
+	)
+	for _, statement := range indexes {
+		statement = strings.TrimSpace(statement)
+		if statement == "" {
+			continue
+		}
+		if _, err := db.conn.ExecContext(ctx, statement); err != nil {
+			if db.conn.mysql && mysqlDuplicateIndex(err) {
+				continue
+			}
+			return schemaMigrationError(statement, err)
+		}
 	}
-	return db.migrateSchedulerTables(ctx)
+	return db.recordTemplateVersionIfMissing(templateversion.Current)
+}
+
+func splitSchemaIndexes(schema string) (statements, indexes []string) {
+	for _, statement := range strings.Split(schema, ";") {
+		trimmed := strings.TrimSpace(statement)
+		if trimmed == "" {
+			continue
+		}
+		upper := strings.ToUpper(trimmed)
+		if strings.HasPrefix(upper, "CREATE INDEX ") || strings.HasPrefix(upper, "CREATE UNIQUE INDEX ") {
+			indexes = append(indexes, statement)
+			continue
+		}
+		statements = append(statements, statement)
+	}
+	return statements, indexes
 }
 
 func (db *DB) ensureMySQLAPITokenIndexColumns(ctx context.Context) error {
@@ -1024,7 +1048,7 @@ func (db *DB) ensureMySQLAPITokenIndexColumns(ctx context.Context) error {
 			return err
 		}
 	}
-	return nil
+	return db.recordTemplateVersionIfMissing(templateversion.Current)
 }
 
 func (db *DB) ensureMySQLZipcodeIndexColumns(ctx context.Context) error {
@@ -1079,7 +1103,7 @@ func schemaMigrationError(statement string, err error) error {
 			if index < len(fields) {
 				table = fields[index]
 			}
-		case command == "CREATE" && object == "INDEX":
+		case command == "CREATE" && (object == "INDEX" || object == "UNIQUE"):
 			for index, field := range fields {
 				if strings.EqualFold(field, "ON") && index+1 < len(fields) {
 					table = fields[index+1]
@@ -1093,325 +1117,6 @@ func schemaMigrationError(statement string, err error) error {
 	}
 	table = strings.Trim(table, "`\"'[](),")
 	return fmt.Errorf("database schema migration failed for table %s, statement %q: %w", table, strings.TrimSpace(statement), err)
-}
-
-func (db *DB) migrateSchedulerTables(ctx context.Context) error {
-	readColumns := func(table string) (map[string]bool, error) {
-		rows, err := db.conn.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = rows.Close() }()
-		columns := make(map[string]bool)
-		for rows.Next() {
-			var cid, notNull, primary int
-			var name, typ string
-			var defaultValue any
-			if err := rows.Scan(&cid, &name, &typ, &notNull, &defaultValue, &primary); err != nil {
-				return nil, err
-			}
-			columns[name] = true
-		}
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
-		return columns, nil
-	}
-	addColumn := func(table string, columns map[string]bool, name, definition string) error {
-		if columns[name] {
-			return nil
-		}
-		if _, err := db.conn.ExecContext(ctx, `ALTER TABLE `+table+` ADD COLUMN `+name+` `+definition); err != nil {
-			return fmt.Errorf("add %s.%s: %w", table, name, err)
-		}
-		columns[name] = true
-		return nil
-	}
-	renameColumn := func(table string, columns map[string]bool, oldName, newName string) error {
-		if columns[oldName] && !columns[newName] {
-			statement := `ALTER TABLE ` + table + ` RENAME COLUMN ` + oldName + ` TO ` + newName
-			if db.conn.mssql {
-				statement = `EXEC sp_rename N'dbo.` + databaseObjectName(table, true) + "." + oldName + `', N'` + newName + `', 'COLUMN'`
-			}
-			if _, err := db.conn.ExecContext(ctx, statement); err != nil {
-				return fmt.Errorf("rename %s.%s to %s: %w", table, oldName, newName, err)
-			}
-			delete(columns, oldName)
-			columns[newName] = true
-		}
-		return nil
-	}
-
-	columns, err := readColumns("scheduler_tasks")
-	if err != nil {
-		return err
-	}
-	for _, rename := range [][2]string{{"task_id", "id"}, {"task_name", "name"}} {
-		if err := renameColumn("scheduler_tasks", columns, rename[0], rename[1]); err != nil {
-			return err
-		}
-	}
-	for _, column := range []struct{ name, definition string }{
-		{"id", "TEXT"},
-		{"name", "TEXT NOT NULL DEFAULT ''"},
-		{"enabled", "INTEGER NOT NULL DEFAULT 1"},
-		{"schedule", "TEXT NOT NULL DEFAULT '@every 24h'"},
-		{"last_run", "INTEGER"},
-		{"next_run", "INTEGER"},
-		{"last_status", "TEXT"},
-		{"last_error", "TEXT"},
-		{"run_count", "INTEGER NOT NULL DEFAULT 0"},
-		{"fail_count", "INTEGER NOT NULL DEFAULT 0"},
-		{"locked_by", "TEXT"},
-		{"locked_at", "INTEGER"},
-	} {
-		if err := addColumn("scheduler_tasks", columns, column.name, column.definition); err != nil {
-			return err
-		}
-	}
-	if columns["interval_seconds"] {
-		if _, err := db.conn.ExecContext(ctx, `UPDATE scheduler_tasks SET schedule='@every ' || interval_seconds || 's' WHERE schedule='' AND interval_seconds > 0`); err != nil {
-			return fmt.Errorf("preserve legacy scheduler interval: %w", err)
-		}
-	}
-	if _, err := db.conn.ExecContext(ctx, `UPDATE scheduler_tasks SET id=name WHERE id IS NULL OR id=''`); err != nil {
-		return fmt.Errorf("populate canonical scheduler task ids: %w", err)
-	}
-	if _, err := db.conn.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_scheduler_tasks_id ON scheduler_tasks(id)`); err != nil {
-		return fmt.Errorf("index scheduler task ids: %w", err)
-	}
-
-	historyColumns, err := readColumns("scheduler_history")
-	if err != nil {
-		return err
-	}
-	db.schedulerHistoryHasName = historyColumns["name"]
-	historyIDRows, err := db.conn.QueryContext(ctx, `PRAGMA table_info(scheduler_history)`)
-	if err != nil {
-		return err
-	}
-	for historyIDRows.Next() {
-		var position, notNull, primaryKey int
-		var name, columnType string
-		var defaultValue any
-		if err := historyIDRows.Scan(&position, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
-			_ = historyIDRows.Close()
-			return err
-		}
-		if name == "id" && primaryKey != 0 && (strings.EqualFold(columnType, "TEXT") || db.conn.mysql && strings.EqualFold(columnType, "varchar") || db.conn.mssql && strings.EqualFold(columnType, "nvarchar")) {
-			db.schedulerHistoryTextID = true
-		}
-		if name == "error" && notNull != 0 {
-			db.schedulerHistoryErrorRequired = true
-		}
-	}
-	if err := historyIDRows.Err(); err != nil {
-		_ = historyIDRows.Close()
-		return err
-	}
-	if err := historyIDRows.Close(); err != nil {
-		return err
-	}
-	if err := renameColumn("scheduler_history", historyColumns, "ran_at", "started_at"); err != nil {
-		return err
-	}
-	for _, column := range []struct{ name, definition string }{
-		{"id", "INTEGER"},
-		{"task_id", "TEXT NOT NULL DEFAULT ''"},
-		{"started_at", "INTEGER NOT NULL DEFAULT 0"},
-		{"finished_at", "INTEGER"},
-		{"status", "TEXT NOT NULL DEFAULT 'interrupted'"},
-		{"error", "TEXT"},
-		{"duration_ms", "INTEGER"},
-	} {
-		if db.conn.mssql && column.name == "id" {
-			column.definition = "BIGINT IDENTITY(1,1)"
-		}
-		if err := addColumn("scheduler_history", historyColumns, column.name, column.definition); err != nil {
-			return err
-		}
-	}
-	if db.conn.postgres {
-		query := `WITH missing AS (SELECT ctid, row_number() OVER (ORDER BY started_at, task_id) + (SELECT COALESCE(MAX(id), 0) FROM scheduler_history) AS generated_id FROM scheduler_history WHERE id IS NULL) UPDATE scheduler_history AS history SET id=missing.generated_id FROM missing WHERE history.ctid=missing.ctid`
-		if db.schedulerHistoryTextID {
-			query = `UPDATE scheduler_history SET id='legacy-' || md5(ctid::text || clock_timestamp()::text) WHERE id IS NULL OR id=''`
-		}
-		if _, err := db.conn.ExecContext(ctx, query); err != nil {
-			return fmt.Errorf("populate scheduler history ids: %w", err)
-		}
-	} else if db.conn.mysql {
-		if db.schedulerHistoryTextID {
-			if _, err := db.conn.ExecContext(ctx, `UPDATE scheduler_history SET id=CONCAT('legacy-', UUID()) WHERE id IS NULL OR id=''`); err != nil {
-				return fmt.Errorf("populate scheduler history ids: %w", err)
-			}
-		}
-	} else if db.conn.mssql {
-		if db.schedulerHistoryTextID {
-			if _, err := db.conn.ExecContext(ctx, `UPDATE scheduler_history SET id=CONCAT('legacy-', CONVERT(varchar(36), NEWID())) WHERE id IS NULL OR id=''`); err != nil {
-				return fmt.Errorf("populate scheduler history ids: %w", err)
-			}
-		}
-	} else if _, err := db.conn.ExecContext(ctx, `UPDATE scheduler_history SET id=rowid WHERE id IS NULL`); err != nil {
-		return fmt.Errorf("populate scheduler history ids: %w", err)
-	}
-	if historyColumns["name"] {
-		if _, err := db.conn.ExecContext(ctx, `UPDATE scheduler_history SET task_id=name WHERE task_id=''`); err != nil {
-			return fmt.Errorf("preserve legacy scheduler history task names: %w", err)
-		}
-	}
-	if _, err := db.conn.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_scheduler_history_id ON scheduler_history(id)`); err != nil {
-		return fmt.Errorf("index scheduler history ids: %w", err)
-	}
-	if _, err := db.conn.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_scheduler_history_task ON scheduler_history(task_id)`); err != nil {
-		return err
-	}
-	_, err = db.conn.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_scheduler_history_started ON scheduler_history(started_at)`)
-	return err
-}
-
-// migrateAPITokenIDs preserves legacy integer keys and adds opaque public UUIDs.
-func (db *DB) migrateAPITokenIDs(ctx context.Context) error {
-	rows, err := db.conn.QueryContext(ctx, `PRAGMA table_info(api_tokens)`)
-	if err != nil {
-		return err
-	}
-	idType := ""
-	idIsPrimaryKey := false
-	for rows.Next() {
-		var position, notNull, primaryKey int
-		var name, columnType string
-		var defaultValue any
-		if err := rows.Scan(&position, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		if name == "id" {
-			idType = strings.ToUpper(columnType)
-			idIsPrimaryKey = primaryKey != 0
-		}
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if idType == "TEXT" || (db.conn.mysql || db.conn.mssql) && idType == "VARCHAR" {
-		return nil
-	}
-	if idType == "" {
-		return fmt.Errorf("api_tokens schema has no id column")
-	}
-	if !strings.Contains(idType, "INT") || !idIsPrimaryKey {
-		return fmt.Errorf("api_tokens id must be TEXT or an integer primary key, got %q", idType)
-	}
-	columns, err := db.conn.QueryContext(ctx, `PRAGMA table_info(api_tokens)`)
-	if err != nil {
-		return err
-	}
-	hasPublicID := false
-	for columns.Next() {
-		var position, notNull, primaryKey int
-		var name, columnType string
-		var defaultValue any
-		if err := columns.Scan(&position, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
-			_ = columns.Close()
-			return err
-		}
-		hasPublicID = hasPublicID || name == "public_id"
-	}
-	if err := columns.Err(); err != nil {
-		_ = columns.Close()
-		return err
-	}
-	if err := columns.Close(); err != nil {
-		return err
-	}
-	if !hasPublicID {
-		if _, err := db.conn.ExecContext(ctx, `ALTER TABLE api_tokens ADD COLUMN public_id TEXT`); err != nil {
-			return fmt.Errorf("add api_tokens.public_id: %w", err)
-		}
-	}
-	db.legacyTokenIDs = true
-	rows, err = db.conn.QueryContext(ctx, `SELECT id FROM api_tokens WHERE public_id IS NULL OR public_id='' ORDER BY id`)
-	if err != nil {
-		return fmt.Errorf("read legacy token identifiers: %w", err)
-	}
-	type publicIDAssignment struct {
-		internalID int64
-		publicID   string
-	}
-	assignments := make([]publicIDAssignment, 0)
-	for rows.Next() {
-		var internalID int64
-		if err := rows.Scan(&internalID); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("read legacy token key: %w", err)
-		}
-		publicID, err := NewAPITokenID()
-		if err != nil {
-			_ = rows.Close()
-			return err
-		}
-		assignments = append(assignments, publicIDAssignment{internalID: internalID, publicID: publicID})
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return fmt.Errorf("read legacy token keys: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if err := db.conn.Transaction(ctx, 5*time.Minute, func(tx *instrumentedTx) error {
-		for _, assignment := range assignments {
-			if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET public_id=? WHERE id=? AND (public_id IS NULL OR public_id='')`, assignment.publicID, assignment.internalID); err != nil {
-				return fmt.Errorf("assign public token identifier: %w", err)
-			}
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	if _, err := db.conn.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_api_tokens_public_id ON api_tokens(public_id)`); err != nil {
-		return fmt.Errorf("index api_tokens.public_id: %w", err)
-	}
-	return nil
-}
-
-func (db *DB) migrateAPITokenScopes(ctx context.Context) error {
-	rows, err := db.conn.QueryContext(ctx, `PRAGMA table_info(api_tokens)`)
-	if err != nil {
-		return err
-	}
-	hasScope := false
-	for rows.Next() {
-		var position, notNull, primaryKey int
-		var name, columnType string
-		var defaultValue any
-		if err := rows.Scan(&position, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		hasScope = hasScope || name == "scope"
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if !hasScope {
-		if _, err := db.conn.ExecContext(ctx, `ALTER TABLE api_tokens ADD COLUMN scope TEXT NOT NULL DEFAULT 'read-write' CHECK (scope IN ('read', 'read-write', 'global'))`); err != nil {
-			return err
-		}
-	}
-	if _, err := db.conn.ExecContext(ctx, `UPDATE api_tokens SET scope='global' WHERE kind='primary' AND (scope IS NULL OR scope<>'global')`); err != nil {
-		return err
-	}
-	_, err = db.conn.ExecContext(ctx, `UPDATE api_tokens SET scope='read-write' WHERE kind='linked' AND (scope IS NULL OR scope NOT IN ('read','read-write'))`)
-	return err
 }
 
 // LoadFromJSON loads zipcode data from embedded JSON bytes
@@ -1760,6 +1465,13 @@ func (db *DB) SetRuntimeFailureNotifier(notify func(error)) {
 	}
 }
 
+// ReportIntegrityFailure enters runtime maintenance after a scheduled integrity check fails.
+func (db *DB) ReportIntegrityFailure(err error) {
+	if db != nil && db.conn != nil {
+		db.conn.reportIntegrityFailure(err)
+	}
+}
+
 // ProbeWrite checks that the configured database can commit a durable write probe.
 func (db *DB) ProbeWrite(ctx context.Context) error {
 	if ctx == nil {
@@ -2065,31 +1777,7 @@ func interruptScheduledHistoryTx(ctx context.Context, tx *instrumentedTx, name s
 }
 
 func (db *DB) insertScheduledHistory(ctx context.Context, tx *instrumentedTx, taskID string, startedAt time.Time, finishedAt *time.Time, status string, message string, durationMS int64) error {
-	var errorValue = nullableString(message)
-	if message == "" && db.schedulerHistoryErrorRequired {
-		errorValue = ""
-	}
-	if db.schedulerHistoryTextID && db.schedulerHistoryHasName {
-		id, err := NewAPITokenID()
-		if err != nil {
-			return fmt.Errorf("generate scheduler history ID: %w", err)
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO scheduler_history(id,name,task_id,started_at,finished_at,status,error,duration_ms) VALUES(?,?,?,?,?,?,?,?)`, id, taskID, taskID, startedAt.Unix(), nullableTimeUnix(finishedAt), status, errorValue, durationMS)
-		return err
-	}
-	if db.schedulerHistoryTextID {
-		id, err := NewAPITokenID()
-		if err != nil {
-			return fmt.Errorf("generate scheduler history ID: %w", err)
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO scheduler_history(id,task_id,started_at,finished_at,status,error,duration_ms) VALUES(?,?,?,?,?,?,?)`, id, taskID, startedAt.Unix(), nullableTimeUnix(finishedAt), status, errorValue, durationMS)
-		return err
-	}
-	if db.schedulerHistoryHasName {
-		_, err := tx.ExecContext(ctx, `INSERT INTO scheduler_history(name,task_id,started_at,finished_at,status,error,duration_ms) VALUES(?,?,?,?,?,?,?)`, taskID, taskID, startedAt.Unix(), nullableTimeUnix(finishedAt), status, errorValue, durationMS)
-		return err
-	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO scheduler_history(task_id,started_at,finished_at,status,error,duration_ms) VALUES(?,?,?,?,?,?)`, taskID, startedAt.Unix(), nullableTimeUnix(finishedAt), status, errorValue, durationMS)
+	_, err := tx.ExecContext(ctx, `INSERT INTO scheduler_history(task_id,started_at,finished_at,status,error,duration_ms) VALUES(?,?,?,?,?,?)`, taskID, startedAt.Unix(), nullableTimeUnix(finishedAt), status, nullableString(message), durationMS)
 	return err
 }
 
@@ -2361,6 +2049,43 @@ func (db *DB) RecordScheduledTaskRunContext(parent context.Context, name string,
 		return nil
 	}
 	return db.FlushAuditOutbox(ctx)
+}
+
+// RecordSkippedScheduledTaskOccurrenceContext persists a due occurrence that
+// could not start because the same task was still running.
+func (db *DB) RecordSkippedScheduledTaskOccurrenceContext(parent context.Context, name string, scheduled time.Time) error {
+	if strings.TrimSpace(name) == "" {
+		return fmt.Errorf("scheduled task name is required")
+	}
+	if scheduled.IsZero() {
+		return fmt.Errorf("scheduled occurrence time is required")
+	}
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	return db.Transaction(ctx, 5*time.Second, func(tx *instrumentedTx) error {
+		var exists int
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM scheduler_tasks WHERE id=?`, name).Scan(&exists); err != nil {
+			if err == sql.ErrNoRows {
+				return fmt.Errorf("scheduled task %q is not persisted", name)
+			}
+			return err
+		}
+		var recorded int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM scheduler_history WHERE task_id=? AND started_at=? AND status='skipped'`, name, scheduled.Unix()).Scan(&recorded); err != nil {
+			return err
+		}
+		if recorded > 0 {
+			return nil
+		}
+		if err := db.insertScheduledHistory(ctx, tx, name, scheduled, &scheduled, "skipped", "", 0); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM scheduler_history WHERE id IN (SELECT id FROM (SELECT id,ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY started_at DESC,id DESC) AS run_rank FROM scheduler_history) WHERE run_rank>100)`)
+		return err
+	})
 }
 
 // CompleteScheduledTaskRun closes an open run and releases its lock only for its owner.

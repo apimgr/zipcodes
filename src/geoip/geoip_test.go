@@ -3,6 +3,8 @@ package geoip
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -83,6 +85,12 @@ func TestGeoIPDatabaseHealthRegistry(t *testing.T) {
 	if got := DatabaseHealth(); got["geoip_city_ipv4"] != "ok" || got["geoip_city_ipv6"] != "ok" || got["geoip_country"] != "degraded" || got["geoip_asn"] != "ok" {
 		t.Fatalf("independent health after country update failure = %#v", got)
 	}
+	if err := os.WriteFile(filepath.Join(directory, "country.update_failed"), []byte("error\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := DatabaseHealth(); got["geoip_city_ipv4"] != "ok" || got["geoip_city_ipv6"] != "ok" || got["geoip_country"] != "error" || got["geoip_asn"] != "ok" {
+		t.Fatalf("permanent country source failure health = %#v", got)
+	}
 	if err := os.Remove(filepath.Join(directory, "country.update_failed")); err != nil {
 		t.Fatal(err)
 	}
@@ -103,6 +111,162 @@ func TestGeoIPDatabaseHealthRegistry(t *testing.T) {
 	instanceMu.Unlock()
 	if got := DatabaseHealth(); got["geoip_asn"] != "degraded" {
 		t.Fatalf("health with missing database file = %#v", got)
+	}
+}
+
+func TestGeoIPFailureHealthStatusClassifiesPermanentSourceFailures(t *testing.T) {
+	for _, test := range []struct {
+		status int
+		want   string
+	}{
+		{http.StatusNotFound, "error"},
+		{http.StatusGone, "error"},
+		{http.StatusUnauthorized, "error"},
+		{http.StatusForbidden, "error"},
+		{http.StatusMethodNotAllowed, "error"},
+		{http.StatusTooManyRequests, "degraded"},
+		{http.StatusInternalServerError, "degraded"},
+	} {
+		err := fmt.Errorf("wrapped: %w", geoIPHTTPStatusError{status: test.status})
+		if got := geoIPFailureHealthStatus(err); got != test.want {
+			t.Errorf("geoIPFailureHealthStatus(%d) = %q, want %q", test.status, got, test.want)
+		}
+	}
+	if got := geoIPFailureHealthStatus(errors.New("network timeout")); got != "degraded" {
+		t.Fatalf("transient source failure health = %q, want degraded", got)
+	}
+}
+
+func TestGeoIPMarkerWriteFailureRollsBackExistingDatabaseAndMarkers(t *testing.T) {
+	directory := t.TempDir()
+	databasePath := filepath.Join(directory, "user-country.mmdb")
+	lastUpdatedPath := filepath.Join(directory, "country.last_updated")
+	if err := os.WriteFile(databasePath, []byte("old database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lastUpdatedPath, []byte("2026-12-01T00:00:00Z\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	markerErr := errors.New("marker write failed")
+	err := updateGeoIPDatabase(
+		context.Background(), "unused", databasePath, directory, "country",
+		func(_ context.Context, _, destination string) error {
+			return os.WriteFile(destination, []byte("new database"), 0o600)
+		},
+		func(string, string, time.Time) error { return markerErr },
+		writeGeoIPUpdateFailure,
+		clearGeoIPUpdateFailure,
+	)
+	if !errors.Is(err, markerErr) {
+		t.Fatalf("update error = %v, want marker write error", err)
+	}
+	assertFileContents(t, databasePath, "old database")
+	assertFileContents(t, lastUpdatedPath, "2026-12-01T00:00:00Z\n")
+	assertFileContents(t, filepath.Join(directory, "country.update_failed"), "degraded\n")
+}
+
+func TestGeoIPMarkerWriteFailureRemovesFirstLoadedDatabase(t *testing.T) {
+	directory := t.TempDir()
+	databasePath := filepath.Join(directory, "user-country.mmdb")
+	lastUpdatedPath := filepath.Join(directory, "country.last_updated")
+	markerErr := errors.New("marker write failed")
+	err := updateGeoIPDatabase(
+		context.Background(), "unused", databasePath, directory, "country",
+		func(_ context.Context, _, destination string) error {
+			return os.WriteFile(destination, []byte("new database"), 0o600)
+		},
+		func(string, string, time.Time) error { return markerErr },
+		writeGeoIPUpdateFailure,
+		clearGeoIPUpdateFailure,
+	)
+	if !errors.Is(err, markerErr) {
+		t.Fatalf("update error = %v, want marker write error", err)
+	}
+	for _, path := range []string{databasePath, lastUpdatedPath} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("first-load rollback left %s: stat error %v", filepath.Base(path), err)
+		}
+	}
+	assertFileContents(t, filepath.Join(directory, "country.update_failed"), "degraded\n")
+}
+
+func TestGeoIPSnapshotCleanupReportsRemovalFailure(t *testing.T) {
+	directory := t.TempDir()
+	backup := filepath.Join(directory, "rollback")
+	if err := os.Mkdir(backup, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(backup, "retained"), []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := (geoIPStateSnapshot{{backup: backup}}).cleanup()
+	if err == nil || !strings.Contains(err.Error(), "remove GeoIP rollback snapshot") {
+		t.Fatalf("cleanup error = %v, want a reported snapshot removal failure", err)
+	}
+}
+
+func TestGeoIPSnapshotFailureCleansEarlierSnapshots(t *testing.T) {
+	directory := t.TempDir()
+	first := filepath.Join(directory, "country.mmdb")
+	second := filepath.Join(directory, "not-a-file")
+	if err := os.WriteFile(first, []byte("database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(second, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := snapshotGeoIPFiles(first, second); err == nil {
+		t.Fatal("snapshotGeoIPFiles accepted a directory as a database file")
+	}
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".geoip-rollback-") {
+			t.Fatalf("partial snapshot was not cleaned: %q", entry.Name())
+		}
+	}
+}
+
+func TestGeoIPPermanentSourceFailureWithoutLiveDatabaseStaysDegraded(t *testing.T) {
+	instanceMu.Lock()
+	previous := instance
+	instance = nil
+	instanceMu.Unlock()
+	t.Cleanup(func() {
+		instanceMu.Lock()
+		instance = previous
+		instanceMu.Unlock()
+	})
+	directory := t.TempDir()
+	databasePath := filepath.Join(directory, "user-country.mmdb")
+	if err := os.WriteFile(filepath.Join(directory, "country.update_failed"), []byte("error\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Initialize("", "", databasePath, ""); err == nil {
+		t.Fatal("Initialize accepted an unavailable country database")
+	}
+	registry := health.NewRegistry()
+	if err := RegisterHealthChecks(registry); err != nil {
+		t.Fatal(err)
+	}
+	results := registry.Results()
+	if len(results) != 4 || results[2].Key != "geoip_country" || results[2].Status != "degraded" {
+		t.Fatalf("country health without a live database = %#v, want degraded", results)
+	}
+}
+
+func assertFileContents(t *testing.T, path, want string) {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", filepath.Base(path), err)
+	}
+	if string(got) != want {
+		t.Fatalf("%s = %q, want %q", filepath.Base(path), got, want)
 	}
 }
 

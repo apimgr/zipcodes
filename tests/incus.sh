@@ -157,7 +157,24 @@ __restart_service() {
   return 1
 }
 health() { curl -q -LSsf --max-time 10 -H 'Accept: application/json' "$api/server/healthz"; }
-health_up() { health | jq -e '.status' >/dev/null; }
+overlay_diagnostics() {
+  echo 'Overlay recovery diagnostics:' >&2
+  health | jq '{status, features: .features.tor, check: .checks.tor}' >&2 || true
+  "/usr/local/bin/$project_name" --status >&2 || true
+  if [ "$INIT_MODE" = systemd ]; then
+    journalctl -u "$service_name" -n 80 --no-pager >&2 || true
+  else
+    rc-service "$service_name" status >&2 || true
+    tail -n 80 "/var/log/$service_org/$service_name/error.log" 2>/dev/null | sed -E '/Admin token/ s/:.*/: <redacted>/' >&2 || true
+    tail -n 80 "/var/log/$service_org/$service_name/server.log" 2>/dev/null | sed -E '/Admin token/ s/:.*/: <redacted>/' >&2 || true
+  fi
+  tail -n 120 "/var/log/$service_org/$service_name/tor.log" 2>/dev/null >&2 || true
+}
+core_health_ready() { health | jq -e '.checks.database == "ok" and .checks.cache == "ok" and .checks.disk == "ok" and .checks.scheduler == "ok" and .checks.data_zipcodes == "ok"' >/dev/null; }
+overlay_network_unavailable() {
+  [ "${REQUIRE_OVERLAY:-0}" != 1 ] || return 1
+  ! curl -q -LSsf --max-time 5 https://check.torproject.org/ >/dev/null 2>&1
+}
 server_port() { awk '/^server:/ {s=1; next} /^[^[:space:]#]/ {s=0} s && /^  port:/ {v=$2; gsub(/[^0-9,]/,"",v); sub(/,.*/,"",v); print v; exit}' "/etc/$service_org/$service_name/server.yml"; }
 server_port_ready() { [ -n "$(server_port)" ]; }
 i2p_disabled() { health | jq -e '.features.i2p.enabled == false and .features.i2p.status == "disabled"' >/dev/null; }
@@ -217,9 +234,9 @@ if ! wait_for 30 test -f "$config_file"; then
   fi
   exit 1
 fi
-overlay_test_dir="/etc/$service_org/$service_name/yaml.d"
+overlay_test_dir="/etc/$service_org/$service_name/server.d"
 install -d -o "$service_name" -g "$service_name" -m 0700 "$overlay_test_dir"
-printf 'server:\n  tor:\n    expose: true\n  i2p:\n    expose: true\n' > "$overlay_test_dir/50-overlay-test.yml"
+printf 'tor:\n  publish_address: true\ni2p:\n  publish_address: true\n' > "$overlay_test_dir/50-overlay-test.yml"
 chown "$service_name:$service_name" "$overlay_test_dir/50-overlay-test.yml"
 chmod 0600 "$overlay_test_dir/50-overlay-test.yml"
 check 'server listen port persisted after install' wait_for 180 server_port_ready
@@ -227,17 +244,17 @@ port=$(server_port)
 base=http://127.0.0.1:$port
 api=$base$api_path
 echo "[$INIT_MODE] Testing HTTP routes at $base"
-check 'health responds after install' wait_for 180 health_up
+check 'required core health checks are ready after install' wait_for 180 core_health_ready
 first_pid=$(pid)
 __restart_service
 check 'service active after restart' wait_for 30 active
-check 'health responds after restart' wait_for 60 health_up
+check 'required core health checks are ready after restart' wait_for 60 core_health_ready
 check 'restart changes process id' test "$(pid)" != "$first_pid"
 "$project_name" --service stop
 check 'service stops' wait_for 30 stopped
 "$project_name" --service start
 check 'service starts' wait_for 30 active
-check 'health responds after start' wait_for 60 health_up
+check 'required core health checks are ready after start' wait_for 60 core_health_ready
 
 echo "[$INIT_MODE] Public lookup routes"
 port=$(server_port)
@@ -272,12 +289,12 @@ done
 
 echo "[$INIT_MODE] Operator authentication"
 secret_file="/etc/$service_org/$service_name/secrets.yml"
-operator_token=$(awk '/^server:/ {inside=1; next} /^[^[:space:]#]/ {inside=0} inside && /^  token:/ {sub(/^  token:[[:space:]]*/, ""); gsub(/["\047]/, ""); print; exit}' "$secret_file")
+operator_token=$(awk '/^server:/ {inside=1; next} /^[^[:space:]#]/ {inside=0} inside && /^  operator_token:/ {sub(/^  operator_token:[[:space:]]*/, ""); gsub(/["\047]/, ""); print; exit}' "$secret_file")
 if [ -z "$operator_token" ]; then
   echo "secrets.yml structure (values redacted):"
   sed -E 's/(:[[:space:]]*).*/: <redacted>/' "$secret_file" >&2
 fi
-check 'server.token generated in secrets.yml' test -n "$operator_token"
+check 'server.operator_token generated in secrets.yml' test -n "$operator_token"
 cli_path="/usr/local/bin/${project_name}-cli"
 : > "$test_tmp/cli.yml"
 chmod 0600 "$test_tmp/cli.yml"
@@ -289,7 +306,16 @@ else
   fail 'CLI reads a ZIP record'
 fi
 client_health=$("$cli_path" --server "$base" --config "$test_tmp/cli.yml" api GET /api/v1/server/healthz)
-check 'CLI reads server health' sh -c 'printf "%s" "$1" | jq -e "$2" >/dev/null' _ "$client_health" '.status != null'
+check 'CLI reports a documented health verdict' sh -c 'printf "%s" "$1" | jq -e "$2" >/dev/null' _ "$client_health" '
+  (.status == "healthy" and ([.checks[] | select(. != "ok")] | length == 0)) or
+  (.status == "degraded" and
+    .checks.database == "ok" and .checks.cache == "ok" and .checks.disk == "ok" and
+    .checks.scheduler == "ok" and .checks.data_zipcodes == "ok" and
+    ([.checks | to_entries[] | select(.value != "ok") | .key] - ["tor", "i2p", "cve_nvd", "geoip_city_ipv4", "geoip_city_ipv6", "geoip_country", "geoip_asn"] | length == 0) and
+    ([.checks | to_entries[] | select(.value != "ok") | .key] | length > 0) and
+    (.checks.tor != "degraded" or (.features.tor.status == "starting" or .features.tor.status == "unavailable")) and
+    (.checks.i2p != "degraded" or (.features.i2p.status == "starting" or .features.i2p.status == "unavailable"))
+  )'
 owner_response=$("$cli_path" --server "$base" --config "$test_tmp/cli.yml" api POST /api/v1/server/preferences/tokens/primary)
 owner_token=$(printf '%s' "$owner_response" | jq -er '.data.owner_token')
 linked_response=$("$cli_path" --server "$base" --config "$test_tmp/cli.yml" --token "$owner_token" api POST /api/v1/server/preferences/tokens '{"name":"incus-cli","expires":"30d"}')
@@ -309,7 +335,7 @@ check 'MCP rejects invalid token' test "$mcp_status" = 401
 mcp_status=$(curl -q -sS -o "$test_tmp/mcp-operator.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H "Authorization: Bearer $operator_token" -H 'MCP-Protocol-Version: 2026-07-28' -H 'Mcp-Method: tools/list' --data "$mcp_body" "$api/server/mcp")
 check 'MCP accepts operator token' test "$mcp_status" = 200
 prometheus_token=$(awk '
-  /^metrics:/ { metrics=1; next }
+  /^metric:/ { metrics=1; next }
   /^[^[:space:]#]/ { metrics=0 }
   metrics && /^  prometheus:/ { prometheus=1; next }
   metrics && /^  [^[:space:]#]/ { prometheus=0 }
@@ -334,11 +360,17 @@ echo "[$INIT_MODE] Tor and I2P service features"
 check 'Tor package installed' command -v tor
 check 'I2P package installed' command -v i2pd
 check 'default I2P state is disabled for system container' i2p_disabled
+tor_skipped=0
+i2p_skipped=0
 for seconds in $(seq 1 "${TOR_WAIT:-300}"); do
   [ "$(health | jq -r '.features.tor.status')" = healthy ] && break
   sleep 1
 done
 if [ "$(health | jq -r '.features.tor.status')" = healthy ]; then
+  if ! health | jq -e '.checks.database == "ok" and .checks.cache == "ok" and .checks.disk == "ok" and .checks.scheduler == "ok" and .checks.data_zipcodes == "ok" and .checks.tor == "ok"' >/dev/null; then
+    health | jq '{status, pending_restart, restart_reason, degraded_reasons, checks}' >&2 || true
+    fail 'healthy Tor feature did not report ready component checks'
+  fi
   check 'Tor reports a v3 onion address' tor_address
   check 'Tor health check is ok' tor_check_ok
   check 'Tor hostname persisted' test -s "/var/lib/$service_org/$service_name/tor/site/hostname"
@@ -346,19 +378,36 @@ if [ "$(health | jq -r '.features.tor.status')" = healthy ]; then
     check "$dir is mode 700" sh -c 'test "$(stat -c %a "$1")" = 700' _ "$dir"
   done
 else
-  echo "SKIP: Tor did not bootstrap within ${TOR_WAIT:-300}s" >&2
+  if overlay_network_unavailable; then
+    health | jq -e '.status == "degraded" and .checks.database == "ok" and .checks.cache == "ok" and .checks.disk == "ok" and .checks.scheduler == "ok" and .checks.data_zipcodes == "ok" and (.features.tor.status == "starting" or .features.tor.status == "unavailable") and .checks.tor == "degraded"' >/dev/null || fail 'Tor outbound-network skip has an invalid degraded health state'
+    tor_skipped=1
+    echo "SKIP: Tor bootstrap requires outbound network; overlay health was not counted as full health" >&2
+  else
+    fail "Tor did not become healthy within ${TOR_WAIT:-300}s despite outbound network access"
+  fi
 fi
 tor_binary=$(readlink -f "$(command -v tor)")
 mv "$tor_binary" "$tor_binary.hidden"
 __restart_service
-check 'server remains healthy when Tor binary is missing' wait_for 60 health_up
+check 'required core health checks stay ready when optional Tor provider is missing' wait_for 60 core_health_ready
 check 'Tor is disabled when its provider is missing' tor_disabled
 check 'Tor health key is omitted without provider' tor_check_omitted
 mv "$tor_binary.hidden" "$tor_binary"
 __restart_service
-check 'server recovers after restoring Tor binary' wait_for 60 health_up
+check 'required core health checks stay ready after restoring Tor provider' wait_for 60 core_health_ready
+for seconds in $(seq 1 "${TOR_WAIT:-300}"); do
+  [ "$(health | jq -r '.features.tor.status')" = healthy ] && break
+  sleep 1
+done
+if [ "$(health | jq -r '.features.tor.status')" != healthy ] && overlay_network_unavailable; then
+  tor_skipped=1
+  echo "SKIP: Tor bootstrap after provider restoration requires outbound network" >&2
+elif [ "$(health | jq -r '.features.tor.status')" != healthy ]; then
+  overlay_diagnostics
+  fail 'Tor did not recover after provider restoration while outbound network was available'
+fi
 install -d -o "$service_name" -g "$service_name" -m 0700 "/etc/$service_org/$service_name/server.d"
-printf 'server:\n  i2p:\n    enabled: true\n' > "/etc/$service_org/$service_name/server.d/50-i2p.yml"
+printf 'i2p:\n  enabled: true\n' > "/etc/$service_org/$service_name/server.d/50-i2p.yml"
 chown "$service_name:$service_name" "/etc/$service_org/$service_name/server.d/50-i2p.yml"
 chmod 0600 "/etc/$service_org/$service_name/server.d/50-i2p.yml"
 __restart_service
@@ -368,11 +417,82 @@ for seconds in $(seq 1 "${I2P_WAIT:-600}"); do
   sleep 1
 done
 if [ "$(health | jq -r '.features.i2p.status')" = healthy ]; then
+  health | jq -e '
+    .checks.i2p == "ok" and .checks.database == "ok" and .checks.cache == "ok" and
+    .checks.disk == "ok" and .checks.scheduler == "ok" and .checks.data_zipcodes == "ok" and
+    (
+      (.status == "healthy" and ([.checks[] | select(. != "ok")] | length == 0)) or
+      (.status == "degraded" and
+        ([.checks | to_entries[] | select(.value != "ok") | .key] - ["tor", "cve_nvd", "geoip_city_ipv4", "geoip_city_ipv6", "geoip_country", "geoip_asn"] | length == 0) and
+        ([.checks | to_entries[] | select(.value != "ok") | .key] | length > 0)
+      )
+    )' >/dev/null || fail 'healthy I2P fixture has invalid overall health'
   check 'I2P hostname is a base32 destination' i2p_address
   check 'I2P health check is ok' i2p_check_ok
   check 'I2P destination key persisted' sh -c 'find "/var/lib/$1/$2/i2p/site" -type f -size +0 | grep . >/dev/null' _ "$service_org" "$service_name"
 else
-  echo "SKIP: I2P did not bootstrap within ${I2P_WAIT:-600}s" >&2
+  if overlay_network_unavailable; then
+    health | jq -e '.status == "degraded" and .checks.database == "ok" and .checks.cache == "ok" and .checks.disk == "ok" and .checks.scheduler == "ok" and .checks.data_zipcodes == "ok" and (.features.i2p.status == "starting" or .features.i2p.status == "unavailable") and .checks.i2p == "degraded"' >/dev/null || fail 'I2P outbound-network skip has an invalid degraded health state'
+    i2p_skipped=1
+    echo "SKIP: I2P bootstrap requires outbound network; overlay health was not counted as full health" >&2
+  else
+    fail "I2P did not become healthy within ${I2P_WAIT:-600}s despite outbound network access"
+  fi
+fi
+health_body=$(health)
+if ! printf '%s' "$health_body" | jq -e '.checks | has("database") and has("cache") and has("disk") and has("scheduler") and has("data_zipcodes") and has("cve_nvd") and has("geoip_city_ipv4") and has("geoip_city_ipv6") and has("geoip_country") and has("geoip_asn")' >/dev/null; then
+  fail 'required component health checks are missing from the response'
+fi
+if printf '%s' "$health_body" | jq -e '.status == "healthy"' >/dev/null; then
+  printf '%s' "$health_body" | jq -e '[.checks | to_entries[] | select(.value != "ok")] | length == 0' >/dev/null || fail 'healthy status contains a non-ready health check'
+else
+  if ! printf '%s' "$health_body" | jq -e '.status == "degraded" and .checks.database == "ok" and .checks.cache == "ok" and .checks.disk == "ok" and .checks.scheduler == "ok" and .checks.data_zipcodes == "ok" and (([.checks | to_entries[] | select(.value != "ok") | .key] - ["tor", "i2p", "cve_nvd", "geoip_city_ipv4", "geoip_city_ipv6", "geoip_country", "geoip_asn"]) | length == 0)' >/dev/null; then
+    printf '%s' "$health_body" | jq '{status, degraded_reasons, features, checks}' >&2 || true
+    fail 'degraded overall health has an unexpected non-ready check'
+  fi
+  if printf '%s' "$health_body" | jq -e '.checks.cve_nvd != null and .checks.cve_nvd != "ok"' >/dev/null; then
+    if [ ! -s "/var/lib/$service_org/$service_name/security/cve/nvd.json" ] && printf '%s' "$health_body" | jq -e '.checks.cve_nvd == "error"' >/dev/null; then
+      echo 'SKIP: no validated first-run NVD copy; cve_nvd correctly reports error' >&2
+    else
+      fail 'cve_nvd is non-ready despite an available validated-copy state'
+    fi
+  fi
+  if printf '%s' "$health_body" | jq -e '[.checks.geoip_city_ipv4, .checks.geoip_city_ipv6, .checks.geoip_country, .checks.geoip_asn] | any(. != null and . != "ok")' >/dev/null; then
+    geoip_unavailable=0
+    for dataset in 'geoip_city_ipv4 dbip-city-ipv4.mmdb' 'geoip_city_ipv6 dbip-city-ipv6.mmdb' 'geoip_country user-country.mmdb' 'geoip_asn origin-asn.mmdb'; do
+      set -- $dataset
+      dataset_status=$(printf '%s' "$health_body" | jq -r ".checks.$1 // \"omitted\"")
+      if [ "$dataset_status" = degraded ] && [ ! -s "/var/lib/$service_org/$service_name/security/geoip/$2" ]; then
+        geoip_unavailable=1
+      elif [ "$dataset_status" != ok ]; then
+        fail "GeoIP dataset $1 has unexpected health $dataset_status"
+      fi
+    done
+    if [ "$geoip_unavailable" -eq 1 ]; then
+      echo 'SKIP: missing first-run GeoIP copies are correctly degraded' >&2
+    else
+      fail 'GeoIP dataset health is non-ready despite an available validated-copy state'
+    fi
+  fi
+  if printf '%s' "$health_body" | jq -e '.checks.tor == "degraded"' >/dev/null; then
+    if [ "$(printf '%s' "$health_body" | jq -r '.features.tor.status')" = unavailable ] && { [ "$tor_skipped" -eq 1 ] || overlay_network_unavailable; }; then
+      tor_skipped=1
+      echo 'SKIP: unavailable Tor is degraded while overlay network is unavailable' >&2
+    else
+      printf '%s' "$health_body" | jq '{status, features: .features.tor, check: .checks.tor}' >&2 || true
+      "/usr/local/bin/$project_name" --status >&2 || true
+      fail 'Tor check is degraded without a documented overlay skip'
+    fi
+  fi
+  if printf '%s' "$health_body" | jq -e '.checks.i2p == "degraded"' >/dev/null; then
+    if [ "$(printf '%s' "$health_body" | jq -r '.features.i2p.status')" = unavailable ] && { [ "$i2p_skipped" -eq 1 ] || overlay_network_unavailable; }; then
+      i2p_skipped=1
+      echo 'SKIP: unavailable I2P is degraded while overlay network is unavailable' >&2
+    else
+      fail 'I2P check is degraded without a documented overlay skip'
+    fi
+  fi
+  echo 'Overall service health is degraded; no full-health pass was recorded.' >&2
 fi
 check 'I2P provider remains installed during enabled run' command -v i2pd
 i2pd_binary=$(readlink -f "$(command -v i2pd)")
@@ -388,7 +508,8 @@ check 'I2P health key is omitted without provider' wait_for 60 i2p_check_omitted
 mv "$i2pd_binary.hidden" "$i2pd_binary"
 rm -f "/etc/$service_org/$service_name/server.d/50-i2p.yml"
 __restart_service
-check 'service recovers after restoring I2P provider' wait_for 60 health_up
+check 'I2P is disabled after restoring its provider without enabling it' wait_for 60 i2p_disabled
+check 'required core health checks stay ready after restoring I2P provider' wait_for 60 core_health_ready
 
 echo "[$INIT_MODE] Service remains enabled before reboot"
 check 'service enabled before container restart' enabled
@@ -505,7 +626,7 @@ run_mode() {
   fi
   # Variables in these quoted commands expand inside the Incus guest.
   # shellcheck disable=SC2016
-  iexec "$op_timeout" "$instance" bash -c 'set -e; org="$1"; name="$2"; port=$(awk '\''/^server:/ {s=1; next} /^[^[:space:]#]/ {s=0} s && /^  port:/ {v=$2; gsub(/[^0-9,]/,"",v); sub(/,.*/,"",v); print v; exit}'\'' "/etc/$org/$name/server.yml"); for _ in $(seq 1 60); do curl -q -LSsf --max-time 5 -H "Accept: application/json" "http://127.0.0.1:$port/api/v1/server/healthz" >/dev/null && exit 0; sleep 1; done; systemctl show -p LoadState,ActiveState,SubState,Result,ExecMainStatus,ExecMainStartTimestamp "$name" >&2; exit 1' _ "$internal_org" "$internal_name"
+  iexec "$op_timeout" "$instance" bash -c 'set -e; org="$1"; name="$2"; port=$(awk '\''/^server:/ {s=1; next} /^[^[:space:]#]/ {s=0} s && /^  port:/ {v=$2; gsub(/[^0-9,]/,"",v); sub(/,.*/,"",v); print v; exit}'\'' "/etc/$org/$name/server.yml"); for _ in $(seq 1 60); do if curl -q -LSsf --max-time 5 -H "Accept: application/json" "http://127.0.0.1:$port/api/v1/server/healthz" | jq -e '\''.checks.database == "ok" and .checks.cache == "ok" and .checks.disk == "ok" and .checks.scheduler == "ok" and .checks.data_zipcodes == "ok"'\'' >/dev/null; then exit 0; fi; sleep 1; done; systemctl show -p LoadState,ActiveState,SubState,Result,ExecMainStatus,ExecMainStartTimestamp "$name" >&2; exit 1' _ "$internal_org" "$internal_name"
   # shellcheck disable=SC2016
   iexec "$op_timeout" "$instance" bash -c 'test -s "/var/lib/$1/$2/db/server.db"' _ "$internal_org" "$internal_name"
   iexec "$op_timeout" "$instance" "/usr/local/bin/$project_name" --service --disable

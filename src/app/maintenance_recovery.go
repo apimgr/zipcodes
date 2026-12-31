@@ -241,7 +241,7 @@ func completeMaintenanceRecovery(dataDir string, marker *maintenanceRecoveryMark
 		send(map[string]string{
 			"reason": marker.Reason, "duration": duration.Round(time.Second).String(),
 			"duration_seconds": fmt.Sprint(int64(duration.Seconds())),
-			"recovery_cause":   cause, "recovered_at": recoveredAt.UTC().Format(time.RFC3339), "status": "normal",
+			"cause":            cause, "recovered_at": recoveredAt.UTC().Format(time.RFC3339), "status": "normal",
 		})
 	}
 	return removeMaintenanceRecoveryMarker(dataDir)
@@ -268,7 +268,7 @@ func maintenanceRecoveredValues(values map[string]string, cause string, recovere
 	for key, value := range values {
 		result[key] = value
 	}
-	result["recovery_cause"] = cause
+	result["cause"] = cause
 	result["recovered_at"] = recoveredAt.UTC().Format(time.RFC3339)
 	result["status"] = "normal"
 	return result

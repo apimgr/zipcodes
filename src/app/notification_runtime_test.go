@@ -12,7 +12,7 @@ import (
 
 	"github.com/apimgr/zipcodes/src/common/i18n"
 	"github.com/apimgr/zipcodes/src/config"
-	"github.com/apimgr/zipcodes/src/notifications"
+	"github.com/apimgr/zipcodes/src/notification"
 	"github.com/apimgr/zipcodes/src/notify"
 	updatepkg "github.com/apimgr/zipcodes/src/update"
 )
@@ -54,6 +54,20 @@ func TestNotificationHostnameUsesMachineHostName(t *testing.T) {
 	}
 	if got := notificationHostname(nil); got != "" {
 		t.Fatalf("notification hostname without lookup = %q, want empty", got)
+	}
+}
+
+func TestDatabaseErrorNotificationHonorsEnabledSetting(t *testing.T) {
+	cfg := config.DefaultConfig()
+	if !operatorNotificationEnabled(cfg, "database_error") {
+		t.Fatal("database_error notification should be enabled by default")
+	}
+	cfg.Server.Notifications.DatabaseError.Enabled = false
+	if operatorNotificationEnabled(cfg, "database_error") {
+		t.Fatal("database_error notification remained enabled after it was disabled")
+	}
+	if !operatorNotificationEnabled(cfg, "database_recovered") {
+		t.Fatal("database_error setting unexpectedly disabled recovery notification")
 	}
 }
 
@@ -135,7 +149,7 @@ func TestNotificationConfigIncludesSecretAndOverrides(t *testing.T) {
 	cfg.Server.SSL.Enabled = true
 
 	got := BuildNotificationConfig(cfg, "/tmp/zipcodes-config")
-	if got.SMTP.Host != "smtp.example.test" || got.SMTP.Port != 465 || got.SMTP.Username != "mailer" || got.SMTP.Password != "smtp-secret" || got.SMTP.TLS != notifications.TLSMode("required") {
+	if got.SMTP.Host != "smtp.example.test" || got.SMTP.Port != 465 || got.SMTP.Username != "mailer" || got.SMTP.Password != "smtp-secret" || got.SMTP.TLS != notification.TLSMode("required") {
 		t.Fatalf("SMTP settings were not mapped: %+v", got.SMTP)
 	}
 	if got.Sender.Name != "Configured sender" || got.Sender.Email != "no-reply@mail.example.test" || got.Sender.ReplyTo != "reply@example.test" {
@@ -154,12 +168,27 @@ func TestNotificationConfigIncludesSecretAndOverrides(t *testing.T) {
 	}
 }
 
+func TestOperatorNotificationRecipientResolvesAdminDefaultAndFQDN(t *testing.T) {
+	cfg := config.DefaultConfig()
+	if got := resolveContactEmailWithFQDN(cfg, "admin", "api.example.test"); got != "webmaster@api.example.test" {
+		t.Fatalf("default admin notification recipient = %q, want resolved webmaster address", got)
+	}
+	cfg.Server.Contact.Admin.Email = "operator@example.test"
+	if got := resolveContactEmailWithFQDN(cfg, "admin", "api.example.test"); got != "operator@example.test" {
+		t.Fatalf("configured admin notification recipient = %q", got)
+	}
+	cfg.Server.Contact.Admin.Email = ""
+	if got := resolveContactEmailWithFQDN(cfg, "admin", ""); got != "" {
+		t.Fatalf("admin notification recipient without FQDN = %q, want no address", got)
+	}
+}
+
 func TestNotificationReloadKeepsDetectedSMTPInMemoryAndDisablesMissingFQDN(t *testing.T) {
 	configDir := t.TempDir()
 	cfg := config.DefaultConfig()
 	cfg.Server.FQDN = "reference-only.example.test"
 	cfg.Server.Notifications.Email.From.Email = ""
-	manager := notifications.New(buildNotificationConfig(cfg, configDir, ""), NotificationLogAdapter{})
+	manager := notification.New(buildNotificationConfig(cfg, configDir, ""), NotificationLogAdapter{})
 	status := manager.Reload(context.Background(), buildNotificationConfig(cfg, configDir, ""))
 	if status.Enabled || status.Configured || status.Reason == "" {
 		t.Fatalf("email status without FQDN = %+v, want disabled with a reason", status)
@@ -268,6 +297,17 @@ func TestEmailTestSentConfirmationIncludesRecipientTemplateAndSubject(t *testing
 	}
 }
 
+func TestEmailTestSubjectIsPrefixedExactlyOnce(t *testing.T) {
+	for input, want := range map[string]string{
+		"Test Email - Zipcodes":      "[TEST] Test Email - Zipcodes",
+		"[TEST] Test Email - Custom": "[TEST] Test Email - Custom",
+	} {
+		if got := testEmailSubject(input); got != want {
+			t.Errorf("testEmailSubject(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
 func TestEmailDryRunPreviewsWithoutSMTP(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.FQDN = "api.example.test"
@@ -308,7 +348,7 @@ func TestUpdateNotificationQueueAndEventToggles(t *testing.T) {
 	}
 	cfg := config.DefaultConfig()
 	cfg.Server.Notifications.Email.Events.UpdateFailed = true
-	manager := notifications.New(BuildNotificationConfig(cfg, t.TempDir()), NotificationLogAdapter{})
+	manager := notification.New(BuildNotificationConfig(cfg, t.TempDir()), NotificationLogAdapter{})
 	ConfigureUpdateNotifications(manager, cfg, t.TempDir())
 	if len(updateNotificationState.pending) != 0 {
 		t.Fatal("startup update events were not drained when notification runtime became available")

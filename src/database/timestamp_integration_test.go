@@ -158,6 +158,20 @@ func TestDatabaseTimestampCompatibility(t *testing.T) {
 	}
 }
 
+func TestDatabaseCompatibilityHarnessUsesPostgresTrustAuthentication(t *testing.T) {
+	script, err := os.ReadFile(filepath.Join("..", "..", "tests", "database_compatibility.sh"))
+	if err != nil {
+		t.Fatalf("read database compatibility harness: %v", err)
+	}
+	contents := string(script)
+	if !strings.Contains(contents, "POSTGRES_HOST_AUTH_METHOD=trust") {
+		t.Fatal("PostgreSQL compatibility service does not enable trust authentication")
+	}
+	if strings.Contains(contents, "POSTGRES_PASSWORD=") || !strings.Contains(contents, "postgres://zipcodes_compat@${service_ips[1]}:") {
+		t.Fatal("PostgreSQL compatibility connection uses password authentication")
+	}
+}
+
 var timestampBoundaryCases = []struct {
 	seconds int64
 }{

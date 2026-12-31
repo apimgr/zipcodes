@@ -10,14 +10,13 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/apimgr/zipcodes/src/common/i18n"
 	"github.com/apimgr/zipcodes/src/config"
 	"github.com/apimgr/zipcodes/src/database"
-	"github.com/apimgr/zipcodes/src/notifications"
+	"github.com/apimgr/zipcodes/src/notification"
 	"github.com/apimgr/zipcodes/src/paths"
 	projectsecurity "github.com/apimgr/zipcodes/src/security"
 	"golang.org/x/term"
@@ -44,7 +43,11 @@ func handleSecurityMaintenance(arguments []string, configDir, dataDir string, la
 	if dataDir == "" {
 		dataDir = paths.GetDataDir("zipcodes")
 	}
-	cfg, err := config.LoadFile(filepath.Join(configDir, "server.yml"))
+	configDir, dataDir, err := resolveMaintenanceAppDirectories(configDir, dataDir)
+	if err != nil {
+		return errors.New(i18n.T(language, "cli.security_config_load_failed", map[string]any{"error": err.Error()}))
+	}
+	cfg, err := loadMaintenanceConfig(configDir)
 	if err != nil {
 		return errors.New(i18n.T(language, "cli.security_config_load_failed", map[string]any{"error": err.Error()}))
 	}
@@ -52,14 +55,7 @@ func handleSecurityMaintenance(arguments []string, configDir, dataDir string, la
 		return err
 	}
 	command, args := arguments[0], arguments[1:]
-	dbPath := cfg.Server.Database.URL
-	if dbPath == "" {
-		dbPath = filepath.Join(paths.GetDatabaseDir(dataDir), "server.db")
-	}
-	if cfg.Server.Database.Driver != "" && cfg.Server.Database.Driver != "sqlite" {
-		return errors.New(i18n.T(language, "cli.security_unsupported_driver", map[string]any{"driver": cfg.Server.Database.Driver}))
-	}
-	db, err := database.Initialize(dbPath)
+	db, _, err := openMaintenanceDatabase(cfg, dataDir)
 	if err != nil {
 		return errors.New(i18n.T(language, "cli.security_database_open_failed", map[string]any{"error": err.Error()}))
 	}
@@ -189,7 +185,7 @@ func localizedSecurityValue(language, category, value string) string {
 }
 
 func notifySecurityReportUpdate(ctx context.Context, db *database.DB, cfg *config.ServerConfig, configDir, trackingID string) {
-	manager := notifications.New(BuildNotificationConfig(cfg, configDir), NotificationLogAdapter{})
+	manager := notification.New(BuildNotificationConfig(cfg, configDir), NotificationLogAdapter{})
 	if !ReloadNotifications(manager, cfg, configDir).Enabled {
 		return
 	}

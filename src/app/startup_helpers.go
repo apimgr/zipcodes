@@ -21,7 +21,7 @@ import (
 	"github.com/apimgr/zipcodes/src/database"
 	"github.com/apimgr/zipcodes/src/geoip"
 	"github.com/apimgr/zipcodes/src/logging"
-	"github.com/apimgr/zipcodes/src/notifications"
+	"github.com/apimgr/zipcodes/src/notification"
 	"github.com/apimgr/zipcodes/src/overlay"
 	"github.com/apimgr/zipcodes/src/paths"
 	"github.com/apimgr/zipcodes/src/scheduler"
@@ -52,6 +52,62 @@ func resolveRuntimeAppPath(path string) (string, error) {
 		log.Printf("INFO: resolved app path %s -> %s", path, resolved)
 	}
 	return resolved, nil
+}
+
+func resolveRuntimeAppDirectory(path string) (string, error) {
+	resolved, err := resolveRuntimeAppPath(path)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(resolved)
+	if os.IsNotExist(err) {
+		return resolved, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("inspect directory target %s: %w", resolved, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("directory path %s has mode %s, not a directory", resolved, info.Mode())
+	}
+	return resolved, nil
+}
+
+func resolveProjectPGPSecurityDir(configDir string) (string, error) {
+	return resolveRuntimeAppDirectory(filepath.Join(configDir, "security"))
+}
+
+func ensureOptionalRuntimeDirectory(path, feature string, createdDirectories *[]string, logf func(string, ...any)) bool {
+	created, err := paths.EnsureDirWithCreated(path)
+	if err != nil {
+		if logf != nil {
+			logf("WARN optional %s directory %q is unavailable for this run: %v", feature, path, err)
+		}
+		return false
+	}
+	if created && createdDirectories != nil {
+		*createdDirectories = append(*createdDirectories, path)
+	}
+	return true
+}
+
+func resolveMaintenanceAppDirectories(configDir, dataDir string) (string, string, error) {
+	resolvedConfigDir, err := resolveRuntimeAppDirectory(configDir)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve configuration directory: %w", err)
+	}
+	resolvedDataDir, err := resolveRuntimeAppDirectory(dataDir)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve data directory: %w", err)
+	}
+	return resolvedConfigDir, resolvedDataDir, nil
+}
+
+func loadMaintenanceConfig(configDir string) (*config.ServerConfig, error) {
+	configPath, err := resolveRuntimeAppPath(filepath.Join(configDir, "server.yml"))
+	if err != nil {
+		return nil, fmt.Errorf("resolve configuration file: %w", err)
+	}
+	return config.LoadFile(configPath)
 }
 
 func resolveRuntimeSQLiteURL(databaseURL string) (string, string, error) {
@@ -277,22 +333,17 @@ func redactNotificationError(message string, cfg *config.ServerConfig) string {
 	return message
 }
 
-func resolvedSSLDomains(certificateDomains []string, configuredHost ...string) []string {
+func resolvedSSLDomains(certificateDomains []string) []string {
 	var values []string
 	if len(certificateDomains) > 0 {
 		values = append(values, certificateDomains...)
 	} else {
 		environmentDomains := cleanSSLDomains(strings.Split(os.Getenv("DOMAIN"), ","))
 		fqdn := ""
-		if len(configuredHost) > 0 {
-			fqdn = strings.TrimSpace(configuredHost[0])
-		}
-		if fqdn == "" {
-			if len(environmentDomains) > 0 {
-				fqdn = environmentDomains[0]
-			} else {
-				fqdn = server.GetFQDN(paths.ProjectName)
-			}
+		if len(environmentDomains) > 0 {
+			fqdn = environmentDomains[0]
+		} else {
+			fqdn = server.GetFQDN(paths.ProjectName)
 		}
 		if fqdn != "" {
 			values = append(values, fqdn)
@@ -329,6 +380,9 @@ func toSSLManagerConfig(cfg *config.ServerConfig, configDir string, db *database
 	le := sslCfg.LetsEncrypt
 	credentials := make(map[string]string, len(le.DNSCredentials))
 	for name, value := range le.DNSCredentials {
+		if name == "DNSUPDATE_TSIG_FILE" || name == "RFC2136_TSIG_FILE" {
+			continue
+		}
 		credentials[name] = value
 	}
 	return sslmanager.Config{
@@ -380,7 +434,7 @@ func startupMaintenanceTLS(cfg *config.ServerConfig, configDir, ports string) (*
 	if !requested {
 		return nil, nil
 	}
-	domains := resolvedSSLDomains(cfg.Server.SSL.LetsEncrypt.Domains, cfg.Server.Host)
+	domains := resolvedSSLDomains(cfg.Server.SSL.LetsEncrypt.Domains)
 	if len(domains) == 0 {
 		return nil, errors.New("TLS maintenance listener has no configured hostname")
 	}
@@ -427,6 +481,14 @@ func registerSecurityCleanupTask(s *scheduler.Scheduler, db *database.DB, cfg *c
 			retentionDays = current.Server.Security.Reports.RetentionDays
 		}
 		deleted, cleanupErr := db.CleanupSecurityReports(ctx, time.Now().UTC().AddDate(0, 0, -retentionDays))
+		currentConfig := config.Get()
+		if cleanupErr == nil {
+			auditDeleted, auditErr := cleanupAuditLogMirror(ctx, db, currentConfig, time.Now().UTC())
+			cleanupErr = auditErr
+			if cleanupErr == nil && auditDeleted > 0 {
+				logSchedulerf("INFO security cleanup removed %d expired audit mirror rows", auditDeleted)
+			}
+		}
 		if cleanupErr == nil {
 			cleanupErr = cleanupExpiredHMACPreviousSecrets(ctx, db, time.Now().UTC())
 		}
@@ -448,6 +510,63 @@ func registerSecurityCleanupTask(s *scheduler.Scheduler, db *database.DB, cfg *c
 		}
 		return nil
 	})
+}
+
+func auditMirrorRetentionCutoff(cfg *config.ServerConfig, now time.Time) (time.Time, bool) {
+	if cfg == nil {
+		cfg = config.DefaultConfig()
+	}
+	now = now.UTC()
+	keep := strings.ToLower(strings.TrimSpace(cfg.Server.Logs.Audit.Keep))
+	if keep == "" {
+		keep = strings.ToLower(strings.TrimSpace(cfg.Server.Logs.Defaults.Keep))
+	}
+	if keep == "forever" {
+		return time.Time{}, false
+	}
+
+	cutoff := now.AddDate(0, 0, -90)
+	if count, err := strconv.Atoi(keep); err == nil && count >= 0 {
+		keep = ""
+	} else if schedule, value, ok := strings.Cut(keep, ":"); ok {
+		count, parseErr := strconv.Atoi(value)
+		if parseErr == nil && count >= 0 {
+			switch schedule {
+			case "weekly":
+				cutoff = now.AddDate(0, 0, -7*count)
+			case "monthly":
+				cutoff = now.AddDate(0, -count, 0)
+			}
+		}
+	} else if len(keep) > 1 {
+		count, parseErr := strconv.Atoi(keep[:len(keep)-1])
+		if parseErr == nil && count >= 0 {
+			switch keep[len(keep)-1] {
+			case 'd':
+				cutoff = now.AddDate(0, 0, -count)
+			case 'w':
+				cutoff = now.AddDate(0, 0, -7*count)
+			case 'm':
+				cutoff = now.AddDate(0, -count, 0)
+			}
+		}
+	}
+
+	if years, _ := complianceAuditRetentionMinimum(cfg); years > 0 {
+		complianceCutoff := now.AddDate(-years, 0, 0)
+		if complianceCutoff.Before(cutoff) {
+			cutoff = complianceCutoff
+		}
+	}
+	return cutoff, true
+}
+
+func cleanupAuditLogMirror(ctx context.Context, db *database.DB, cfg *config.ServerConfig, now time.Time) (int64, error) {
+	cutoff, prune := auditMirrorRetentionCutoff(cfg, now)
+	if !prune {
+		return 0, nil
+	}
+	return db.CleanupAuditLogMirror(ctx, cutoff)
 }
 
 func registerCookieKeyRotationTask(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig) {
@@ -542,12 +661,18 @@ func registerPGPKeyserverRetryTask(s *scheduler.Scheduler, db *database.DB, cfg 
 
 func cleanupRetiredPGPKey(configDir string, now time.Time) error {
 	path := filepath.Join(configDir, "security", "pgp.priv.old.asc.enc")
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("inspect retired PGP key: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("inspect retired PGP key: expected a regular file")
 	}
 	if now.Sub(info.ModTime()) < 30*24*time.Hour {
 		return nil
@@ -558,16 +683,16 @@ func cleanupRetiredPGPKey(configDir string, now time.Time) error {
 	return nil
 }
 
-func registerSSLRenewalTask(s *scheduler.Scheduler, manager *sslmanager.Manager, domains []string, cfg *config.ServerConfig, db *database.DB, notificationManagers ...*notifications.Manager) {
+func registerSSLRenewalTask(s *scheduler.Scheduler, manager *sslmanager.Manager, domains []string, cfg *config.ServerConfig, db *database.DB, notificationManagers ...*notification.Manager) {
 	registerSSLRenewalTaskWithReset(s, manager, domains, cfg, db, false, notificationManagers...)
 }
 
-func registerSSLRenewalTaskWithReset(s *scheduler.Scheduler, manager *sslmanager.Manager, domains []string, cfg *config.ServerConfig, db *database.DB, resetPersistedNextRun bool, notificationManagers ...*notifications.Manager) {
+func registerSSLRenewalTaskWithReset(s *scheduler.Scheduler, manager *sslmanager.Manager, domains []string, cfg *config.ServerConfig, db *database.DB, resetPersistedNextRun bool, notificationManagers ...*notification.Manager) {
 	const defaultSchedule = "0 3 * * *"
 	if s == nil {
 		return
 	}
-	var notificationManager *notifications.Manager
+	var notificationManager *notification.Manager
 	if len(notificationManagers) > 0 {
 		notificationManager = notificationManagers[0]
 	}
@@ -688,7 +813,7 @@ func nextDailyRun(after time.Time, location *time.Location) time.Time {
 func torConfigFromConfig(cfg config.TorConfig) overlay.TorConfig {
 	return overlay.TorConfig{
 		Binary: cfg.Binary, StartupTimeout: 60, BootstrapTimeout: 180,
-		UseNetwork: cfg.UseNetwork, MaxCircuits: 32, CircuitTimeout: 60,
+		UseNetwork: cfg.Outbound, MaxCircuits: 32, CircuitTimeout: 60,
 		SafeLogging: true, MaxStreamsPerCircuit: 100,
 		CloseCircuitOnStreamLimit: true, BandwidthRate: "1 MB",
 		BandwidthBurst: "2 MB", MaxMonthlyBandwidth: "100 GB",
@@ -759,7 +884,7 @@ func initializeGeoIPContextAt(ctx context.Context, geoipDir string, databasesExi
 // checkServerStatus checks if the server is running and healthy
 // Returns exit code: 0 = healthy, 1 = unhealthy
 
-func registerUpdateTask(s *scheduler.Scheduler, cfg *config.ServerConfig, dataDir string, elevated bool, db *database.DB, restart chan<- struct{}) {
+func registerUpdateTask(s *scheduler.Scheduler, cfg *config.ServerConfig, dataDir string, elevated bool, db *database.DB, restart chan<- struct{}, baseInstaller updatepkg.Installer) {
 	const taskName = "update_check"
 	s.RemoveTask(taskName)
 	task, exists := cfg.Server.Scheduler.Tasks[taskName]
@@ -813,7 +938,10 @@ func registerUpdateTask(s *scheduler.Scheduler, cfg *config.ServerConfig, dataDi
 			}
 		}()
 		current := config.Get().Server.Update
-		installer := updatepkg.Installer{DataDir: dataDir, CurrentVersion: RuntimeVersion, BuildEpoch: runtimeBuildEpoch(), StartedElevated: elevated}
+		installer := baseInstaller
+		installer.CurrentVersion = RuntimeVersion
+		installer.BuildEpoch = runtimeBuildEpoch()
+		installer.StartedElevated = elevated
 		ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 		defer cancel()
 		release, err := installer.Check(ctx, current.Branch, current.DeferDays, true, time.Now())
@@ -830,7 +958,11 @@ func registerUpdateTask(s *scheduler.Scheduler, cfg *config.ServerConfig, dataDi
 		if release == nil {
 			return nil
 		}
-		notice := firstNotice(dataDir, release.Tag)
+		notice, noticeErr := installer.FirstNotice(release.Tag)
+		if noticeErr != nil {
+			logSchedulerf("WARN update notification marker could not be stored: %v", noticeErr)
+			notice = true
+		}
 		if notice {
 			logSchedulerf("WARN update available: %s (run zipcodes --update yes to install)", release.Tag)
 			updatepkg.EmitEventContext(ctx, updatepkg.Event{Name: "update_available", Version: release.Tag})
@@ -928,9 +1060,9 @@ func deliverPendingWindowsUpdateFailure(ctx context.Context, db *database.DB, in
 	}
 	reason := redactNotificationError(record.Reason, cfg)
 	details := map[string]any{
-		"failure_stage": record.FailureStage,
-		"reason":        reason,
-		"operation_id":  "update-helper-failed:" + record.Version,
+		"stage":        record.FailureStage,
+		"reason":       reason,
+		"operation_id": "update-helper-failed:" + record.Version,
 	}
 	if err := db.RecordAuditEventFromSourceContext(ctx, "update", "update.failed", "", "", "release", record.Version, details, false); err != nil {
 		return fmt.Errorf("record Windows update failure audit event: %w", err)
@@ -943,6 +1075,51 @@ func deliverPendingWindowsUpdateFailure(ctx context.Context, db *database.DB, in
 		return fmt.Errorf("acknowledge Windows update failure: %w", err)
 	}
 	return nil
+}
+
+func deliverPendingWindowsRollbackNotices(installer updatepkg.Installer, cfg *config.ServerConfig) error {
+	records, err := installer.PendingWindowsRollbackNotices()
+	if err != nil {
+		return err
+	}
+	for _, record := range records {
+		reason := redactNotificationError(record.Reason, cfg)
+		updatepkg.EmitEvent(updatepkg.Event{
+			Name: "update_failed", Version: record.AttemptedVersion,
+			PreviousVersion: record.PreviousVersion, FailureStage: record.FailureStage,
+			Reason: reason,
+		})
+		if err := installer.AcknowledgeWindowsRollbackNotice(record.AttemptedVersion); err != nil {
+			return fmt.Errorf("acknowledge Windows update rollback notice: %w", err)
+		}
+	}
+	return nil
+}
+
+func waitForWindowsUpdateFinalization(installer updatepkg.Installer, db *database.DB) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		pending, err := installer.PendingStateExists()
+		if err != nil {
+			log.Printf("WARN Windows update finalization state could not be checked")
+			return
+		}
+		if !pending {
+			if err := deliverPendingInstalledUpdate(context.Background(), db, installer); err != nil {
+				log.Printf("WARN finalized Windows update notification remains pending: %v", err)
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			log.Printf("WARN Windows update finalization did not complete after readiness")
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 func supportsUpdateSupervisor() bool {
@@ -972,24 +1149,12 @@ func supportsUpdateSupervisor() bool {
 }
 
 func firstNotice(dataDir, version string) bool {
-	dir := filepath.Join(dataDir, "update")
-	if os.MkdirAll(dir, 0o700) != nil {
+	notice, err := (updatepkg.Installer{DataDir: dataDir}).FirstNotice(version)
+	if err != nil {
+		logSchedulerf("WARN update notification marker could not be stored: %v", err)
 		return true
 	}
-	path := filepath.Join(dir, "notified-version")
-	previous, _ := os.ReadFile(path)
-	if strings.TrimSpace(string(previous)) == version {
-		return false
-	}
-	tmp := path + ".tmp"
-	if os.WriteFile(tmp, []byte(version+"\n"), 0o600) != nil {
-		return true
-	}
-	if os.Rename(tmp, path) != nil {
-		_ = os.Remove(tmp)
-		return true
-	}
-	return true
+	return notice
 }
 
 func nextDailyRunAt(after time.Time, hour, minute int) time.Time {
@@ -1070,7 +1235,7 @@ func CleanupRetiredPGPKey(configDir string, now time.Time) error {
 	return cleanupRetiredPGPKey(configDir, now)
 }
 
-func RegisterSSLRenewalTask(s *scheduler.Scheduler, manager *sslmanager.Manager, domains []string, cfg *config.ServerConfig, db *database.DB, notificationManagers ...*notifications.Manager) {
+func RegisterSSLRenewalTask(s *scheduler.Scheduler, manager *sslmanager.Manager, domains []string, cfg *config.ServerConfig, db *database.DB, notificationManagers ...*notification.Manager) {
 	registerSSLRenewalTask(s, manager, domains, cfg, db, notificationManagers...)
 }
 func TorConfigFromConfig(cfg config.TorConfig) overlay.TorConfig { return torConfigFromConfig(cfg) }
@@ -1080,7 +1245,15 @@ func InitializeGeoIPAt(geoipDir string, databasesExist func(string, bool, bool, 
 }
 
 func RegisterUpdateTask(s *scheduler.Scheduler, cfg *config.ServerConfig, dataDir string, elevated bool, db *database.DB, restart chan<- struct{}) {
-	registerUpdateTask(s, cfg, dataDir, elevated, db, restart)
+	installer, err := (updatepkg.Installer{DataDir: dataDir}).ResolvePaths()
+	if err != nil {
+		logSchedulerf("WARN update paths could not be resolved: %v", err)
+		installer = updatepkg.Installer{DataDir: dataDir}
+	}
+	registerUpdateTask(s, cfg, dataDir, elevated, db, restart, installer)
+}
+func RegisterUpdateTaskWithInstaller(s *scheduler.Scheduler, cfg *config.ServerConfig, dataDir string, elevated bool, db *database.DB, restart chan<- struct{}, installer updatepkg.Installer) {
+	registerUpdateTask(s, cfg, dataDir, elevated, db, restart, installer)
 }
 func SupportsUpdateSupervisor() bool           { return supportsUpdateSupervisor() }
 func FirstNotice(dataDir, version string) bool { return firstNotice(dataDir, version) }

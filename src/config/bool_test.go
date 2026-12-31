@@ -31,9 +31,7 @@ func TestParseBoolValues(t *testing.T) {
 func TestInvalidBooleanWarningIncludesSourceLocation(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "server.yml")
-	if err := os.WriteFile(path, []byte("server:\n  ssl:\n    enabled: perhaps\nweb:\n  announcements:\n    messages:\n      - id: notice\n        dismissible: maybe\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeConfigTestFile(t, path, "ssl:\n  enabled: perhaps\nannouncements:\n  messages:\n    - id: notice\n      dismissible: maybe\n")
 	var output bytes.Buffer
 	previous := log.Writer()
 	log.SetOutput(&output)
@@ -42,7 +40,7 @@ func TestInvalidBooleanWarningIncludesSourceLocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	warning := output.String()
-	for _, want := range []string{"server.yml:3", "server.ssl.enabled", "server.yml:8", "web.announcements.messages[0].dismissible", "using default"} {
+	for _, want := range []string{"server.yml:4", "ssl.enabled", "server.yml:8", "announcements.messages[0].dismissible", "using default"} {
 		if !strings.Contains(warning, want) {
 			t.Fatalf("invalid boolean warning lacks %q: %s", want, warning)
 		}
@@ -70,7 +68,7 @@ func TestIsTruthyAndIsFalsy(t *testing.T) {
 func TestYAMLConfigurationBooleanAliases(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "server.yml")
-	if err := os.WriteFile(path, []byte("server:\n  ssl:\n    enabled: totally\n  i2p:\n    enabled: nein\n  scheduler:\n    tasks:\n      backup_daily:\n        enabled: yep\nweb:\n  announcements:\n    messages:\n      - id: notice\n        dismissible: nay\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("server:\n  template_version: \""+TemplateVersion+"\"\nssl:\n  enabled: totally\ni2p:\n  enabled: nein\nscheduler:\n  backup_daily:\n    enabled: yep\nannouncements:\n  messages:\n    - id: notice\n      dismissible: nay\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := LoadFile(path)

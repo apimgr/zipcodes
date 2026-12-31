@@ -14,11 +14,11 @@ import (
 	"github.com/apimgr/zipcodes/src/common/i18n"
 	"github.com/apimgr/zipcodes/src/config"
 	"github.com/apimgr/zipcodes/src/mode"
-	"github.com/apimgr/zipcodes/src/notifications"
+	"github.com/apimgr/zipcodes/src/notification"
 	"github.com/apimgr/zipcodes/src/server/banner"
 )
 
-func printStartupBanner(ctx context.Context, cfg *config.ServerConfig, runConfig RunConfig, dataDir string, servers []*http.Server, tlsListeners []bool, torEnabled bool, torAddress, i2pAddress func() string, setupToken, displayHost string, smtpStatus notifications.Status) {
+func printStartupBanner(ctx context.Context, cfg *config.ServerConfig, runConfig RunConfig, dataDir string, servers []*http.Server, tlsListeners []bool, torEnabled bool, torAddress, i2pAddress func() string, setupToken, displayHost string, smtpStatus notification.Status) {
 	startedAt := time.Now()
 	if displayHost == "" {
 		log.Printf("WARN public server hostname could not be resolved; startup banner omits listening URLs")
@@ -53,7 +53,7 @@ func printStartupBanner(ctx context.Context, cfg *config.ServerConfig, runConfig
 	}
 }
 
-func startupBannerSMTP(cfg *config.ServerConfig, status notifications.Status) (string, int) {
+func startupBannerSMTP(cfg *config.ServerConfig, status notification.Status) (string, int) {
 	if cfg == nil {
 		return "", 0
 	}

@@ -1,7 +1,6 @@
 package config
 
 import (
-	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -51,9 +50,7 @@ func TestParsePortSpec(t *testing.T) {
 
 func TestLoadFileAcceptsDualPortSpec(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "server.yml")
-	if err := os.WriteFile(path, []byte("server:\n  port: \"8090,8443\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeConfigTestFile(t, path, "server:\n  port: \"8090,8443\"\n")
 	cfg, err := LoadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -65,9 +62,7 @@ func TestLoadFileAcceptsDualPortSpec(t *testing.T) {
 
 func TestLoadFileRejectsZeroPortForStartupFallback(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "server.yml")
-	if err := os.WriteFile(path, []byte("server:\n  port: \"0\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeConfigTestFile(t, path, "server:\n  port: \"0\"\n")
 	cfg, err := LoadFile(path)
 	if err != nil {
 		t.Fatal(err)

@@ -145,7 +145,7 @@
       "invalid_cache_ttl": "cache.ttl doit être une durée positive.",
       "invalid_cache_size": "cache.max_size doit être une taille positive, par exemple 10MB.",
       "invalid_cache_size_units": "cache.max_size doit être une taille positive avec l’unité B, KB, MB ou GB.",
-      "invalid_logging_level": "logging.level doit être debug, info, warn ou error.",
+      "invalid_logging_level": "log.level doit être debug, info, warn ou error.",
       "invalid_server_retry_env": "ZIPCODES_SERVER_RETRY doit être un entier.",
       "invalid_boolean_environment": "{name} doit avoir une valeur booléenne valide.",
       "invalid_environment_setting": "Paramètre d’environnement du CLI non valide",
@@ -1042,13 +1042,24 @@
       "subject": "Espace disque faible - {app_name}",
       "body": "ESPACE DISQUE FAIBLE\n\nDe : {app_name} ({fqdn})\nHeure : {timestamp}\n\nChemin : {path}\nUtilisé : {used_percent}% (seuil {threshold_percent}%)\nLibre : {free}\n\n{app_name}\n{app_url}"
     },
+    "self_healing_exhausted": {
+      "subject": "Action de l’opérateur requise - {app_name}"
+    },
     "maintenance_exhausted": {
       "subject": "Le serveur requiert une intervention - {app_name}",
       "body": "L’AUTORÉCUPÉRATION DU SERVEUR NÉCESSITE UNE INTERVENTION\n\nDe : {app_name} ({fqdn})\nHeure : {timestamp}\n\nLes tentatives automatiques de récupération de la base de données sont épuisées. Corrigez le problème puis redémarrez le service.\nCause : {reason}\nTentatives échouées : {attempts}\nDébut de la maintenance : {since}\n\n{app_name}\n{app_url}"
     },
+    "maintenance_entered": {
+      "subject": "Maintenance commencée - {app_name}",
+      "body": "MAINTENANCE COMMENCÉE\n\nDe : {app_name} ({fqdn})\nHeure : {timestamp}\n\nLe serveur est entré en mode maintenance.\nMotif : {reason}\nDébut de la maintenance : {since}\nConsultez {app_url}/server/healthz pour connaître l’état du rétablissement.\n\n{app_name}\n{app_url}"
+    },
+    "database_recovered": {
+      "subject": "Base de données rétablie - {app_name}",
+      "body": "BASE DE DONNÉES RÉTABLIE\n\nDe : {app_name} ({fqdn})\nHeure : {timestamp}\n\nLa base de données distante est disponible et le miroir local est synchronisé.\nDébut de l’interruption : {since}\nDurée en mode dégradé : {duration}\nÉcritures locales rejouées : {replayed}\nConflits conservés depuis la source distante : {conflicts}\n\n{app_name}\n{app_url}"
+    },
     "maintenance_recovered": {
       "subject": "Le serveur a quitté le mode maintenance - {app_name}",
-      "body": "SERVEUR RÉTABLI APRÈS LA MAINTENANCE\n\nDe : {app_name} ({fqdn})\nHeure : {timestamp}\n\nLe serveur a repris son fonctionnement normal après la maintenance.\nCause du rétablissement : {recovery_cause}\nRétabli le : {recovered_at}\nÉtat : {status}\nDurée de la maintenance : {duration}\n\n{app_name}\n{app_url}"
+      "body": "SERVEUR RÉTABLI APRÈS LA MAINTENANCE\n\nDe : {app_name} ({fqdn})\nHeure : {timestamp}\n\nLe serveur a repris son fonctionnement normal après la maintenance.\nCause du rétablissement : {cause}\nRétabli le : {recovered_at}\nÉtat : {status}\nDurée de la maintenance : {duration}\n\n{app_name}\n{app_url}"
     },
     "scheduler_error": {
       "subject": "Échec d’une tâche planifiée - {app_name}",
@@ -1092,7 +1103,7 @@
     },
     "update_failed": {
       "subject": "Échec de la mise à jour - {app_name}",
-      "body": "Une mise à jour de {app_name} n’a pas pu être installée. Le binaire précédent reste disponible.\n\nVersion précédente : {previous_version}\nVersion tentée : {version}\nÉtape de l’échec : {failure_stage}\nMotif : {reason}\n\n{app_name} ({fqdn})\n{app_url}",
+      "body": "Une mise à jour de {app_name} n’a pas pu être installée. Le binaire précédent reste disponible.\n\nVersion précédente : {previous_version}\nVersion tentée : {version}\nÉtape de l’échec : {stage}\nMotif : {reason}\n\n{app_name} ({fqdn})\n{app_url}",
       "details_redacted": "Les détails sensibles ont été expurgés."
     },
     "update_installed": {
@@ -1118,6 +1129,26 @@
     "security_status_encrypted": {
       "subject": "Mise à jour de l’état du rapport de sécurité {tracking_id} de {app_name}",
       "body": "L’état de triage de votre rapport de sécurité a changé. Les détails figurent dans le message OpenPGP chiffré en pièce jointe.\n\nCe message ne contient aucun détail sur les vulnérabilités.\n\n{app_name} ({fqdn})\n{app_url}"
+    }
+  },
+  "email_values": {
+    "channel": {
+      "stable": "Stable",
+      "beta": "Bêta",
+      "devel": "Développement"
+    },
+    "stage": {
+      "checksum": "Vérification de somme",
+      "replace": "Remplacement"
+    },
+    "cause": {
+      "self_healing": "Récupération automatique",
+      "operator_restart": "Redémarrage par l’opérateur"
+    },
+    "status": {
+      "healthy": "Sain",
+      "degraded": "Dégradé",
+      "normal": "Normal"
     }
   },
   "web": {
@@ -1365,7 +1396,11 @@
     },
     "health": {
       "service_status": "État du service",
-      "degraded_reasons": "Motifs de dégradation",
+      "degraded_reasons_title": "Motifs de dégradation",
+      "degraded_reasons": {
+        "server_token_invalid": "Jeton opérateur invalide",
+        "secrets_unreadable": "Impossible de lire le fichier des secrets"
+      },
       "guidance": "Consignes de service",
       "maintenance": "Détails de maintenance",
       "maintenance_status": "Maintenance",
@@ -1517,6 +1552,10 @@
     },
     "privacy": {
       "consent_fallback": "Nous utilisons des cookies essentiels au fonctionnement du service. Les cookies de préférences et d’analyse sont facultatifs.",
+      "signal": {
+        "gpc_notice": "Le signal Global Privacy Control a été reçu. Les cookies non essentiels et l’analyse comportementale sont désactivés pour cette requête.",
+        "dnt_notice": "Le signal Do Not Track a été reçu. Les cookies non essentiels et l’analyse comportementale sont désactivés pour cette requête."
+      },
       "usage_not_sold": "Le service utilise les informations des requêtes pour fournir les recherches ZIP, améliorer sa fiabilité et prévenir les abus. Les données personnelles ne sont pas vendues.",
       "usage_sold": "Le service utilise les informations des requêtes pour les recherches ZIP, la fiabilité et la prévention des abus. Les données peuvent être partagées ou vendues selon cette politique.",
       "lead": "Comment cette instance traite les données de requête et les recherches géographiques.",
@@ -1755,6 +1794,36 @@
       "report_project_vulnerability": "Signaler en privé une vulnérabilité du projet",
       "copy": "Copier",
       "project_guidance": "Zipcodes propose la recherche de codes ZIP, la recherche textuelle, la complétion, les listes par ville et État, les recherches à proximité, les statistiques, des fiches aléatoires, le jeu de données complet et des opérations GeoIP. Essayez : trouver le code ZIP de Beverly Hills ; lister les codes ZIP près de 90210 dans un rayon de 10 miles ; ou rechercher la localisation de l’adresse IP publique de l’appelant. Les fiches ZIP sont en lecture seule. Les recherches à proximité respectent le rayon maximal configuré. Les données GeoIP peuvent être indisponibles tant que leur base n’a pas été téléchargée."
+    },
+    "well_known": {
+      "title": "Ressources well-known",
+      "lead": "Consultez les ressources publiques servies sous /.well-known. Cette page est en lecture seule.",
+      "entries": "Entrées prises en charge",
+      "preview": "Aperçu d’une réponse",
+      "path": "Chemin",
+      "tier": "Exigence",
+      "availability": "État de la fonction",
+      "source": "Source de la réponse",
+      "required": "Obligatoire",
+      "optional": "Facultatif",
+      "feature_gated": "Selon la fonction",
+      "available": "Disponible",
+      "unavailable": "Non servi actuellement (404)",
+      "config_routes": "Généré depuis la configuration, la requête et les routes publiques",
+      "generated": "Réponse générée",
+      "data_override": "Remplacement dans le répertoire de données (clearnet uniquement)",
+      "stored_key": "Clé publique de sécurité enregistrée",
+      "dynamic": "Défi HTTP-01 dynamique",
+      "select_label": "Entrée à prévisualiser",
+      "select_submit": "Afficher l’aperçu",
+      "token_label": "Jeton actif du défi HTTP-01",
+      "token_help": "Saisissez le jeton fourni pendant la validation du certificat. Les jetons ne sont jamais répertoriés ici.",
+      "token_required": "Un jeton de défi actif propre à la requête est nécessaire pour afficher une réponse exacte.",
+      "preview_status": "Statut HTTP {status}",
+      "response_status": "Statut de la réponse",
+      "content_type": "Type de contenu",
+      "not_available": "Indisponible",
+      "unsupported_note": "Les chemins /.well-known/* inconnus renvoient 404. Cet aperçu n’est pas un index de répertoire."
     }
   },
   "homepage": {

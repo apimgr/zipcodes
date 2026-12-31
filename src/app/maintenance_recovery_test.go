@@ -94,7 +94,7 @@ func TestCompleteMaintenanceRecoveryAppendsOnceAndPersistsNotificationDecision(t
 	notifications := 0
 	send := func(values map[string]string) {
 		notifications++
-		if values["recovery_cause"] != "self_healing" || values["status"] != "normal" {
+		if values["cause"] != "self_healing" || values["status"] != "normal" {
 			t.Errorf("recovery notification values = %#v", values)
 		}
 	}
@@ -160,11 +160,11 @@ func TestCompletedMaintenanceRecoveryRestartDoesNotNotifyAgain(t *testing.T) {
 func TestMaintenanceRecoveredValuesIncludeCauseTimeAndStatus(t *testing.T) {
 	recoveredAt := time.Date(2026, time.December, 2, 15, 4, 5, 0, time.FixedZone("offset", -5*60*60))
 	values := maintenanceRecoveredValues(map[string]string{"duration": "2m", "reason": "database_connection"}, "operator_restart", recoveredAt)
-	if values["recovery_cause"] != "operator_restart" || values["reason"] != "database_connection" || values["status"] != "normal" || values["recovered_at"] != "2026-12-02T20:04:05Z" || values["duration"] != "2m" {
+	if values["cause"] != "operator_restart" || values["reason"] != "database_connection" || values["status"] != "normal" || values["recovered_at"] != "2026-12-02T20:04:05Z" || values["duration"] != "2m" {
 		t.Fatalf("recovery notification values = %#v", values)
 	}
 	values = maintenanceRecoveredValues(map[string]string{"reason": "database_connection"}, "self_healing", recoveredAt)
-	if values["recovery_cause"] != "self_healing" || values["reason"] != "database_connection" || values["status"] != "normal" {
+	if values["cause"] != "self_healing" || values["reason"] != "database_connection" || values["status"] != "normal" {
 		t.Fatalf("self-healing notification values = %#v", values)
 	}
 }

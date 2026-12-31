@@ -403,14 +403,14 @@ func writeI2PHostname(path, address string) error {
 		return errors.New("invalid I2P hostname")
 	}
 	if current, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(current)) == address {
-		return os.Chmod(path, 0o600)
+		return os.Chmod(path, 0o644)
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".hostname-*")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
-	if err := tmp.Chmod(0o600); err != nil {
+	if err := tmp.Chmod(0o644); err != nil {
 		_ = tmp.Close()
 		return err
 	}

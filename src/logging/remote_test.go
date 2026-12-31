@@ -1,10 +1,15 @@
 package logging
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -160,6 +165,109 @@ func TestRemoteSyslogRFC5424OctetCountingAndRedaction(t *testing.T) {
 	}
 	if frame := strconv.Itoa(len(message)) + " " + message; !strings.HasPrefix(frame, strconv.Itoa(len(message))+" ") {
 		t.Fatalf("TCP frame = %q", frame)
+	}
+}
+
+func TestRemoteSyslogUnixSocketTransports(t *testing.T) {
+	t.Run("UDP datagram", func(t *testing.T) {
+		path := shortUnixSocketPath(t)
+		listener, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = listener.Close() }()
+		if err := listener.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		sink := &syslogSink{config: SyslogConfig{RequestTimeout: time.Second}, transport: "udp", address: path, unixSocket: true, appName: "zipcodes", facility: 1}
+		if err := sink.send(remoteEvent{kind: "server", level: "INFO", at: time.Now().UTC(), line: "started"}); err != nil {
+			t.Fatal(err)
+		}
+		buffer := make([]byte, 1024)
+		n, _, err := listener.ReadFromUnix(buffer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(string(buffer[:n]), "<") || !strings.Contains(string(buffer[:n]), " started") {
+			t.Fatalf("Unix datagram = %q", buffer[:n])
+		}
+	})
+
+	t.Run("TCP stream uses octet counting", func(t *testing.T) {
+		path := shortUnixSocketPath(t)
+		listener, err := net.Listen("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = listener.Close() }()
+		if err := listener.(*net.UnixListener).SetDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		received := make(chan string, 1)
+		go func() {
+			connection, acceptErr := listener.Accept()
+			if acceptErr != nil {
+				received <- "accept error: " + acceptErr.Error()
+				return
+			}
+			defer func() { _ = connection.Close() }()
+			reader := bufio.NewReader(connection)
+			lengthText, readErr := reader.ReadString(' ')
+			if readErr != nil {
+				received <- "frame length error: " + readErr.Error()
+				return
+			}
+			length, parseErr := strconv.Atoi(strings.TrimSpace(lengthText))
+			if parseErr != nil {
+				received <- "frame length invalid"
+				return
+			}
+			message := make([]byte, length)
+			if _, readErr := io.ReadFull(reader, message); readErr != nil {
+				received <- "frame body error: " + readErr.Error()
+				return
+			}
+			received <- string(message)
+		}()
+		sink := &syslogSink{config: SyslogConfig{RequestTimeout: time.Second}, transport: "tcp", address: path, unixSocket: true, appName: "zipcodes", facility: 1}
+		if err := sink.send(remoteEvent{kind: "server", level: "INFO", at: time.Now().UTC(), line: "started"}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case message := <-received:
+			if !strings.Contains(message, " started") {
+				t.Fatalf("Unix stream frame body = %q", message)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("Unix stream message was not received")
+		}
+	})
+}
+
+func shortUnixSocketPath(t *testing.T) string {
+	t.Helper()
+	root := os.Getenv("PROJECT_TMP_DIR")
+	if root == "" {
+		root = os.TempDir()
+	}
+	directory, err := os.MkdirTemp(root, "syslog-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(directory); err != nil {
+			t.Errorf("remove Unix socket test directory: %v", err)
+		}
+	})
+	return filepath.Join(directory, "s.sock")
+}
+
+func TestRemoteSyslogRejectsTLSUnixSocketAndMapsCronFacility(t *testing.T) {
+	if _, err := newSyslogSink(SyslogConfig{Enabled: true, Address: "/run/syslog.sock", Transport: "tls"}, RemoteConfig{}, &Manager{}); err == nil {
+		t.Fatal("TLS accepted a Unix socket path")
+	}
+	if facility, ok := syslogFacility("cron"); !ok || facility != 9 {
+		t.Fatalf("cron facility = %d, valid=%t; want facility 9", facility, ok)
 	}
 }
 

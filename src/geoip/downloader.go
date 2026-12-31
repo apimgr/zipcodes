@@ -33,6 +33,14 @@ type DatabaseFiles struct {
 	ASNDB      string
 }
 
+type geoIPHTTPStatusError struct {
+	status int
+}
+
+func (e geoIPHTTPStatusError) Error() string {
+	return fmt.Sprintf("download failed with status: %d", e.status)
+}
+
 // DownloadDatabases downloads the latest ip-location-db databases.
 func DownloadDatabases(dataDir string) (*DatabaseFiles, error) {
 	return DownloadDatabasesInDir(filepath.Join(dataDir, "security", "geoip"))
@@ -100,26 +108,11 @@ func downloadSelectedDatabasesContext(ctx context.Context, geoipDir string, city
 			updateErrors = append(updateErrors, fmt.Errorf("prepare %s: %w", filename, err))
 			continue
 		}
-		if err := download(ctx, url, dbPath); err != nil {
+		if err := updateGeoIPDatabase(ctx, url, dbPath, geoipDir, databaseID, download, writeLastUpdated, writeGeoIPUpdateFailure, clearGeoIPUpdateFailure); err != nil {
 			if ctx.Err() != nil {
 				return dbFiles, errors.Join(append(updateErrors, ctx.Err())...)
 			}
-			updateErrors = append(updateErrors, fmt.Errorf("failed to download %s: %w", filename, err))
-			if markerErr := writeGeoIPUpdateFailure(geoipDir, databaseID); markerErr != nil {
-				updateErrors = append(updateErrors, fmt.Errorf("record %s update failure: %w", databaseID, markerErr))
-			}
-			continue
-		}
-		if err := writeLastUpdated(geoipDir, databaseID, time.Now().UTC()); err != nil {
-			updateErrors = append(updateErrors, fmt.Errorf("record %s update time: %w", databaseID, err))
-			if markerErr := writeGeoIPUpdateFailure(geoipDir, databaseID); markerErr != nil {
-				updateErrors = append(updateErrors, fmt.Errorf("record %s update failure: %w", databaseID, markerErr))
-			}
-			continue
-		}
-		if err := clearGeoIPUpdateFailure(geoipDir, databaseID); err != nil {
-			updateErrors = append(updateErrors, fmt.Errorf("clear %s update failure: %w", databaseID, err))
-			continue
+			updateErrors = append(updateErrors, fmt.Errorf("update %s: %w", filename, err))
 		}
 	}
 	if len(updateErrors) > 0 {
@@ -127,6 +120,165 @@ func downloadSelectedDatabasesContext(ctx context.Context, geoipDir string, city
 	}
 
 	return dbFiles, nil
+}
+
+func updateGeoIPDatabase(
+	ctx context.Context,
+	url, databasePath, geoipDir, databaseID string,
+	download func(context.Context, string, string) error,
+	writeMarker func(string, string, time.Time) error,
+	writeFailure func(string, string, string) error,
+	clearFailure func(string, string) error,
+) (resultErr error) {
+	snapshots, err := snapshotGeoIPFiles(
+		databasePath,
+		filepath.Join(geoipDir, databaseID+".last_updated"),
+		filepath.Join(geoipDir, databaseID+".update_failed"),
+	)
+	if err != nil {
+		return fmt.Errorf("snapshot prior GeoIP state: %w", err)
+	}
+	defer func() {
+		if err := snapshots.cleanup(); err != nil {
+			resultErr = errors.Join(resultErr, fmt.Errorf("remove GeoIP rollback snapshot: %w", err))
+		}
+	}()
+
+	downloadErr := download(ctx, url, databasePath)
+	if downloadErr != nil {
+		if ctx.Err() != nil {
+			return errors.Join(downloadErr, snapshots.restore())
+		}
+		if restoreErr := snapshots.restore(); restoreErr != nil {
+			downloadErr = errors.Join(downloadErr, fmt.Errorf("restore previous GeoIP state: %w", restoreErr))
+		}
+		if markerErr := writeFailure(geoipDir, databaseID, geoIPFailureHealthStatus(downloadErr)); markerErr != nil {
+			downloadErr = errors.Join(downloadErr, fmt.Errorf("record update failure: %w", markerErr))
+		}
+		return downloadErr
+	}
+
+	if err := writeMarker(geoipDir, databaseID, time.Now().UTC()); err != nil {
+		return rollbackGeoIPUpdate(snapshots, geoipDir, databaseID, writeFailure, fmt.Errorf("record update time: %w", err))
+	}
+	if err := clearFailure(geoipDir, databaseID); err != nil {
+		return rollbackGeoIPUpdate(snapshots, geoipDir, databaseID, writeFailure, fmt.Errorf("clear update failure: %w", err))
+	}
+	return nil
+}
+
+type geoIPFileSnapshot struct {
+	path    string
+	backup  string
+	existed bool
+}
+
+type geoIPStateSnapshot []geoIPFileSnapshot
+
+func snapshotGeoIPFiles(paths ...string) (geoIPStateSnapshot, error) {
+	snapshots := make(geoIPStateSnapshot, 0, len(paths))
+	for _, path := range paths {
+		snapshot, err := snapshotGeoIPFile(path)
+		if err != nil {
+			cleanupErr := geoIPStateSnapshot(snapshots).cleanup()
+			if cleanupErr != nil {
+				return nil, errors.Join(err, fmt.Errorf("remove partial GeoIP rollback snapshots: %w", cleanupErr))
+			}
+			return nil, err
+		}
+		snapshots = append(snapshots, snapshot)
+	}
+	return snapshots, nil
+}
+
+func snapshotGeoIPFile(path string) (geoIPFileSnapshot, error) {
+	snapshot := geoIPFileSnapshot{path: path}
+	source, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return snapshot, nil
+	}
+	if err != nil {
+		return snapshot, err
+	}
+	defer func() { _ = source.Close() }()
+	info, err := source.Stat()
+	if err != nil {
+		return snapshot, err
+	}
+	if !info.Mode().IsRegular() {
+		return snapshot, fmt.Errorf("%s is not a regular file", filepath.Base(path))
+	}
+	backup, err := os.CreateTemp(filepath.Dir(path), ".geoip-rollback-*.tmp")
+	if err != nil {
+		return snapshot, err
+	}
+	snapshot.backup = backup.Name()
+	if err := backup.Chmod(info.Mode().Perm()); err != nil {
+		_ = backup.Close()
+		_ = os.Remove(snapshot.backup)
+		return geoIPFileSnapshot{}, err
+	}
+	if _, err := io.Copy(backup, source); err != nil {
+		_ = backup.Close()
+		_ = os.Remove(snapshot.backup)
+		return geoIPFileSnapshot{}, err
+	}
+	if err := backup.Sync(); err != nil {
+		_ = backup.Close()
+		_ = os.Remove(snapshot.backup)
+		return geoIPFileSnapshot{}, err
+	}
+	if err := backup.Close(); err != nil {
+		_ = os.Remove(snapshot.backup)
+		return geoIPFileSnapshot{}, err
+	}
+	snapshot.existed = true
+	return snapshot, nil
+}
+
+func (snapshots geoIPStateSnapshot) restore() error {
+	var restoreErrors []error
+	for _, snapshot := range snapshots {
+		if snapshot.existed {
+			if err := replaceFile(snapshot.backup, snapshot.path); err != nil {
+				restoreErrors = append(restoreErrors, fmt.Errorf("restore %s: %w", filepath.Base(snapshot.path), err))
+				continue
+			}
+			continue
+		}
+		if err := os.Remove(snapshot.path); err != nil && !os.IsNotExist(err) {
+			restoreErrors = append(restoreErrors, fmt.Errorf("remove new %s: %w", filepath.Base(snapshot.path), err))
+		}
+	}
+	return errors.Join(restoreErrors...)
+}
+
+func (snapshots geoIPStateSnapshot) cleanup() error {
+	var cleanupErrors []error
+	for _, snapshot := range snapshots {
+		if snapshot.backup == "" {
+			continue
+		}
+		if err := os.Remove(snapshot.backup); err != nil && !os.IsNotExist(err) {
+			cleanupErrors = append(cleanupErrors, fmt.Errorf("remove GeoIP rollback snapshot: %w", err))
+		}
+	}
+	return errors.Join(cleanupErrors...)
+}
+
+func rollbackGeoIPUpdate(
+	snapshots geoIPStateSnapshot,
+	geoipDir, databaseID string,
+	writeFailure func(string, string, string) error,
+	updateErr error,
+) error {
+	if err := snapshots.restore(); err != nil {
+		updateErr = errors.Join(updateErr, fmt.Errorf("restore previous GeoIP state: %w", err))
+	}
+	if err := writeFailure(geoipDir, databaseID, "degraded"); err != nil {
+		updateErr = errors.Join(updateErr, fmt.Errorf("record update failure: %w", err))
+	}
+	return updateErr
 }
 
 func databaseIDForPath(path string) string {
@@ -144,7 +296,7 @@ func databaseIDForPath(path string) string {
 	}
 }
 
-func writeGeoIPUpdateFailure(geoipDir, databaseID string) error {
+func writeGeoIPUpdateFailure(geoipDir, databaseID, healthStatus string) error {
 	file, err := os.CreateTemp(geoipDir, "."+databaseID+".update_failed-*.tmp")
 	if err != nil {
 		return err
@@ -155,7 +307,7 @@ func writeGeoIPUpdateFailure(geoipDir, databaseID string) error {
 		_ = file.Close()
 		return err
 	}
-	if _, err := fmt.Fprintf(file, "%s\n", time.Now().UTC().Format(time.RFC3339)); err != nil {
+	if _, err := fmt.Fprintf(file, "%s\n", healthStatus); err != nil {
 		_ = file.Close()
 		return err
 	}
@@ -245,7 +397,7 @@ func downloadTemporaryFileContext(parent context.Context, url, destination strin
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download failed with status: %d", response.StatusCode)
+		return "", geoIPHTTPStatusError{status: response.StatusCode}
 	}
 	if response.ContentLength > 500<<20 {
 		return "", fmt.Errorf("download exceeds maximum allowed size")
@@ -281,6 +433,19 @@ func downloadTemporaryFileContext(parent context.Context, url, destination strin
 		return "", err
 	}
 	return temporaryPath, nil
+}
+
+func geoIPFailureHealthStatus(err error) string {
+	var statusErr geoIPHTTPStatusError
+	if !errors.As(err, &statusErr) {
+		return "degraded"
+	}
+	switch statusErr.status {
+	case http.StatusNotFound, http.StatusGone, http.StatusUnauthorized, http.StatusForbidden, http.StatusMethodNotAllowed:
+		return "error"
+	default:
+		return "degraded"
+	}
 }
 
 func installTemporaryFile(temporaryPath, destination string) error {

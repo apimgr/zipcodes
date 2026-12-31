@@ -8,12 +8,32 @@ import (
 	"math"
 	"net/url"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+func TestSplitSchemaIndexesDefersIndexesUntilAfterMigrations(t *testing.T) {
+	statements, indexes := splitSchemaIndexes(`
+CREATE TABLE IF NOT EXISTS sample (id INTEGER PRIMARY KEY);
+CREATE INDEX IF NOT EXISTS idx_sample_id ON sample(id);
+ALTER TABLE sample ADD COLUMN name TEXT NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sample_name ON sample(name);
+`)
+	if len(statements) != 2 || len(indexes) != 2 {
+		t.Fatalf("schema phases contain %d statements and %d indexes; want 2 each", len(statements), len(indexes))
+	}
+	if !strings.HasPrefix(strings.TrimSpace(statements[0]), "CREATE TABLE") || !strings.HasPrefix(strings.TrimSpace(statements[1]), "ALTER TABLE") {
+		t.Fatalf("non-index schema statements lost source order: %#v", statements)
+	}
+	for _, statement := range indexes {
+		upper := strings.ToUpper(strings.TrimSpace(statement))
+		if !strings.HasPrefix(upper, "CREATE INDEX ") && !strings.HasPrefix(upper, "CREATE UNIQUE INDEX ") {
+			t.Fatalf("non-index statement was deferred to the index phase: %q", statement)
+		}
+	}
+}
 
 func TestSchemaMigrationErrorNamesTableAndStatement(t *testing.T) {
 	sentinel := errors.New("migration failed")
@@ -23,6 +43,7 @@ func TestSchemaMigrationErrorNamesTableAndStatement(t *testing.T) {
 	}{
 		{statement: `CREATE TABLE IF NOT EXISTS "audit_log" (id INTEGER)`, table: "audit_log"},
 		{statement: `CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_log(timestamp)`, table: "audit_log"},
+		{statement: `CREATE UNIQUE INDEX IF NOT EXISTS idx_token_public_id ON api_tokens(public_id)`, table: "api_tokens"},
 		{statement: `ALTER TABLE zipcodes ADD COLUMN state_full TEXT`, table: "zipcodes"},
 		{statement: `INSERT INTO rate_limit_identity_state(id) VALUES(1)`, table: "rate_limit_identity_state"},
 		{statement: `UPDATE scheduler_tasks SET enabled=1`, table: "scheduler_tasks"},
@@ -115,17 +136,17 @@ func TestProbeWritePersistsRecoverySentinel(t *testing.T) {
 	}
 }
 
-func TestSchedulerSchemaMigrationPreservesLegacyStateAndHistory(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "scheduler-legacy.db")
+func TestOutdatedSchedulerSchemaResetsWithoutLegacyConversion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "scheduler-outdated.db")
 	legacy, err := sql.Open("sqlite", sqliteDSN(path, false))
 	if err != nil {
 		t.Fatal(err)
 	}
 	statements := []string{
-		`CREATE TABLE scheduler_tasks(id TEXT NOT NULL DEFAULT '', name TEXT PRIMARY KEY, interval_seconds INTEGER NOT NULL, schedule TEXT NOT NULL DEFAULT '', next_run INTEGER NOT NULL, last_run INTEGER, last_status TEXT, last_error TEXT, run_count INTEGER NOT NULL DEFAULT 0, fail_count INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL)`,
-		`INSERT INTO scheduler_tasks(id,name,interval_seconds,schedule,next_run,last_status,run_count,enabled,updated_at) VALUES('','legacy-task',300,'@every 5m',1900000000,'success',7,1,1800000000)`,
-		`CREATE TABLE scheduler_history(id TEXT PRIMARY KEY, name TEXT NOT NULL, task_id TEXT NOT NULL DEFAULT '', ran_at INTEGER NOT NULL, finished_at INTEGER NOT NULL, status TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0)`,
-		`INSERT INTO scheduler_history(id,name,task_id,ran_at,finished_at,status,error,duration_ms) VALUES('opaque-history-key','legacy-task','',1700000000,1700000001,'success','',1000)`,
+		`CREATE TABLE scheduler_tasks(task_name TEXT PRIMARY KEY, interval_seconds INTEGER NOT NULL, next_run INTEGER NOT NULL)`,
+		`INSERT INTO scheduler_tasks(task_name,interval_seconds,next_run) VALUES('legacy-task',300,1900000000)`,
+		`CREATE TABLE scheduler_history(id TEXT PRIMARY KEY, name TEXT NOT NULL, ran_at INTEGER NOT NULL, status TEXT NOT NULL)`,
+		`INSERT INTO scheduler_history(id,name,ran_at,status) VALUES('legacy-history','legacy-task',1700000000,'success')`,
 	}
 	for _, statement := range statements {
 		if _, err := legacy.Exec(statement); err != nil {
@@ -141,83 +162,16 @@ func TestSchedulerSchemaMigrationPreservesLegacyStateAndHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	state, exists, err := db.GetScheduledTask("legacy-task")
-	if err != nil || !exists || state.Schedule != "@every 5m" || state.Interval != 5*time.Minute || !state.Enabled {
-		t.Fatalf("migrated task state = %#v, exists=%t, err=%v", state, exists, err)
+	if _, exists, err := db.GetScheduledTask("legacy-task"); err != nil || exists {
+		t.Fatalf("legacy scheduled task survived template reset: exists=%t error=%v", exists, err)
 	}
-	var taskID string
-	var startedAt int64
-	if err := db.conn.QueryRow(`SELECT task_id,started_at FROM scheduler_history`).Scan(&taskID, &startedAt); err != nil || taskID != "legacy-task" || startedAt != 1700000000 {
-		t.Fatalf("migrated history = task %q at %d, err=%v", taskID, startedAt, err)
+	var historyRows int
+	if err := db.conn.QueryRow(`SELECT COUNT(*) FROM scheduler_history`).Scan(&historyRows); err != nil || historyRows != 0 {
+		t.Fatalf("legacy scheduler history rows = %d, error = %v", historyRows, err)
 	}
-	var historyIDType string
-	var historyIDPrimary int
-	if err := db.conn.QueryRow(`SELECT type,pk FROM pragma_table_info('scheduler_history') WHERE name='id'`).Scan(&historyIDType, &historyIDPrimary); err != nil {
-		t.Fatal(err)
-	}
-	if historyIDType != "TEXT" || historyIDPrimary != 1 {
-		t.Fatalf("scheduler history key schema changed: type=%q primary=%d", historyIDType, historyIDPrimary)
-	}
-	var historyID string
-	if err := db.conn.QueryRow(`SELECT id FROM scheduler_history WHERE task_id='legacy-task'`).Scan(&historyID); err != nil || historyID != "opaque-history-key" {
-		t.Fatalf("scheduler history key = %q, err=%v", historyID, err)
-	}
-	history, err := db.ListScheduledTaskHistory("legacy-task", 10)
-	if err != nil || len(history) != 1 || history[0].Status != "success" {
-		t.Fatalf("history read after opaque-key migration = %#v, err=%v", history, err)
-	}
-	started := time.Unix(1700000100, 0).UTC()
-	if err := db.RecordScheduledTaskRun("legacy-task", started, started.Add(5*time.Second), nil); err != nil {
-		t.Fatalf("insert scheduler history after opaque-key migration: %v", err)
-	}
-	history, err = db.ListScheduledTaskHistory("legacy-task", 10)
-	if err != nil || len(history) != 2 || history[0].Status != "success" || !history[0].StartedAt.Equal(started) {
-		t.Fatalf("scheduler history read after legacy text-key insert = %#v, err=%v", history, err)
-	}
-	var newHistoryID, existingHistoryID string
-	if err := db.conn.QueryRow(`SELECT id FROM scheduler_history WHERE started_at=?`, started.Unix()).Scan(&newHistoryID); err != nil {
-		t.Fatal(err)
-	}
-	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(newHistoryID) || newHistoryID == historyID {
-		t.Fatalf("new text history key = %q, existing key = %q", newHistoryID, historyID)
-	}
-	if err := db.conn.QueryRow(`SELECT id FROM scheduler_history WHERE started_at=1700000000`).Scan(&existingHistoryID); err != nil || existingHistoryID != historyID {
-		t.Fatalf("existing opaque history key changed: got %q want %q, err=%v", existingHistoryID, historyID, err)
-	}
-	var taskIDPrimary, taskNamePrimary int
-	if err := db.conn.QueryRow(`SELECT (SELECT pk FROM pragma_table_info('scheduler_tasks') WHERE name='id'), (SELECT pk FROM pragma_table_info('scheduler_tasks') WHERE name='name'), (SELECT pk FROM pragma_table_info('scheduler_history') WHERE name='id')`).Scan(&taskIDPrimary, &taskNamePrimary, &historyIDPrimary); err != nil {
-		t.Fatal(err)
-	}
-	if taskIDPrimary != 0 || taskNamePrimary != 1 || historyIDPrimary != 1 {
-		t.Fatalf("migration changed existing primary keys: scheduler_tasks.id=%d scheduler_tasks.name=%d scheduler_history.id=%d", taskIDPrimary, taskNamePrimary, historyIDPrimary)
-	}
-	columns, err := db.conn.QueryContext(context.Background(), `PRAGMA table_info(scheduler_tasks)`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = columns.Close() }()
-	lockColumns := map[string]bool{}
-	legacyInterval := false
-	for columns.Next() {
-		var cid, notNull, primary int
-		var name, typ string
-		var defaultValue any
-		if err := columns.Scan(&cid, &name, &typ, &notNull, &defaultValue, &primary); err != nil {
-			t.Fatal(err)
-		}
-		if name == "interval_seconds" {
-			legacyInterval = true
-			continue
-		}
-		if name == "locked_by" || name == "locked_at" {
-			lockColumns[name] = true
-		}
-	}
-	if !lockColumns["locked_by"] || !lockColumns["locked_at"] {
-		t.Fatalf("migrated scheduler task lock columns = %v", lockColumns)
-	}
-	if !legacyInterval {
-		t.Fatal("migration removed the legacy interval column")
+	var legacyColumn int
+	if err := db.conn.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('scheduler_tasks') WHERE name='interval_seconds'`).Scan(&legacyColumn); err != nil || legacyColumn != 0 {
+		t.Fatalf("legacy interval column count = %d, error = %v", legacyColumn, err)
 	}
 }
 
@@ -297,6 +251,35 @@ func TestRecoveryQueuesPersistedInterruptedTaskRegardlessOfAge(t *testing.T) {
 	state, exists, err := db.GetScheduledTask("task")
 	if err != nil || !exists || state.LastStatus != "interrupted" || !state.NextRun.Equal(scheduled) || state.FailCount != 2 || state.LastError != "preserve this" {
 		t.Fatalf("persisted interrupted task = %#v, exists=%t, err=%v", state, exists, err)
+	}
+}
+
+func TestSkippedScheduledOccurrenceIsRecordedWithoutCompletingActiveRun(t *testing.T) {
+	db := testDB(t)
+	scheduled := time.Now().UTC().Truncate(time.Second)
+	if err := db.SaveScheduledTaskWithSchedule("overlap", "@every 1m", scheduled, true); err != nil {
+		t.Fatal(err)
+	}
+	acquired, err := db.BeginScheduledTaskRun("overlap", "node-a", scheduled, time.Hour)
+	if err != nil || !acquired {
+		t.Fatalf("begin scheduled task acquired=%t, err=%v", acquired, err)
+	}
+	if err := db.RecordSkippedScheduledTaskOccurrenceContext(context.Background(), "overlap", scheduled.Add(time.Minute)); err != nil {
+		t.Fatalf("record skipped occurrence: %v", err)
+	}
+	if err := db.RecordSkippedScheduledTaskOccurrenceContext(context.Background(), "overlap", scheduled.Add(time.Minute)); err != nil {
+		t.Fatalf("repeat skipped occurrence callback: %v", err)
+	}
+	state, exists, err := db.GetScheduledTask("overlap")
+	if err != nil || !exists || state.LastStatus != "running" || state.RunCount != 0 || state.FailCount != 0 {
+		t.Fatalf("skipped occurrence changed active task state: %#v, exists=%t, err=%v", state, exists, err)
+	}
+	history, err := db.ListScheduledTaskHistory("overlap", 10)
+	if err != nil || len(history) != 2 {
+		t.Fatalf("history = %#v, err=%v; want running and skipped rows", history, err)
+	}
+	if history[0].Status != "skipped" || !history[0].StartedAt.Equal(scheduled.Add(time.Minute)) || !history[0].FinishedAt.Equal(scheduled.Add(time.Minute)) {
+		t.Fatalf("latest history row = %#v, want the skipped scheduled occurrence", history[0])
 	}
 }
 
@@ -613,6 +596,98 @@ func TestSQLiteConcurrentReadersAndWriters(t *testing.T) {
 	close(errCh)
 	for err := range errCh {
 		t.Errorf("concurrent database operation: %v", err)
+	}
+}
+
+func TestSQLiteTransactionFailuresLeaveWriterUsable(t *testing.T) {
+	db, err := Initialize(filepath.Join(t.TempDir(), "transaction-failure.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	for _, statement := range []string{
+		`CREATE TABLE transaction_parents (id INTEGER PRIMARY KEY)`,
+		`CREATE TABLE transaction_children (parent_id INTEGER REFERENCES transaction_parents(id) DEFERRABLE INITIALLY DEFERRED)`,
+	} {
+		if _, err := db.conn.writeDB.ExecContext(context.Background(), statement); err != nil {
+			t.Fatalf("create transaction failure fixture: %v", err)
+		}
+	}
+
+	callbackFailure := errors.New("injected callback failure")
+	err = db.Transaction(context.Background(), time.Second, func(tx *instrumentedTx) error {
+		if _, err := tx.ExecContext(context.Background(), `INSERT INTO transaction_parents(id) VALUES(10)`); err != nil {
+			return err
+		}
+		return callbackFailure
+	})
+	if !errors.Is(err, callbackFailure) {
+		t.Fatalf("callback failure = %v, want wrapped sentinel", err)
+	}
+	if err := db.Transaction(context.Background(), time.Second, func(tx *instrumentedTx) error {
+		_, err := tx.ExecContext(context.Background(), `INSERT INTO transaction_parents(id) VALUES(1)`)
+		return err
+	}); err != nil {
+		t.Fatalf("writer after callback rollback: %v", err)
+	}
+	var rolledBack int
+	if err := db.conn.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM transaction_parents WHERE id = 10`).Scan(&rolledBack); err != nil || rolledBack != 0 {
+		t.Fatalf("callback transaction rows = %d, err=%v; want rollback", rolledBack, err)
+	}
+
+	err = db.Transaction(context.Background(), time.Second, func(tx *instrumentedTx) error {
+		_, err := tx.ExecContext(context.Background(), `INSERT INTO transaction_children(parent_id) VALUES(2)`)
+		return err
+	})
+	if err == nil {
+		t.Fatal("deferred foreign-key violation unexpectedly committed")
+	}
+	if err := db.Transaction(context.Background(), time.Second, func(tx *instrumentedTx) error {
+		if _, err := tx.ExecContext(context.Background(), `INSERT INTO transaction_parents(id) VALUES(2)`); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(context.Background(), `INSERT INTO transaction_children(parent_id) VALUES(2)`)
+		return err
+	}); err != nil {
+		t.Fatalf("writer after failed commit: %v", err)
+	}
+}
+
+func TestSQLiteFileURLAndAbsolutePathShareFile(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "shared-path.db")
+	fileURL := "file://" + filepath.ToSlash(dbPath)
+	db, err := Initialize(fileURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := db.Transaction(ctx, time.Second, func(tx *instrumentedTx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO dataset_metadata(key, value) VALUES(?, ?)`, "path_contract", "same-file")
+		return err
+	}); err != nil {
+		_ = db.Close()
+		t.Fatalf("write through file URL: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = Initialize(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	var value string
+	if err := db.conn.QueryRowContext(ctx, `SELECT value FROM dataset_metadata WHERE key = ?`, "path_contract").Scan(&value); err != nil || value != "same-file" {
+		t.Fatalf("absolute-path read = %q, err=%v; want data from file URL", value, err)
 	}
 }
 

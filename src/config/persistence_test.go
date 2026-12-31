@@ -65,29 +65,3 @@ func TestPersistSettingUsesHighestPrecedenceDropIn(t *testing.T) {
 		t.Fatalf("lower-precedence server.yml changed: %s", unchanged)
 	}
 }
-
-func TestMigrateConfigurationDoesNotSplitSettingsIntoDropIns(t *testing.T) {
-	configDir := t.TempDir()
-	serverPath := filepath.Join(configDir, "server.yml")
-	original := []byte("server:\n  branding:\n    title: Operator title\n  scheduler:\n    tasks:\n      cleanup:\n        enabled: true\n")
-	if err := os.WriteFile(serverPath, original, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	changed, err := MigrateConfiguration(serverPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if changed {
-		t.Fatal("ordinary configuration was unexpectedly migrated")
-	}
-	got, err := os.ReadFile(serverPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != string(original) {
-		t.Fatalf("server.yml changed without a legacy key migration: %s", got)
-	}
-	if _, err := os.Stat(filepath.Join(configDir, "server.d")); !os.IsNotExist(err) {
-		t.Fatalf("migration created server.d: %v", err)
-	}
-}

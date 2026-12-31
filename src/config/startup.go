@@ -14,13 +14,14 @@ import (
 // StartupSettings contains the small set of configuration values needed
 // before the server's full configuration is loaded.
 type StartupSettings struct {
-	LogDir    string
-	AuditFile string
-	BackupDir string
-	Port      string
-	Address   string
-	Daemonize bool
-	PIDFile   bool
+	LogDir            string
+	AuditFile         string
+	BackupDir         string
+	DNSCredentialFile string
+	Port              string
+	Address           string
+	Daemonize         bool
+	PIDFile           bool
 }
 
 type startupBooleanValue struct {
@@ -56,15 +57,21 @@ func LoadStartupSettings(path string) StartupSettings {
 				Dir   *string `yaml:"dir"`
 				Audit struct {
 					File *string `yaml:"file"`
-				} `yaml:"audit"`
-			} `yaml:"log"`
+				} `yaml:"audit_log"`
+			} `yaml:"logging"`
 			Server struct {
-				Port          *string             `yaml:"port"`
-				Address       *string             `yaml:"address"`
-				Daemonize     startupBooleanValue `yaml:"daemonize"`
-				PID           startupBooleanValue `yaml:"pid"`
-				LegacyPIDFile startupBooleanValue `yaml:"pidfile"`
+				Port      *string             `yaml:"port"`
+				Address   *string             `yaml:"address"`
+				Daemonize startupBooleanValue `yaml:"daemonize"`
+				PID       startupBooleanValue `yaml:"pid_file"`
 			} `yaml:"server"`
+			SSL struct {
+				LetsEncrypt struct {
+					DNS struct {
+						Credentials map[string]string `yaml:"credentials"`
+					} `yaml:"dns"`
+				} `yaml:"letsencrypt"`
+			} `yaml:"ssl"`
 			Backup struct {
 				Dir *string `yaml:"dir"`
 			} `yaml:"backup"`
@@ -92,17 +99,20 @@ func LoadStartupSettings(path string) StartupSettings {
 		if values.Backup.Dir != nil {
 			settings.BackupDir = *values.Backup.Dir
 		}
+		if path, exists := values.SSL.LetsEncrypt.DNS.Credentials["DNSUPDATE_TSIG_FILE"]; exists {
+			settings.DNSCredentialFile = path
+		} else if path, exists := values.SSL.LetsEncrypt.DNS.Credentials["RFC2136_TSIG_FILE"]; exists {
+			settings.DNSCredentialFile = path
+		}
 		if values.Server.Daemonize.present {
 			settings.Daemonize = parseStartupBoolean(values.Server.Daemonize.value, false)
 		}
 		if values.Server.PID.present {
 			settings.PIDFile = parseStartupBoolean(values.Server.PID.value, true)
-		} else if values.Server.LegacyPIDFile.present {
-			settings.PIDFile = parseStartupBoolean(values.Server.LegacyPIDFile.value, true)
 		}
 	}
 	read(path)
-	directory := projectpaths.ResolveConfigDropInDir(filepath.Dir(path), true)
+	directory := projectpaths.ResolveConfigDropInDir(filepath.Dir(path))
 	entries, err := os.ReadDir(directory)
 	if err != nil {
 		return settings

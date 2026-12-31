@@ -304,7 +304,11 @@ func resolveServerCommandLanguage(flagLanguage, configDir string) string {
 		return i18n.ResolveCLI(flagLanguage, "")
 	}
 	if cfg, err := config.LoadReadOnly(filepath.Join(safeConfigDir, "server.yml")); err == nil {
-		return i18n.ResolveCLI(flagLanguage, cfg.Lang)
+		configuredLanguage := cfg.Lang
+		if configuredLanguage == "" {
+			configuredLanguage = cfg.I18N.DefaultLanguage
+		}
+		return i18n.ResolveCLI(flagLanguage, configuredLanguage)
 	}
 	return i18n.ResolveCLI(flagLanguage, "")
 }
@@ -357,6 +361,14 @@ func handleUpdateCommand(command string, args []string, configDir, dataDir strin
 		return 0
 	}
 	installer := updatepkg.Installer{DataDir: dataDir, ConfigDir: configDir, CurrentVersion: RuntimeVersion, BuildEpoch: runtimeBuildEpoch(), StartedElevated: elevated}
+	if parts[0] == "yes" || parts[0] == "rollback" {
+		resolved, resolveErr := installer.ResolvePaths()
+		if resolveErr != nil {
+			fmt.Fprintln(os.Stderr, i18n.T(lang, "cli.update_stage_failed", map[string]any{"error": resolveErr}))
+			return 1
+		}
+		installer = resolved
+	}
 	if parts[0] == "rollback" {
 		if len(parts) != 1 {
 			fmt.Fprintln(os.Stderr, i18n.T(lang, "cli.update_rollback_usage", nil))

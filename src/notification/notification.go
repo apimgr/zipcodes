@@ -1,4 +1,4 @@
-package notifications
+package notification
 
 import (
 	"context"
@@ -102,7 +102,9 @@ func (m *Manager) RenderTemplate(name string, values map[string]string) (string,
 	if !hasValidOperatorOverride(cfg.TemplateDir, name) {
 		values, _ = localizedTemplateValues(cfg.DefaultLanguage, name, values)
 	} else {
-		localizeTimestampValues(values, notificationLanguage(cfg.DefaultLanguage, values))
+		language := notificationLanguage(cfg.DefaultLanguage, values)
+		localizeTimestampValues(values, language)
+		localizeEnumValues(values, language)
 	}
 	return Render(cfg.TemplateDir, name, values)
 }
@@ -196,17 +198,22 @@ func (m *Manager) Notify(ctx context.Context, template, recipient string, values
 	return m.NotifyWithReplyTo(ctx, template, recipient, "", values)
 }
 
+// NotifyWithSubjectPrefix sends a rendered notification with a fixed subject prefix.
+func (m *Manager) NotifyWithSubjectPrefix(ctx context.Context, template, recipient, prefix string, values map[string]string) error {
+	return m.notify(ctx, template, recipient, "", values, "", nil, prefix)
+}
+
 // NotifyWithReplyTo renders an embedded or operator template and uses the supplied reply address.
 func (m *Manager) NotifyWithReplyTo(ctx context.Context, template, recipient, replyTo string, values map[string]string) error {
-	return m.notify(ctx, template, recipient, replyTo, values, "", nil)
+	return m.notify(ctx, template, recipient, replyTo, values, "", nil, "")
 }
 
 // NotifyWithAttachment adds one base64-encoded file to a rendered notification.
 func (m *Manager) NotifyWithAttachment(ctx context.Context, template, recipient, replyTo, filename string, attachment []byte, values map[string]string) error {
-	return m.notify(ctx, template, recipient, replyTo, values, filename, attachment)
+	return m.notify(ctx, template, recipient, replyTo, values, filename, attachment, "")
 }
 
-func (m *Manager) notify(ctx context.Context, template, recipient, replyTo string, values map[string]string, filename string, attachment []byte) error {
+func (m *Manager) notify(ctx context.Context, template, recipient, replyTo string, values map[string]string, filename string, attachment []byte, subjectPrefix string) error {
 	m.mu.RLock()
 	cfg, status := m.cfg, m.status
 	m.mu.RUnlock()
@@ -229,11 +236,16 @@ func (m *Manager) notify(ctx context.Context, template, recipient, replyTo strin
 	if !hasValidOperatorOverride(cfg.TemplateDir, template) {
 		values, _ = localizedTemplateValues(cfg.DefaultLanguage, template, values)
 	} else {
-		localizeTimestampValues(values, notificationLanguage(cfg.DefaultLanguage, values))
+		language := notificationLanguage(cfg.DefaultLanguage, values)
+		localizeTimestampValues(values, language)
+		localizeEnumValues(values, language)
 	}
 	subject, body, err := Render(cfg.TemplateDir, template, values)
 	if err != nil {
 		return err
+	}
+	if prefix := strings.TrimSpace(subjectPrefix); prefix != "" && !strings.HasPrefix(subject, prefix) {
+		subject = prefix + " " + subject
 	}
 	sender := cfg.Sender
 	sender.ReplyTo = replyTo
@@ -333,13 +345,17 @@ func localizedTemplateValues(defaultLanguage, name string, values map[string]str
 	language := notificationLanguage(defaultLanguage, localized)
 	delete(localized, "language")
 	localizeTimestampValues(localized, language)
+	localizeEnumValues(localized, language)
 	keys, ok := map[string][2]string{
 		"backup_complete":           {"email_templates.backup_complete.subject", "email_templates.backup_complete.body"},
 		"backup_failed":             {"email_templates.backup_failed.subject", "email_templates.backup_failed.body"},
 		"contact":                   {"email_templates.contact.subject", "email_templates.contact.body"},
 		"database_error":            {"email_templates.database_error.subject", "email_templates.database_error.body"},
+		"database_recovered":        {"email_templates.database_recovered.subject", "email_templates.database_recovered.body"},
 		"disk_low":                  {"email_templates.disk_low.subject", "email_templates.disk_low.body"},
 		"maintenance_exhausted":     {"email_templates.maintenance_exhausted.subject", "email_templates.maintenance_exhausted.body"},
+		"maintenance_entered":       {"email_templates.maintenance_entered.subject", "email_templates.maintenance_entered.body"},
+		"self_healing_exhausted":    {"email_templates.self_healing_exhausted.subject", "email_templates.maintenance_exhausted.body"},
 		"maintenance_recovered":     {"email_templates.maintenance_recovered.subject", "email_templates.maintenance_recovered.body"},
 		"scheduler_error":           {"email_templates.scheduler_error.subject", "email_templates.scheduler_error.body"},
 		"security_alert":            {"email_templates.security_alert.subject", "email_templates.security_alert.body"},
@@ -364,6 +380,24 @@ func localizedTemplateValues(defaultLanguage, name string, values map[string]str
 		localized["email_body"] = i18n.T(language, keys[1], stringValues(localized))
 	}
 	return localized, language
+}
+
+func localizeEnumValues(values map[string]string, language string) {
+	enums := map[string]map[string]bool{
+		"channel": {"stable": true, "beta": true, "devel": true},
+		"stage":   {"checksum": true, "replace": true},
+		"cause":   {"self_healing": true, "operator_restart": true},
+		"status":  {"normal": true, "healthy": true, "degraded": true},
+	}
+	for field, known := range enums {
+		value, ok := values[field]
+		if !ok || !known[value] {
+			continue
+		}
+		if translated := i18n.T(language, "email_values."+field+"."+value, nil); translated != "" {
+			values[field] = translated
+		}
+	}
 }
 
 func notificationLanguage(defaultLanguage string, values map[string]string) string {
@@ -422,7 +456,7 @@ var (
 )
 
 func init() {
-	for _, v := range strings.Fields("app_name app_url fqdn onion_url onion_address i2p_url i2p_address notification_reply_to timestamp year event ip details filename size error expires_in expiry_date valid_until next_retry certificate_domain hostname version mode reason recovery_cause recovered_at path used_percent free threshold_percent since duration attempts current_version new_version channel previous_version failure_stage task_name next_run tracking_id status comment disclosure_date status_url email_subject email_body") {
+	for _, v := range strings.Fields("app_name app_url fqdn onion_url onion_address i2p_url i2p_address notification_reply_to timestamp year event ip details filename size error expires_in expiry_date valid_until next_retry certificate_domain hostname version mode reason cause recovered_at path used_percent free threshold_percent since duration attempts current_version new_version channel previous_version stage task_name next_run tracking_id status comment disclosure_date status_url email_subject email_body") {
 		variables[v] = true
 	}
 }
@@ -446,6 +480,7 @@ func Render(dir, name string, values map[string]string) (string, string, error) 
 			}
 		}
 	}
+	values = completeTemplateValues(values)
 	subject, body, err := parseTemplate(string(data))
 	if err != nil {
 		return "", "", err
@@ -474,6 +509,22 @@ func Render(dir, name string, values map[string]string) (string, string, error) 
 		return "", "", errors.New("invalid template subject")
 	}
 	return subject, body, nil
+}
+
+func completeTemplateValues(values map[string]string) map[string]string {
+	completed := make(map[string]string, len(values)+len(variables))
+	for name, value := range values {
+		completed[name] = value
+	}
+	for name := range variables {
+		if name == "email_subject" || name == "email_body" {
+			continue
+		}
+		if _, exists := completed[name]; !exists {
+			completed[name] = "n/a"
+		}
+	}
+	return completed
 }
 
 // PreviewTemplates validates and renders every embedded template and every
@@ -505,7 +556,7 @@ func PreviewTemplatesForLanguage(dir string, values map[string]string, language 
 	for _, name := range ordered {
 		preview := TemplatePreview{Name: name}
 		localizedValues, _ := localizedTemplateValues(language, name, values)
-		renderValues := values
+		var renderValues map[string]string
 		data, err := os.ReadFile(filepath.Join(dir, name+".tmpl"))
 		isOverride := err == nil
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -519,6 +570,14 @@ func PreviewTemplatesForLanguage(dir string, values map[string]string, language 
 				continue
 			}
 			renderValues = localizedValues
+		} else {
+			renderValues = make(map[string]string, len(values))
+			for key, value := range values {
+				renderValues[key] = value
+			}
+			previewLanguage := notificationLanguage(language, renderValues)
+			localizeTimestampValues(renderValues, previewLanguage)
+			localizeEnumValues(renderValues, previewLanguage)
 		}
 
 		preview.Errors = append(preview.Errors, validateTemplate(string(data), renderValues)...)
@@ -682,8 +741,8 @@ func BuildMessage(sender Sender, recipient, subject, body, fqdn string, now time
 	if strings.TrimSpace(body) == "" {
 		return nil, errors.New("body cannot be empty")
 	}
-	if fqdn == "" {
-		fqdn = "localhost"
+	if strings.TrimSpace(fqdn) == "" {
+		return nil, errors.New("message-id domain is required")
 	}
 	if sender.ReplyTo != "" {
 		if e := ValidateAddress(sender.ReplyTo); e != nil {

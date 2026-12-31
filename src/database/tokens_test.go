@@ -3,13 +3,27 @@ package database
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"path/filepath"
 	"regexp"
 	"testing"
 	"time"
 )
+
+func TestFreshTokenSchemaOmitsLegacyPublicIDIndex(t *testing.T) {
+	db, err := Initialize(filepath.Join(t.TempDir(), "fresh-token-schema.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var count int
+	if err := db.conn.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_api_tokens_public_id'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("fresh schema contains %d legacy public_id indexes, want none", count)
+	}
+}
 
 func TestAPITokenPrefixExistsMatchesStoredPrefixOnly(t *testing.T) {
 	db, err := Initialize(filepath.Join(t.TempDir(), "token-prefix.db"))
@@ -297,8 +311,8 @@ func TestScheduledTokenCleanupRemovesExpiredChallengesAndIdleOwners(t *testing.T
 	}
 }
 
-func TestLegacyIntegerTokenIDsUseOpaquePublicIDsWithoutRebuilding(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "legacy-tokens.db")
+func TestOutdatedIntegerTokenSchemaResetsWithoutConversion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "outdated-tokens.db")
 	legacy, err := sql.Open("sqlite", sqliteDSN(path, false))
 	if err != nil {
 		t.Fatal(err)
@@ -306,9 +320,8 @@ func TestLegacyIntegerTokenIDsUseOpaquePublicIDsWithoutRebuilding(t *testing.T) 
 	statements := []string{
 		`CREATE TABLE owners (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')), last_seen_at INTEGER NOT NULL DEFAULT (strftime('%s','now')))`,
 		`INSERT INTO owners(id) VALUES('owner-legacy')`,
-		`CREATE TABLE api_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id TEXT NOT NULL REFERENCES owners(id) ON DELETE CASCADE, kind TEXT NOT NULL CHECK(kind IN ('primary','linked')), name TEXT, token_hash TEXT NOT NULL UNIQUE, token_prefix TEXT NOT NULL, token_last4 TEXT NOT NULL, token_enc TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')), rotated_at INTEGER, expires_at INTEGER, last_used_at INTEGER, revoked_at INTEGER, revoked_reason TEXT)`,
+		`CREATE TABLE api_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id TEXT NOT NULL REFERENCES owners(id) ON DELETE CASCADE, kind TEXT NOT NULL CHECK(kind IN ('primary','linked')), name TEXT, token_hash TEXT NOT NULL UNIQUE, token_prefix TEXT NOT NULL, token_last4 TEXT NOT NULL, token_enc TEXT NOT NULL)`,
 		`INSERT INTO api_tokens(owner_id,kind,name,token_hash,token_prefix,token_last4,token_enc) VALUES('owner-legacy','primary',NULL,'legacy-hash','own_12345678','1234','encrypted')`,
-		`INSERT INTO api_tokens(owner_id,kind,name,token_hash,token_prefix,token_last4,token_enc) VALUES('owner-legacy','linked','legacy-linked','legacy-linked-hash','own_abcdefgh','5678','encrypted')`,
 	}
 	for _, statement := range statements {
 		if _, err := legacy.Exec(statement); err != nil {
@@ -324,100 +337,17 @@ func TestLegacyIntegerTokenIDsUseOpaquePublicIDsWithoutRebuilding(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	token, err := db.APITokenByHash("legacy-hash")
-	if err != nil {
+	if _, err := db.APITokenByHash("legacy-hash"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("legacy token survived template reset: %v", err)
+	}
+	var owners, tokens int
+	if err := db.conn.QueryRow(`SELECT COUNT(*) FROM owners`).Scan(&owners); err != nil {
 		t.Fatal(err)
 	}
-	if token.OwnerID != "owner-legacy" || token.Kind != "primary" || token.Scope != "global" || !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(token.ID) {
-		t.Fatalf("migrated token = %#v", token)
-	}
-	encoded, err := json.Marshal(token)
-	if err != nil {
+	if err := db.conn.QueryRow(`SELECT COUNT(*) FROM api_tokens`).Scan(&tokens); err != nil {
 		t.Fatal(err)
 	}
-	if regexp.MustCompile(`"id"\s*:\s*[12]([,}])`).Match(encoded) {
-		t.Fatalf("JSON exposed an integer token key: %s", encoded)
-	}
-	byID, err := db.APITokenByID("owner-legacy", token.ID)
-	if err != nil || byID.ID != token.ID {
-		t.Fatalf("legacy token lookup by public ID = %#v, err=%v", byID, err)
-	}
-	linked, err := db.APITokenByHash("legacy-linked-hash")
-	if err != nil || linked.Scope != "read-write" {
-		t.Fatalf("migrated linked token scope = %#v, err=%v", linked, err)
-	}
-	var internalType string
-	var internalPrimary int
-	if err := db.conn.QueryRowContext(context.Background(), `SELECT type,pk FROM pragma_table_info('api_tokens') WHERE name='id'`).Scan(&internalType, &internalPrimary); err != nil {
-		t.Fatal(err)
-	}
-	if internalType != "INTEGER" || internalPrimary != 1 {
-		t.Fatalf("legacy id schema changed: type=%q primary=%d", internalType, internalPrimary)
-	}
-	var publicType string
-	var publicPrimary int
-	if err := db.conn.QueryRowContext(context.Background(), `SELECT type,pk FROM pragma_table_info('api_tokens') WHERE name='public_id'`).Scan(&publicType, &publicPrimary); err != nil {
-		t.Fatal(err)
-	}
-	if publicType != "TEXT" || publicPrimary != 0 {
-		t.Fatalf("public_id schema = type %q primary %d", publicType, publicPrimary)
-	}
-	var firstInternalID, secondInternalID int64
-	var firstPublicID, secondPublicID string
-	if err := db.conn.QueryRowContext(context.Background(), `SELECT id,public_id FROM api_tokens WHERE token_hash='legacy-hash'`).Scan(&firstInternalID, &firstPublicID); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.conn.QueryRowContext(context.Background(), `SELECT id,public_id FROM api_tokens WHERE token_hash='legacy-linked-hash'`).Scan(&secondInternalID, &secondPublicID); err != nil {
-		t.Fatal(err)
-	}
-	if firstInternalID != 1 || secondInternalID != 2 || firstPublicID != token.ID || secondPublicID != linked.ID {
-		t.Fatalf("legacy and public identifiers changed: internal=(%d,%d) public=(%q,%q)", firstInternalID, secondInternalID, firstPublicID, secondPublicID)
-	}
-	createdID, err := db.CreateLinkedToken("owner-legacy", APIToken{Kind: "linked", Name: "new-token", TokenHash: "new-hash", TokenPrefix: "own_newtoken", TokenLast4: "9876", TokenEnc: "encrypted"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	created, err := db.APITokenByID("owner-legacy", createdID)
-	if err != nil || created.ID != createdID {
-		t.Fatalf("new legacy-schema token lookup = %#v, err=%v", created, err)
-	}
-	var createdInternalID int64
-	var createdPublicID string
-	if err := db.conn.QueryRowContext(context.Background(), `SELECT id,public_id FROM api_tokens WHERE token_hash='new-hash'`).Scan(&createdInternalID, &createdPublicID); err != nil {
-		t.Fatal(err)
-	}
-	if createdInternalID != 3 || createdPublicID != createdID {
-		t.Fatalf("new token keys = internal %d public %q, want internal 3/public %q", createdInternalID, createdPublicID, createdID)
-	}
-	touchedAt := time.Now().UTC().Truncate(time.Second)
-	if err := db.TouchAPIToken(createdID, touchedAt); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.FlushHotCounters(); err != nil {
-		t.Fatalf("flush legacy token touch by public ID: %v", err)
-	}
-	var lastUsed sql.NullInt64
-	if err := db.conn.QueryRowContext(context.Background(), `SELECT last_used_at FROM api_tokens WHERE public_id=?`, createdID).Scan(&lastUsed); err != nil || !lastUsed.Valid || lastUsed.Int64 != touchedAt.Unix() {
-		t.Fatalf("legacy token last-used = %v, err=%v", lastUsed, err)
-	}
-	if err := db.UpdateLinkedToken("owner-legacy", createdID, "renamed", nil); err != nil {
-		t.Fatalf("update new linked token by public ID: %v", err)
-	}
-	if err := db.ReencryptTokenValue(context.Background(), "encrypted", "re-encrypted"); err != nil {
-		t.Fatalf("reencrypt legacy token by public ID: %v", err)
-	}
-	var rotatedCiphertext string
-	if err := db.conn.QueryRowContext(context.Background(), `SELECT token_enc FROM api_tokens WHERE public_id=?`, token.ID).Scan(&rotatedCiphertext); err != nil || rotatedCiphertext != "re-encrypted" {
-		t.Fatalf("legacy token ciphertext = %q, err=%v", rotatedCiphertext, err)
-	}
-	if err := db.RevokeLinkedToken("owner-legacy", createdID, "test", time.Now()); err != nil {
-		t.Fatalf("revoke new linked token by public ID: %v", err)
-	}
-	var legacyTableCount int
-	if err := db.conn.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_tokens_legacy'`).Scan(&legacyTableCount); err != nil {
-		t.Fatal(err)
-	}
-	if legacyTableCount != 0 {
-		t.Fatal("legacy table copy was created")
+	if owners != 0 || tokens != 0 {
+		t.Fatalf("rows after outdated schema reset: owners=%d tokens=%d", owners, tokens)
 	}
 }

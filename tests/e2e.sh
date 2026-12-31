@@ -121,15 +121,13 @@ timeout -k 30 "${E2E_TIMEOUT:-2400}" docker run --rm --no-healthcheck --name "$c
     chmod 700 /test/home
     cat >/test/config/server.yml <<CONFIG
 server:
+  template_version: "202612301451"
   privacy:
     cookies:
       preferences:
         enabled: true
       analytics:
         enabled: true
-  healthz:
-    root:
-      enabled: true
   contact:
     abuse:
       webhooks:
@@ -138,16 +136,16 @@ server:
       webhooks:
         e2e: https://webhook.invalid/zipcodes-e2e-general
 limit:
-  read:
-    requests: 1000
-    window: 60
-  write:
-    requests: 1000
-    window: 60
-  auth_failures:
-    requests: 1000
-    window: 60
-  global_burst: 5000
+  rate:
+    read:
+      requests: 1000
+    write:
+      requests: 1000
+    auth_failures:
+      requests: 1000
+    global_burst: 5000
+healthz:
+  root_alias: true
 scheduler:
   geoip_update:
     enabled: false

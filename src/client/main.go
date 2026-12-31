@@ -46,7 +46,6 @@ const (
 )
 
 type cliConfig struct {
-	Lang   string `yaml:"lang"`
 	Server struct {
 		Primary    string `yaml:"primary"`
 		APIVersion string `yaml:"api_version"`
@@ -81,7 +80,7 @@ type cliConfig struct {
 		Rotate string          `yaml:"rotate"`
 		Keep   string          `yaml:"keep"`
 		Events map[string]bool `yaml:"events"`
-	} `yaml:"logging"`
+	} `yaml:"log"`
 	Cache struct {
 		Enabled bool   `yaml:"enabled"`
 		TTL     string `yaml:"ttl"`
@@ -364,7 +363,7 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 	if err := applyClientEnvironment(cfg, *languageFlag); err != nil {
 		return withCLIExitCode(78, fmt.Errorf("%s: %w", i18n.T(earlyLanguage, "client.messages.invalid_environment_setting", nil), err))
 	}
-	language := resolveClientLanguage(*languageFlag, cfg.Lang)
+	language := resolveClientLanguage(*languageFlag, configuredClientLanguage(cfg))
 	logger, previousLogOutput, err := configureClientLogging(cfg, language)
 	if err != nil {
 		return withCLIExitCode(78, localizedClientFailure(language, "logging_init_failed", err))
@@ -713,7 +712,7 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 	}
 	if displayMode == display.DisplayModeTUI {
 		bannerTitle, bannerFancyTitle, bannerServer, bannerFancyServer := clientBannerHeaders(name, Version, server, language)
-		return runTUIWithToken(client, server, discovery.Data.API.CurrentVersion, input, stdout, theme, token, clientPreferences{
+		return runTUIWithWriters(client, server, discovery.Data.API.CurrentVersion, input, stdout, stderr, theme, token, clientPreferences{
 			language: language, colorMode: colorMode, mouse: cfg.TUI.Mouse, unicode: cfg.TUI.Unicode,
 			bannerTitle: bannerTitle, bannerFancyTitle: bannerFancyTitle,
 			bannerServer: bannerServer, bannerFancyServer: bannerFancyServer,
@@ -776,7 +775,7 @@ func hasLeadingOptionTerminator(args []string, valueFlags map[string]struct{}) b
 }
 
 func resolveCLIHelpLanguage(args []string) string {
-	var language, configName string
+	var language string
 	for index := 0; index < len(args); index++ {
 		argument := args[index]
 		if argument == "--" {
@@ -792,22 +791,8 @@ func resolveCLIHelpLanguage(args []string) string {
 				language = strings.TrimPrefix(argument, flagName+"=")
 			}
 		}
-		for _, flagName := range []string{"--" + clientcommand.FlagConfig, "-" + clientcommand.FlagConfig} {
-			if argument == flagName && index+1 < len(args) {
-				configName = args[index+1]
-				index++
-				break
-			}
-			if strings.HasPrefix(argument, flagName+"=") {
-				configName = strings.TrimPrefix(argument, flagName+"=")
-			}
-		}
 	}
-	configLanguage := ""
-	if cfg, _, err := loadConfigFor(configName); err == nil {
-		configLanguage = cfg.Lang
-	}
-	return resolveClientLanguage(language, configLanguage)
+	return resolveClientLanguage(language, "")
 }
 
 func isZIPCommand(value string) bool {
@@ -1762,6 +1747,10 @@ func runTUI(client *http.Client, server, apiVersion string, input io.Reader, out
 }
 
 func runTUIWithToken(client *http.Client, server, apiVersion string, input io.Reader, output io.Writer, theme, token string, preferences ...clientPreferences) error {
+	return runTUIWithWriters(client, server, apiVersion, input, output, os.Stderr, theme, token, preferences...)
+}
+
+func runTUIWithWriters(client *http.Client, server, apiVersion string, input io.Reader, output, errorOutput io.Writer, theme, token string, preferences ...clientPreferences) error {
 	preference := clientPreferences{language: "en", colorMode: "auto", mouse: true, unicode: true}
 	if len(preferences) > 0 {
 		preference = preferences[0]
@@ -1802,7 +1791,7 @@ func runTUIWithToken(client *http.Client, server, apiVersion string, input io.Re
 		})
 		return localizeTUIRuntimeError(err, preference.language)
 	}
-	return runLineTUIWithToken(client, server, apiVersion, input, output, theme, token, preference)
+	return runLineTUIWithWriters(client, server, apiVersion, input, output, errorOutput, theme, token, preference)
 }
 
 func runAPIUIRequest(client *http.Client, server, method, endpointPath, body, token string, languages ...string) (string, error) {
@@ -1833,6 +1822,10 @@ type clientPreferences struct {
 }
 
 func runLineTUIWithToken(client *http.Client, server, apiVersion string, input io.Reader, output io.Writer, theme, token string, preferences ...clientPreferences) error {
+	return runLineTUIWithWriters(client, server, apiVersion, input, output, os.Stderr, theme, token, preferences...)
+}
+
+func runLineTUIWithWriters(client *http.Client, server, apiVersion string, input io.Reader, output, errorOutput io.Writer, theme, token string, preferences ...clientPreferences) error {
 	scanner := bufio.NewScanner(input)
 	preference := clientPreferences{language: "en", colorMode: "auto", mouse: true, unicode: true}
 	if len(preferences) > 0 {
@@ -1869,7 +1862,7 @@ func runLineTUIWithToken(client *http.Client, server, apiVersion string, input i
 		}
 		result, err := lookupZipWithToken(client, server, apiVersion, code, token, preference.language)
 		if err != nil {
-			if _, writeErr := fmt.Fprintf(output, "%s: %v\n", i18n.T(preference.language, "common.error", nil), err); writeErr != nil {
+			if _, writeErr := fmt.Fprintf(errorOutput, "%s: %v\n", i18n.T(preference.language, "common.error", nil), err); writeErr != nil {
 				return localizedOutputFailure(preference.language, writeErr)
 			}
 			continue
@@ -2113,8 +2106,7 @@ func loadConfig() (*cliConfig, string, error) {
 }
 
 func defaultCLIConfig() *cliConfig {
-	cfg := &cliConfig{Defaults: map[string]any{"limit": defaultSearchLimit}}
-	cfg.Lang = "auto"
+	cfg := &cliConfig{Defaults: map[string]any{"lang": "auto", "limit": defaultSearchLimit}}
 	cfg.Server.APIVersion = "v1"
 	cfg.Server.Timeout = "30s"
 	cfg.Server.Retry = 3
@@ -2134,6 +2126,21 @@ func defaultCLIConfig() *cliConfig {
 	cfg.Cache.TTL = "5m"
 	cfg.Cache.MaxSize = "100MB"
 	return cfg
+}
+
+func configuredClientLanguage(cfg *cliConfig) string {
+	if cfg == nil {
+		return "auto"
+	}
+	value, ok := cfg.Defaults["lang"]
+	if !ok {
+		return "auto"
+	}
+	language, ok := value.(string)
+	if !ok || strings.TrimSpace(language) == "" {
+		return "auto"
+	}
+	return strings.TrimSpace(language)
 }
 
 func configuredSearchLimit(value any) (int, error) {

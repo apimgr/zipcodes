@@ -65,7 +65,7 @@ func (db *DB) CreateOwnerWithPrimaryToken(ownerID string, token APIToken) error 
 		if _, err := tx.ExecContext(ctx, `INSERT INTO owners(id) VALUES(?)`, ownerID); err != nil {
 			return err
 		}
-		return insertAPIToken(ctx, tx, ownerID, token, db.legacyTokenIDs)
+		return insertAPIToken(ctx, tx, ownerID, token)
 	})
 }
 
@@ -80,7 +80,7 @@ func (db *DB) CreateLinkedToken(ownerID string, token APIToken) (string, error) 
 		}
 	}
 	token.Scope = normalizedTokenScope(token.Kind, token.Scope)
-	err := insertAPIToken(ctx, db.conn, ownerID, token, db.legacyTokenIDs)
+	err := insertAPIToken(ctx, db.conn, ownerID, token)
 	return token.ID, err
 }
 
@@ -103,7 +103,7 @@ func (db *DB) CreateLinkedTokenLimited(ownerID string, token APIToken, maximum i
 		if maximum > 0 && active >= maximum {
 			return ErrLinkedTokenLimit
 		}
-		return insertAPIToken(ctx, tx, ownerID, token, db.legacyTokenIDs)
+		return insertAPIToken(ctx, tx, ownerID, token)
 	})
 	if err != nil {
 		return "", err
@@ -111,7 +111,7 @@ func (db *DB) CreateLinkedTokenLimited(ownerID string, token APIToken, maximum i
 	return token.ID, nil
 }
 
-func insertAPIToken(ctx context.Context, executor sqlExecutor, ownerID string, token APIToken, legacyIntegerID bool) error {
+func insertAPIToken(ctx context.Context, executor sqlExecutor, ownerID string, token APIToken) error {
 	if token.ID == "" {
 		var err error
 		token.ID, err = NewAPITokenID()
@@ -120,11 +120,6 @@ func insertAPIToken(ctx context.Context, executor sqlExecutor, ownerID string, t
 		}
 	}
 	token.Scope = normalizedTokenScope(token.Kind, token.Scope)
-	if legacyIntegerID {
-		_, err := executor.ExecContext(ctx, `INSERT INTO api_tokens(public_id, owner_id, kind, name, scope, token_hash, token_prefix, token_last4, token_enc, expires_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, token.ID, ownerID, token.Kind, nullableString(token.Name), token.Scope, token.TokenHash, token.TokenPrefix, token.TokenLast4, token.TokenEnc, nullableUnix(token.ExpiresAt))
-		return err
-	}
 	_, err := executor.ExecContext(ctx, `INSERT INTO api_tokens(id, owner_id, kind, name, scope, token_hash, token_prefix, token_last4, token_enc, expires_at)
 		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, token.ID, ownerID, token.Kind, nullableString(token.Name), token.Scope, token.TokenHash, token.TokenPrefix, token.TokenLast4, token.TokenEnc, nullableUnix(token.ExpiresAt))
 	return err
@@ -202,9 +197,6 @@ func (db *DB) ListAPITokens(ownerID string) ([]APIToken, error) {
 }
 
 func (db *DB) tokenIDColumn() string {
-	if db.legacyTokenIDs {
-		return "public_id"
-	}
 	return "id"
 }
 

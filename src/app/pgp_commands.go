@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -808,32 +807,7 @@ func projectPGPFingerprint(publicKey []byte) (string, error) {
 }
 
 func loadPGPMetadata(db *database.DB) (projectPGPMetadata, bool, error) {
-	metadata, found, err := db.GetPGPKeyMetadata(context.Background())
-	if err != nil {
-		return projectPGPMetadata{}, false, err
-	}
-	legacyValue, legacyFound, err := db.GetAppSecret("pgp.metadata")
-	if err != nil {
-		return projectPGPMetadata{}, false, fmt.Errorf("read legacy project PGP metadata: %w", err)
-	}
-	if !legacyFound {
-		return metadata, found, nil
-	}
-	legacyBytes, err := base64.StdEncoding.DecodeString(legacyValue)
-	if err != nil {
-		return projectPGPMetadata{}, false, fmt.Errorf("decode legacy project PGP metadata: %w", err)
-	}
-	var legacy projectPGPMetadata
-	if err := json.Unmarshal(legacyBytes, &legacy); err != nil {
-		return projectPGPMetadata{}, false, fmt.Errorf("parse legacy project PGP metadata: %w", err)
-	}
-	if !found {
-		metadata = legacy
-	}
-	if err := db.MigrateLegacyPGPKeyMetadata(context.Background(), metadata, legacyValue); err != nil {
-		return projectPGPMetadata{}, false, err
-	}
-	return metadata, true, nil
+	return db.GetPGPKeyMetadata(context.Background())
 }
 
 func projectPGPExportIdentity(cfg *config.ServerConfig) (string, error) {

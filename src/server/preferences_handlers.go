@@ -40,6 +40,7 @@ type (
 		AutoLanguage               bool
 		Consent                    cookieConsent
 		CCPA, CCPAOptOut           bool
+		GPCNotice, DNTNotice       bool
 		Pages                      []preferencePageLink
 	}
 )
@@ -132,13 +133,13 @@ func (s *Server) auditConsentUpdate(r *http.Request, consent cookieConsent) {
 }
 
 func preferencesConsent(r *http.Request) bool {
-	return readCookieConsent(r).Preferences && r.Header.Get("Sec-GPC") != "1"
+	return readCookieConsent(r).Preferences && !privacySignalsForRequest(r).OptOut()
 }
 
 func (s *Server) preferenceWritesAllowed(r *http.Request, values url.Values) bool {
 	if preferenceBool(values, "consent_form") {
 		privacy := s.configSnapshot().Server.Privacy
-		return privacy.Cookies.Preferences.Enabled && preferenceBool(values, "consent_preferences") && r.Header.Get("Sec-GPC") != "1"
+		return privacy.Cookies.Preferences.Enabled && preferenceBool(values, "consent_preferences") && !privacySignalsForRequest(r).OptOut()
 	}
 	return preferencesConsent(r)
 }
@@ -241,7 +242,7 @@ func (s *Server) handleConsent(w http.ResponseWriter, r *http.Request) {
 		s.writeRequestError(w, r, http.StatusBadRequest, "Invalid consent choice")
 		return
 	}
-	if r.Header.Get("Sec-GPC") == "1" {
+	if privacySignalsForRequest(r).OptOut() {
 		consent.Analytics = false
 		consent.Preferences = false
 	}
@@ -267,7 +268,7 @@ func (s *Server) handleCCPA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	value := r.Form.Get("choice")
-	if r.Header.Get("Sec-GPC") == "1" {
+	if privacySignalsForRequest(r).GPC {
 		value = "opt-out"
 	}
 	if value != "opt-out" && value != "opt-in" {
@@ -308,14 +309,15 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 		applied, ignored := s.applyPreferenceValues(w, r, r.Form)
 		privacy := s.configSnapshot().Server.Privacy
 		if preferenceBool(r.Form, "consent_form") && privacy.Data.Sold {
-			if r.Header.Get("Sec-GPC") == "1" || preferenceBool(r.Form, "ccpa_opt_out") {
+			if privacySignalsForRequest(r).GPC || preferenceBool(r.Form, "ccpa_opt_out") {
 				http.SetCookie(w, &http.Cookie{Name: "ccpa_opt_out", Value: "true", Path: "/", MaxAge: 31536000, Secure: requestIsSecureContext(r), HttpOnly: true, SameSite: http.SameSiteLaxMode})
 			} else {
 				http.SetCookie(w, &http.Cookie{Name: "ccpa_opt_out", Value: "", Path: "/", MaxAge: -1, Secure: requestIsSecureContext(r), HttpOnly: true, SameSite: http.SameSiteLaxMode})
 			}
 		}
 		if preferenceBool(r.Form, "consent_form") {
-			consent := cookieConsent{Essential: true, Preferences: privacy.Cookies.Preferences.Enabled && preferenceBool(r.Form, "consent_preferences") && r.Header.Get("Sec-GPC") != "1", Analytics: privacy.Cookies.Analytics.Enabled && preferenceBool(r.Form, "consent_analytics") && r.Header.Get("Sec-GPC") != "1", Timestamp: time.Now().UTC().Unix()}
+			optOut := privacySignalsForRequest(r).OptOut()
+			consent := cookieConsent{Essential: true, Preferences: privacy.Cookies.Preferences.Enabled && preferenceBool(r.Form, "consent_preferences") && !optOut, Analytics: privacy.Cookies.Analytics.Enabled && preferenceBool(r.Form, "consent_analytics") && !optOut, Timestamp: time.Now().UTC().Unix()}
 			if !consent.Preferences {
 				expirePreferenceCookies(w, r)
 			}
@@ -349,17 +351,22 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 	values := s.currentPreferences(r)
 	lang := i18n.FromContext(r.Context())
 	csrf := csrfToken(w, r)
-	ccpaOptOut := r.Header.Get("Sec-GPC") == "1"
+	signalState := privacySignalsForRequest(r)
+	ccpaOptOut := signalState.GPC
 	if cookie, err := r.Cookie("ccpa_opt_out"); err == nil && config.IsTruthy(cookie.Value) {
 		ccpaOptOut = true
 	}
 	consent := readCookieConsent(r)
+	if signalState.OptOut() {
+		consent.Preferences = false
+		consent.Analytics = false
+	}
 	privacy := s.configSnapshot().Server.Privacy
 	explicitLanguage := false
 	if cookie, err := r.Cookie("lang"); err == nil {
 		_, explicitLanguage = s.normalizePreferenceLanguage(cookie.Value)
 	}
-	data := preferencesPageData{Lang: lang, CSRF: csrf, Consent: consent, CCPA: privacy.Data.Sold, CCPAOptOut: ccpaOptOut, AutoLanguage: !explicitLanguage}
+	data := preferencesPageData{Lang: lang, CSRF: csrf, Consent: consent, CCPA: privacy.Data.Sold, CCPAOptOut: ccpaOptOut, GPCNotice: signalState.GPC, DNTNotice: signalState.DNT, AutoLanguage: !explicitLanguage}
 	for _, option := range []string{"dark", "light", "auto"} {
 		data.Themes = append(data.Themes, preferenceOption{Value: option, Label: i18n.T(lang, "theme."+option, nil), Selected: values["theme"] == option})
 	}
@@ -388,6 +395,10 @@ func cookiePath(name string) string {
 
 func (s *Server) currentPreferences(r *http.Request) map[string]string {
 	values := map[string]string{"theme": "dark", "lang": "en"}
+	if privacySignalsForRequest(r).OptOut() {
+		values["lang"] = i18n.FromContext(r.Context())
+		return values
+	}
 	if cookie, err := r.Cookie("theme"); err == nil && validTheme(cookie.Value) {
 		values["theme"] = cookie.Value
 	}

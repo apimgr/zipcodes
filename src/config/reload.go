@@ -97,7 +97,7 @@ func (manager *ConfigReloadManager) primeLastGood() {
 
 func (manager *ConfigReloadManager) configFiles() []string {
 	files := []string{manager.path}
-	directory := projectpaths.ResolveConfigDropInDir(filepath.Dir(manager.path), false)
+	directory := projectpaths.ResolveConfigDropInDir(filepath.Dir(manager.path))
 	entries, err := os.ReadDir(directory)
 	if err != nil {
 		return files
@@ -123,7 +123,7 @@ func (manager *ConfigReloadManager) configFiles() []string {
 func (manager *ConfigReloadManager) watchedPaths() []string {
 	paths := append(manager.configFiles(), filepath.Join(filepath.Dir(manager.path), "secrets.yml"))
 	assets := manager.assetsDir
-	paths = append(paths, projectpaths.ResolveConfigDropInDir(filepath.Dir(manager.path), false))
+	paths = append(paths, projectpaths.ResolveConfigDropInDir(filepath.Dir(manager.path)))
 	if assets != "" {
 		paths = append(paths, assets)
 		_ = filepath.WalkDir(assets, func(path string, entry os.DirEntry, err error) error {
@@ -223,7 +223,7 @@ func watchedAssetsChanged(previous, next map[string]fileState, assetsDirectory s
 func (manager *ConfigReloadManager) loadMerged() (*ServerConfig, error) {
 	finishWarnings := beginInvalidTypeWarningScope()
 	defer finishWarnings()
-	if err := os.Chmod(projectpaths.ResolveConfigDropInDir(filepath.Dir(manager.path), false), 0o700); err != nil && !os.IsNotExist(err) {
+	if err := os.Chmod(projectpaths.ResolveConfigDropInDir(filepath.Dir(manager.path)), 0o700); err != nil && !os.IsNotExist(err) {
 		log.Printf("Warning: could not secure config drop-in directory during reload: %v", err)
 	}
 	defaults := DefaultConfig()
@@ -278,9 +278,6 @@ func (manager *ConfigReloadManager) loadMerged() (*ServerConfig, error) {
 			manager.lastGood[path] = append([]byte(nil), data...)
 		}
 		if parseErr == nil {
-			if err := migrateLegacyKeys(fileValues); err != nil {
-				return nil, fmt.Errorf("normalize configuration file %s: %w", filepath.Base(path), err)
-			}
 			mergeConfigMap(values, fileValues, defaultValues)
 		}
 	}
@@ -328,7 +325,7 @@ func (manager *ConfigReloadManager) loadMerged() (*ServerConfig, error) {
 		} else {
 			manager.lastGood[secretPath] = append([]byte(nil), secretData...)
 			if secrets.InvalidToken {
-				log.Print("ERROR: invalid server.token in secrets.yml; operator authentication is disabled")
+				log.Print("ERROR: invalid server.operator_token in secrets.yml; operator authentication is disabled")
 			}
 		}
 		next.Secrets = expandSecretsEnvironment(secrets)

@@ -66,7 +66,7 @@ func TestBackupDirectoryOwnershipFailureDoesNotStopStartupRepair(t *testing.T) {
 	}
 	backupDir := t.TempDir()
 	oldChown := startupChown
-	startupChown = func(string, int, int) error { return errors.New("root-squashed filesystem") }
+	startupChown = func(*os.File, int, int) error { return errors.New("root-squashed filesystem") }
 	t.Cleanup(func() { startupChown = oldChown })
 	if err := repairStartupPaths([]startupRepairPath{{path: backupDir, backupOnly: true}}, os.Getuid()+1, os.Getgid(), true); err != nil {
 		t.Fatalf("backup ownership failure stopped startup repair: %v", err)

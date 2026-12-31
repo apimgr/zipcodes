@@ -678,6 +678,33 @@ func TestRecoverSecretRotationReencryptsDNSCredentialsAndRefreshesConfig(t *test
 	}
 }
 
+func TestInitializeAndRecoverRuntimeSecretsSupportsFirstStart(t *testing.T) {
+	configDir := t.TempDir()
+	serverPath := filepath.Join(configDir, "server.yml")
+	cfg, err := config.LoadFile(serverPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := database.Initialize(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	secrets, previous, err := initializeAndRecoverRuntimeSecrets(context.Background(), cfg, db, configDir, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("initialize and recover first-start secrets: %v", err)
+	}
+	if len(previous) != 0 {
+		t.Fatal("first start unexpectedly returned a previous installation secret")
+	}
+	for _, name := range []string{"installation_secret", "cookie_signing_key", "csrf_token_secret"} {
+		if len(secrets[name]) != 32 {
+			t.Errorf("first-start %s length = %d, want 32", name, len(secrets[name]))
+		}
+	}
+}
+
 func TestRecoverSecretRotationPromotesStagedKeyWithoutDatabaseRecoveryRows(t *testing.T) {
 	configDir := t.TempDir()
 	serverPath := filepath.Join(configDir, "server.yml")
@@ -983,5 +1010,27 @@ func TestRecoverInstallationSecretRotationAfterDatabaseCommit(t *testing.T) {
 	}
 	if _, err := projectsecurity.UnlockProjectPrivateKey(oldSecret, rotatedPrivateKey); err == nil {
 		t.Fatal("recovered PGP private key is still protected by the previous secret")
+	}
+}
+
+func TestAtomicPrivateWriteRefusesNestedSymlink(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "external-key")
+	link := filepath.Join(root, "pgp.priv.asc.enc")
+	if err := os.WriteFile(target, []byte("existing key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := atomicPrivateWrite(link, []byte("replacement key")); err == nil {
+		t.Fatal("atomicPrivateWrite replaced a nested symlink")
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("private-key symlink was replaced: info=%v err=%v", info, err)
+	}
+	contents, err := os.ReadFile(target)
+	if err != nil || string(contents) != "existing key" {
+		t.Fatalf("symlink target changed: contents=%q err=%v", contents, err)
 	}
 }

@@ -1,7 +1,6 @@
 package app
 
 import (
-	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -9,23 +8,35 @@ import (
 	"strings"
 )
 
-var startupChown = os.Chown
-
-type startupOwnershipError struct {
-	path  string
-	cause error
-}
-
-func (err startupOwnershipError) Error() string {
-	return fmt.Sprintf("set owner on %s: %v", err.path, err.cause)
-}
-func (err startupOwnershipError) Unwrap() error { return err.cause }
+var startupOpen = openStartupPath
+var startupChown = func(file *os.File, uid, gid int) error { return file.Chown(uid, gid) }
 
 type startupRepairPath struct {
 	path         string
 	backupOnly   bool
 	rootModeOnly bool
 	private      bool
+}
+
+func appendResolvedPrivateTargets(managed []startupRepairPath, paths []string) ([]startupRepairPath, error) {
+	for _, path := range paths {
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("inspect private startup path %s: %w", path, err)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		target, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return nil, fmt.Errorf("resolve private startup path %s: %w", path, err)
+		}
+		managed = append(managed, startupRepairPath{path: target, private: true})
+	}
+	return managed, nil
 }
 
 func repairStartupPaths(paths []startupRepairPath, uid, gid int, systemMode bool) error {
@@ -70,11 +81,6 @@ func repairStartupPaths(paths []startupRepairPath, uid, gid int, systemMode bool
 				return fmt.Errorf("backup path %s is not a directory", managed.path)
 			}
 			if err := repairStartupEntry(resolved, info, uid, gid, systemMode, true, managed.private); err != nil {
-				var ownershipErr startupOwnershipError
-				if errors.As(err, &ownershipErr) {
-					log.Printf("WARN could not repair backup directory ownership %s: %v", managed.path, ownershipErr.cause)
-					continue
-				}
 				return fmt.Errorf("repair backup directory %s: %w", managed.path, err)
 			}
 			continue
@@ -113,16 +119,27 @@ func repairStartupEntry(path string, info os.FileInfo, uid, gid int, systemMode,
 	if info.Mode()&os.ModeSymlink != 0 {
 		return nil
 	}
-	var ownershipErr error
-	if owner, group, ok := startupOwner(info); ok && (owner != uid || group != gid) {
-		if err := startupChown(path, uid, gid); err != nil {
-			ownershipErr = startupOwnershipError{path: path, cause: err}
+	file, err := startupOpen(path)
+	if err != nil {
+		return fmt.Errorf("open managed path %s: %w", path, err)
+	}
+	defer func() { _ = file.Close() }()
+	openedInfo, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf("inspect opened managed path %s: %w", path, err)
+	}
+	if !os.SameFile(info, openedInfo) {
+		return fmt.Errorf("managed path %s changed during validation", path)
+	}
+	if owner, group, ok := startupOwner(openedInfo); ok && (owner != uid || group != gid) {
+		if err := startupChown(file, uid, gid); err != nil {
+			log.Printf("WARN could not repair startup path ownership %s: %v", path, err)
 		} else {
 			log.Printf("INFO repaired startup path ownership %s: %d:%d -> %d:%d", path, owner, group, uid, gid)
 		}
 	}
 	if !repairMode {
-		return ownershipErr
+		return nil
 	}
 	var mode os.FileMode
 	switch {
@@ -146,15 +163,29 @@ func repairStartupEntry(path string, info os.FileInfo, uid, gid int, systemMode,
 			mode = 0o600
 		}
 	}
-	if info.Mode().Perm() == mode {
-		return ownershipErr
+	if startupModeBits(info.Mode()) == mode {
+		return nil
 	}
-	oldMode := info.Mode().Perm()
-	if err := os.Chmod(path, mode); err != nil {
+	oldMode := startupModeBits(info.Mode())
+	if err := file.Chmod(mode); err != nil {
 		return err
 	}
 	log.Printf("INFO repaired startup path mode %s: %04o -> %04o", path, oldMode, mode)
-	return ownershipErr
+	return nil
+}
+
+func startupModeBits(mode os.FileMode) os.FileMode {
+	bits := mode.Perm()
+	if mode&os.ModeSetuid != 0 {
+		bits |= 0o4000
+	}
+	if mode&os.ModeSetgid != 0 {
+		bits |= 0o2000
+	}
+	if mode&os.ModeSticky != 0 {
+		bits |= 0o1000
+	}
+	return bits
 }
 
 func pathWithin(path, parent string) bool {

@@ -1,0 +1,35 @@
+{{define "content" -}}
+<section class="section-card" aria-labelledby="well-known-entries">
+  <h2 id="well-known-entries">{{t .Lang "server_pages.well_known.entries"}}</h2>
+  <div class="table-wrapper">
+    <table class="data-table">
+      <thead><tr><th scope="col">{{t .Lang "server_pages.well_known.path"}}</th><th scope="col">{{t .Lang "server_pages.well_known.tier"}}</th><th scope="col">{{t .Lang "server_pages.well_known.availability"}}</th><th scope="col">{{t .Lang "server_pages.well_known.source"}}</th></tr></thead>
+      <tbody>{{range .Entries}}<tr><td><code class="long-string">{{.Path}}</code></td><td>{{.TierLabel}}</td><td>{{.StatusLabel}}</td><td>{{.SourceLabel}}</td></tr>{{end}}</tbody>
+    </table>
+  </div>
+  <p>{{t .Lang "server_pages.well_known.unsupported_note"}}</p>
+</section>
+<section class="section-card" aria-labelledby="well-known-preview">
+  <h2 id="well-known-preview">{{t .Lang "server_pages.well_known.preview"}}</h2>
+  <form class="grid" method="get" action="{{path .BaseURL "/server/well-known"}}">
+    <div class="form-group">
+      <label class="form-group-label" for="well-known-entry">{{t .Lang "server_pages.well_known.select_label"}}</label>
+      <select class="input" id="well-known-entry" name="entry">
+        {{range .Entries}}<option value="{{.ID}}"{{if eq $.Selected .ID}} selected{{end}}>{{.Path}}</option>{{end}}
+      </select>
+    </div>
+    {{if eq .Selected "acme"}}
+    <div class="form-group">
+      <label class="form-group-label" for="well-known-token">{{t .Lang "server_pages.well_known.token_label"}}</label>
+      <input class="input" id="well-known-token" name="token" type="text" value="{{.ChallengeToken}}" autocomplete="off" spellcheck="false" aria-describedby="well-known-token-help">
+      <p id="well-known-token-help" class="form-help">{{t .Lang "server_pages.well_known.token_help"}}</p>
+    </div>
+    {{end}}
+    <div class="form-actions"><button class="btn btn-primary" type="submit">{{t .Lang "server_pages.well_known.select_submit"}}</button></div>
+  </form>
+  {{if .PreviewMessage}}<p role="status">{{t .Lang (printf "server_pages.well_known.%s" .PreviewMessage)}}</p>{{else if .HasPreview}}
+  <dl class="info-list"><dt>{{t .Lang "server_pages.well_known.response_status"}}</dt><dd>{{.PreviewStatusText}}</dd><dt>{{t .Lang "server_pages.well_known.content_type"}}</dt><dd>{{if .PreviewType}}{{.PreviewType}}{{else}}{{t .Lang "server_pages.well_known.not_available"}}{{end}}</dd></dl>
+  <pre class="code-block"><code>{{.PreviewBody}}</code></pre>
+  {{end}}
+</section>
+{{- end}}

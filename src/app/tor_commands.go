@@ -269,7 +269,7 @@ func torDiskStatus(operation string, cfg config.TorConfig, configDir, dataDir st
 	if operation == "validate" {
 		checked := overlay.TorConfig{
 			Binary: cfg.Binary, StartupTimeout: 60, BootstrapTimeout: 180,
-			UseNetwork: cfg.UseNetwork, MaxCircuits: 32, CircuitTimeout: 60,
+			UseNetwork: cfg.Outbound, MaxCircuits: 32, CircuitTimeout: 60,
 			SafeLogging: true, MaxStreamsPerCircuit: 100,
 			CloseCircuitOnStreamLimit: true, BandwidthRate: "1 MB",
 			BandwidthBurst: "2 MB", MaxMonthlyBandwidth: "100 GB",
