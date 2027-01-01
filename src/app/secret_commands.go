@@ -452,113 +452,8 @@ func recoverSecretRotation(ctx context.Context, cfg *config.ServerConfig, db *da
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	installationRotationPending := false
-	currentKey, err := hex.DecodeString(cfg.Secrets.Server.Security.EncryptionKey)
-	if err != nil || len(currentKey) != 32 {
-		return nil, errors.New("current at-rest encryption key is invalid")
-	}
-	stagedKey, stagedDNSCredentials, hasStagedKey, err := config.LoadStagedAtRestEncryptionKey(secretsPath)
-	if err != nil {
+	if err := recoverAtRestEncryptionKeyRotation(ctx, cfg, db, secretsPath, now); err != nil {
 		return nil, err
-	}
-	if hasStagedKey {
-		if subtle.ConstantTimeCompare(stagedKey, currentKey) == 1 {
-			if err := config.RemoveStagedAtRestEncryptionKey(secretsPath); err != nil {
-				return nil, err
-			}
-		} else {
-			pendingText, pendingFound, pendingErr := db.GetAppSecret("encryption_key_rotation_pending")
-			if pendingErr != nil {
-				return nil, pendingErr
-			}
-			if pendingFound {
-				pending, decodeErr := base64.RawStdEncoding.DecodeString(pendingText)
-				if decodeErr != nil {
-					return nil, errors.New("pending encryption-key recovery value is invalid")
-				}
-				pendingKey, decryptErr := projectsecurity.DecryptAESGCM(currentKey, pending)
-				if decryptErr != nil || subtle.ConstantTimeCompare(pendingKey, stagedKey) != 1 {
-					return nil, errors.New("staged and persisted encryption-key recovery values disagree")
-				}
-			}
-			if err := ensureEncryptionKeyRecoveryState(ctx, db, currentKey, stagedKey, now); err != nil {
-				return nil, err
-			}
-			if err := config.ActivateStagedAtRestEncryptionKey(secretsPath); err != nil {
-				return nil, err
-			}
-			currentKey = stagedKey
-			cfg.Secrets.Server.Security.EncryptionKey = hex.EncodeToString(stagedKey)
-			cfg.Secrets.Server.SSL.LetsEncrypt.DNSCredentials = stagedDNSCredentials
-			cfg.Server.SSL.LetsEncrypt.DNSCredentials = stagedDNSCredentials
-		}
-	}
-	pendingText, pendingFound, pendingErr := db.GetAppSecret("encryption_key_rotation_pending")
-	if pendingErr != nil {
-		return nil, pendingErr
-	}
-	if pendingFound {
-		pending, decodeErr := base64.RawStdEncoding.DecodeString(pendingText)
-		if decodeErr != nil {
-			return nil, errors.New("pending encryption-key recovery value is invalid")
-		}
-		if newKey, decryptErr := projectsecurity.DecryptAESGCM(currentKey, pending); decryptErr == nil && len(newKey) == 32 {
-			if rotateErr := ensureEncryptionKeyRecoveryState(ctx, db, currentKey, newKey, now); rotateErr != nil {
-				return nil, fmt.Errorf("restore at-rest encryption-key recovery state: %w", rotateErr)
-			}
-			rotatedDNSCredentials, rotateErr := config.StageAtRestEncryptionKey(secretsPath, newKey)
-			if rotateErr != nil {
-				return nil, fmt.Errorf("stage recovered encryption-key rotation: %w", rotateErr)
-			}
-			if rotateErr = config.ActivateStagedAtRestEncryptionKey(secretsPath); rotateErr != nil {
-				return nil, fmt.Errorf("activate recovered encryption-key rotation: %w", rotateErr)
-			}
-			currentKey = newKey
-			cfg.Secrets.Server.Security.EncryptionKey = hex.EncodeToString(newKey)
-			cfg.Secrets.Server.SSL.LetsEncrypt.DNSCredentials = rotatedDNSCredentials
-			cfg.Server.SSL.LetsEncrypt.DNSCredentials = rotatedDNSCredentials
-		} else if _, hasPrevious, previousErr := previousEncryptionKey(db, currentKey); previousErr != nil || !hasPrevious {
-			return nil, errors.New("encryption-key rotation recovery state cannot be opened")
-		}
-	}
-	if !hasStagedKey && !pendingFound {
-		wrappedPrevious, found, previousErr := db.GetAppSecret("encryption_key_previous")
-		if previousErr != nil {
-			return nil, previousErr
-		}
-		if found {
-			wrapped, decodeErr := base64.RawStdEncoding.DecodeString(wrappedPrevious)
-			previous, decryptErr := projectsecurity.DecryptAESGCM(currentKey, wrapped)
-			if decodeErr != nil || decryptErr != nil || len(previous) != 32 {
-				for _, name := range []string{"encryption_key_previous", "encryption_key_previous_until"} {
-					if err := db.DeleteAppSecret(name); err != nil {
-						return nil, fmt.Errorf("discard incomplete encryption-key recovery state: %w", err)
-					}
-				}
-			}
-		}
-	}
-	previousKey, hasPreviousKey, err := previousEncryptionKey(db, currentKey)
-	if err != nil {
-		return nil, err
-	}
-	if hasPreviousKey {
-		if _, err := db.ReencryptAtRest(ctx, currentKey, previousKey); err != nil {
-			return nil, fmt.Errorf("resume at-rest data encryption: %w", err)
-		}
-		if _, err := db.RemoveExpiredPreviousSecret(ctx, "encryption_key", now); err != nil {
-			return nil, fmt.Errorf("retire previous encryption key: %w", err)
-		}
-	}
-	if _, found, err := db.GetAppSecret("encryption_key_rotation_pending"); err != nil {
-		return nil, err
-	} else if found {
-		reason, reasonErr := secretRotationReason(db, "encryption_key")
-		if reasonErr != nil {
-			return nil, reasonErr
-		}
-		if err := db.CompleteAppSecretRotationWithAudit(ctx, "encryption_key_rotation_pending", secretRotationAuditEvent("encryption_key", 30, reason)); err != nil {
-			return nil, fmt.Errorf("complete recovered at-rest encryption-key rotation: %w", err)
-		}
 	}
 	if pending, found, pendingErr := db.GetAppSecret("installation_secret_rotation_pending"); pendingErr != nil {
 		return nil, pendingErr
@@ -619,6 +514,120 @@ func recoverSecretRotation(ctx context.Context, cfg *config.ServerConfig, db *da
 		return nil, nil
 	}
 	return previousSecret, nil
+}
+
+func recoverAtRestEncryptionKeyRotation(ctx context.Context, cfg *config.ServerConfig, db *database.DB, secretsPath string, now time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	currentKey, err := hex.DecodeString(cfg.Secrets.Server.Security.EncryptionKey)
+	if err != nil || len(currentKey) != 32 {
+		return errors.New("current at-rest encryption key is invalid")
+	}
+	stagedKey, stagedDNSCredentials, hasStagedKey, err := config.LoadStagedAtRestEncryptionKey(secretsPath)
+	if err != nil {
+		return err
+	}
+	if hasStagedKey {
+		if subtle.ConstantTimeCompare(stagedKey, currentKey) == 1 {
+			if err := config.RemoveStagedAtRestEncryptionKey(secretsPath); err != nil {
+				return err
+			}
+		} else {
+			pendingText, pendingFound, pendingErr := db.GetAppSecret("encryption_key_rotation_pending")
+			if pendingErr != nil {
+				return pendingErr
+			}
+			if pendingFound {
+				pending, decodeErr := base64.RawStdEncoding.DecodeString(pendingText)
+				if decodeErr != nil {
+					return errors.New("pending encryption-key recovery value is invalid")
+				}
+				pendingKey, decryptErr := projectsecurity.DecryptAESGCM(currentKey, pending)
+				if decryptErr != nil || subtle.ConstantTimeCompare(pendingKey, stagedKey) != 1 {
+					return errors.New("staged and persisted encryption-key recovery values disagree")
+				}
+			}
+			if err := ensureEncryptionKeyRecoveryState(ctx, db, currentKey, stagedKey, now); err != nil {
+				return err
+			}
+			if err := config.ActivateStagedAtRestEncryptionKey(secretsPath); err != nil {
+				return err
+			}
+			currentKey = stagedKey
+			cfg.Secrets.Server.Security.EncryptionKey = hex.EncodeToString(stagedKey)
+			cfg.Secrets.Server.SSL.LetsEncrypt.DNSCredentials = stagedDNSCredentials
+			cfg.Server.SSL.LetsEncrypt.DNSCredentials = stagedDNSCredentials
+		}
+	}
+	pendingText, pendingFound, pendingErr := db.GetAppSecret("encryption_key_rotation_pending")
+	if pendingErr != nil {
+		return pendingErr
+	}
+	if pendingFound {
+		pending, decodeErr := base64.RawStdEncoding.DecodeString(pendingText)
+		if decodeErr != nil {
+			return errors.New("pending encryption-key recovery value is invalid")
+		}
+		if newKey, decryptErr := projectsecurity.DecryptAESGCM(currentKey, pending); decryptErr == nil && len(newKey) == 32 {
+			if rotateErr := ensureEncryptionKeyRecoveryState(ctx, db, currentKey, newKey, now); rotateErr != nil {
+				return fmt.Errorf("restore at-rest encryption-key recovery state: %w", rotateErr)
+			}
+			rotatedDNSCredentials, rotateErr := config.StageAtRestEncryptionKey(secretsPath, newKey)
+			if rotateErr != nil {
+				return fmt.Errorf("stage recovered encryption-key rotation: %w", rotateErr)
+			}
+			if rotateErr = config.ActivateStagedAtRestEncryptionKey(secretsPath); rotateErr != nil {
+				return fmt.Errorf("activate recovered encryption-key rotation: %w", rotateErr)
+			}
+			currentKey = newKey
+			cfg.Secrets.Server.Security.EncryptionKey = hex.EncodeToString(newKey)
+			cfg.Secrets.Server.SSL.LetsEncrypt.DNSCredentials = rotatedDNSCredentials
+			cfg.Server.SSL.LetsEncrypt.DNSCredentials = rotatedDNSCredentials
+		} else if _, hasPrevious, previousErr := previousEncryptionKey(db, currentKey); previousErr != nil || !hasPrevious {
+			return errors.New("encryption-key rotation recovery state cannot be opened")
+		}
+	}
+	if !hasStagedKey && !pendingFound {
+		wrappedPrevious, found, previousErr := db.GetAppSecret("encryption_key_previous")
+		if previousErr != nil {
+			return previousErr
+		}
+		if found {
+			wrapped, decodeErr := base64.RawStdEncoding.DecodeString(wrappedPrevious)
+			previous, decryptErr := projectsecurity.DecryptAESGCM(currentKey, wrapped)
+			if decodeErr != nil || decryptErr != nil || len(previous) != 32 {
+				for _, name := range []string{"encryption_key_previous", "encryption_key_previous_until"} {
+					if err := db.DeleteAppSecret(name); err != nil {
+						return fmt.Errorf("discard incomplete encryption-key recovery state: %w", err)
+					}
+				}
+			}
+		}
+	}
+	previousKey, hasPreviousKey, err := previousEncryptionKey(db, currentKey)
+	if err != nil {
+		return err
+	}
+	if hasPreviousKey {
+		if _, err := db.ReencryptAtRest(ctx, currentKey, previousKey); err != nil {
+			return fmt.Errorf("resume at-rest data encryption: %w", err)
+		}
+		if _, err := db.RemoveExpiredPreviousSecret(ctx, "encryption_key", now); err != nil {
+			return fmt.Errorf("retire previous encryption key: %w", err)
+		}
+	}
+	if _, found, err := db.GetAppSecret("encryption_key_rotation_pending"); err != nil {
+		return err
+	} else if found {
+		reason, reasonErr := secretRotationReason(db, "encryption_key")
+		if reasonErr != nil {
+			return reasonErr
+		}
+		if err := db.CompleteAppSecretRotationWithAudit(ctx, "encryption_key_rotation_pending", secretRotationAuditEvent("encryption_key", 30, reason)); err != nil {
+			return fmt.Errorf("complete recovered at-rest encryption-key rotation: %w", err)
+		}
+	}
+	return nil
 }
 
 func rotateDueHMACSecrets(ctx context.Context, db *database.DB, now time.Time, forceCSRF bool) error {

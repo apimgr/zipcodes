@@ -1132,6 +1132,8 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 		_, err = db.InitializeProjectSecrets()
 		if err != nil {
 			markSecuritySecretsDegraded("could not initialize project HMAC secrets", err)
+		} else if err := recoverAtRestEncryptionKeyRotation(context.Background(), cfg, db, secretsPath, time.Now().UTC()); err != nil {
+			markSecuritySecretsDegraded("could not recover at-rest encryption key", err)
 		}
 	}
 	var previousInstallationSecretUntil time.Time

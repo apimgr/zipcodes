@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"io"
@@ -258,7 +259,13 @@ func TestRunRuntimeDegradesAfterPGPLockFailure(t *testing.T) {
 	cfg.Server.PIDFile = false
 	cfg.Server.Port = testPort
 	cfg.Server.Notifications.Email.SMTP.Host = ""
-	cfg.Secrets.Server.Security.EncryptionKey = strings.Repeat("0", 64)
+	oldKey := []byte(strings.Repeat("\x00", 32))
+	newKey := []byte("abcdef0123456789abcdef0123456789")
+	cfg.Secrets.Server.Security.EncryptionKey = hex.EncodeToString(oldKey)
+	secretsPath := filepath.Join(configDir, "secrets.yml")
+	if _, err := config.StageAtRestEncryptionKey(secretsPath, newKey); err != nil {
+		t.Fatal(err)
+	}
 	for name, task := range cfg.Server.Scheduler.Tasks {
 		task.Enabled = false
 		cfg.Server.Scheduler.Tasks[name] = task
@@ -369,6 +376,12 @@ func TestRunRuntimeDegradesAfterPGPLockFailure(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "custom.pid")); !os.IsNotExist(err) {
 		t.Fatalf("disabled PID file exists or could not be inspected: %v", err)
+	}
+	if cfg.Secrets.Server.Security.EncryptionKey != hex.EncodeToString(newKey) {
+		t.Fatalf("PGP lock failure skipped at-rest key recovery: got %q", cfg.Secrets.Server.Security.EncryptionKey)
+	}
+	if _, err := os.Stat(secretsPath + ".new"); !os.IsNotExist(err) {
+		t.Fatalf("staged at-rest key remained after PGP lock failure: %v", err)
 	}
 	if info, err := os.Stat(backupPath); err != nil || !info.Mode().IsRegular() {
 		t.Fatalf("unwritable backup path prevented startup or was modified: info=%v err=%v", info, err)
