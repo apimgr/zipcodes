@@ -367,9 +367,9 @@ func TestSSLManagerConfigurationMapping(t *testing.T) {
 }
 
 func TestCleanupRetiredPGPKeyRetentionBoundary(t *testing.T) {
-	directory := t.TempDir()
-	keyPath := filepath.Join(directory, "security", "pgp.priv.old.asc.enc")
-	if err := CleanupRetiredPGPKey(directory, time.Now()); err != nil {
+	securityDir := filepath.Join(t.TempDir(), "security")
+	keyPath := filepath.Join(securityDir, "pgp.priv.old.asc.enc")
+	if err := CleanupRetiredPGPKey(securityDir, time.Now()); err != nil {
 		t.Fatalf("missing retired key cleanup: %v", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(keyPath), 0o700); err != nil {
@@ -382,7 +382,7 @@ func TestCleanupRetiredPGPKeyRetentionBoundary(t *testing.T) {
 	if err := os.Chtimes(keyPath, now.Add(-29*24*time.Hour), now.Add(-29*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if err := CleanupRetiredPGPKey(directory, now); err != nil {
+	if err := CleanupRetiredPGPKey(securityDir, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(keyPath); err != nil {
@@ -391,7 +391,7 @@ func TestCleanupRetiredPGPKeyRetentionBoundary(t *testing.T) {
 	if err := os.Chtimes(keyPath, now.Add(-31*24*time.Hour), now.Add(-31*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if err := CleanupRetiredPGPKey(directory, now); err != nil {
+	if err := CleanupRetiredPGPKey(securityDir, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(keyPath); !os.IsNotExist(err) {
@@ -400,8 +400,8 @@ func TestCleanupRetiredPGPKeyRetentionBoundary(t *testing.T) {
 }
 
 func TestCleanupRetiredPGPKeyPreservesNestedSymlink(t *testing.T) {
-	directory := t.TempDir()
-	keyPath := filepath.Join(directory, "security", "pgp.priv.old.asc.enc")
+	securityDir := filepath.Join(t.TempDir(), "security")
+	keyPath := filepath.Join(securityDir, "pgp.priv.old.asc.enc")
 	if err := os.MkdirAll(filepath.Dir(keyPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -417,7 +417,7 @@ func TestCleanupRetiredPGPKeyPreservesNestedSymlink(t *testing.T) {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 
-	if err := CleanupRetiredPGPKey(directory, time.Now()); err != nil {
+	if err := CleanupRetiredPGPKey(securityDir, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Lstat(keyPath)
@@ -516,9 +516,9 @@ func TestRegisterMaintenanceTasksPersistsConfiguredSchedules(t *testing.T) {
 	cfg.Server.Scheduler.Tasks["keyserver_retry"] = config.ScheduledTaskConfig{Enabled: false}
 	cfg.Server.Scheduler.Tasks["update_check"] = config.ScheduledTaskConfig{Enabled: false}
 	taskScheduler := scheduler.New()
-	configDir := t.TempDir()
-	RegisterSecurityCleanupTask(taskScheduler, db, cfg, configDir)
-	RegisterPGPKeyserverRetryTask(taskScheduler, db, cfg, configDir)
+	securityDir := filepath.Join(t.TempDir(), "security")
+	RegisterSecurityCleanupTask(taskScheduler, db, cfg, securityDir)
+	RegisterPGPKeyserverRetryTask(taskScheduler, db, cfg, securityDir)
 	cfg.Server.Scheduler.Timezone = "UTC"
 	RegisterSSLRenewalTask(taskScheduler, nil, nil, cfg, db)
 	RegisterUpdateTask(taskScheduler, cfg, t.TempDir(), false, db, make(chan struct{}, 1))
@@ -584,12 +584,12 @@ func TestSecurityMaintenanceScheduledTasksRunWithoutOptionalKeys(t *testing.T) {
 	if _, err := db.InitializeProjectSecrets(); err != nil {
 		t.Fatal(err)
 	}
-	configDir := t.TempDir()
+	securityDir := filepath.Join(t.TempDir(), "security")
 	cfg := config.DefaultConfig()
 	cfg.Secrets.Server.Security.EncryptionKey = strings.Repeat("0", 64)
 	taskScheduler := scheduler.New()
-	RegisterSecurityCleanupTask(taskScheduler, db, cfg, configDir)
-	RegisterPGPKeyserverRetryTask(taskScheduler, db, cfg, configDir)
+	RegisterSecurityCleanupTask(taskScheduler, db, cfg, securityDir)
+	RegisterPGPKeyserverRetryTask(taskScheduler, db, cfg, securityDir)
 	for _, name := range []string{"security_cleanup", "keyserver_retry"} {
 		if err := taskScheduler.RunNow(name); err != nil {
 			t.Errorf("run %s without optional PGP key: %v", name, err)

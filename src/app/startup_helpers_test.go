@@ -268,6 +268,67 @@ func TestRuntimePGPSecurityDirectoryStaysPinnedAfterSymlinkRetarget(t *testing.T
 	}
 }
 
+func TestSecurityCleanupTaskUsesPinnedPGPSecurityDirectoryAfterSymlinkRetarget(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	link := filepath.Join(configDir, "security")
+	firstTarget := filepath.Join(root, "first-security")
+	secondTarget := filepath.Join(root, "second-security")
+	for _, directory := range []string{configDir, firstTarget, secondTarget} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UTC()
+	for _, directory := range []string{firstTarget, secondTarget} {
+		path := filepath.Join(directory, "pgp.priv.old.asc.enc")
+		if err := os.WriteFile(path, []byte("encrypted retired key"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		old := now.Add(-31 * 24 * time.Hour)
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(firstTarget, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	resolved, err := resolveProjectPGPSecurityDir(configDir)
+	if err != nil || resolved != firstTarget {
+		t.Fatalf("resolved PGP security directory = (%q, %v), want %q", resolved, err, firstTarget)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secondTarget, link); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := database.Initialize(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("close database: %v", err)
+		}
+	})
+	if _, err := db.InitializeProjectSecrets(); err != nil {
+		t.Fatal(err)
+	}
+	taskScheduler := scheduler.New()
+	registerSecurityCleanupTask(taskScheduler, db, config.DefaultConfig(), resolved)
+	if err := taskScheduler.RunNow("security_cleanup"); err != nil {
+		t.Fatalf("run security cleanup on pinned target: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(firstTarget, "pgp.priv.old.asc.enc")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expired key on startup target remains: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(secondTarget, "pgp.priv.old.asc.enc")); err != nil {
+		t.Fatalf("cleanup followed retargeted link: %v", err)
+	}
+}
+
 func TestEnsureOptionalRuntimeDirectoryDegradesOnFailure(t *testing.T) {
 	root := t.TempDir()
 	parentFile := filepath.Join(root, "not-a-directory")

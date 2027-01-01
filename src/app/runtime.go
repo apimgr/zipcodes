@@ -1471,9 +1471,9 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 		}
 		return err
 	})
-	RegisterSecurityCleanupTask(geoipScheduler, db, cfg, *configDir)
+	RegisterSecurityCleanupTask(geoipScheduler, db, cfg, pgpSecurityDir)
 	RegisterCookieKeyRotationTask(geoipScheduler, db, cfg)
-	RegisterPGPKeyserverRetryTask(geoipScheduler, db, cfg, *configDir)
+	RegisterPGPKeyserverRetryTask(geoipScheduler, db, cfg, pgpSecurityDir)
 	blocklists := RegisterSecurityDataTasks(geoipScheduler, db, cfg, *dataDir, srv, runtimeCache)
 	warmCtx, cancelWarm := context.WithTimeout(context.Background(), 5*time.Second)
 	if err := warmDatasetCaches(warmCtx, runtimeCache, blocklists); err != nil {
@@ -2153,13 +2153,13 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 			backupScheduleMu.Unlock()
 		}
 		if previous.Server.Scheduler.Timezone != next.Server.Scheduler.Timezone || previous.Server.Security.Reports.RetentionDays != next.Server.Security.Reports.RetentionDays || previous.Server.Scheduler.Tasks["security_cleanup"] != next.Server.Scheduler.Tasks["security_cleanup"] {
-			RegisterSecurityCleanupTask(geoipScheduler, db, next, *configDir)
+			RegisterSecurityCleanupTask(geoipScheduler, db, next, pgpSecurityDir)
 		}
 		if schedulerTaskReloadRequired(previous, next, "cookie_key_rotation") {
 			RegisterCookieKeyRotationTask(geoipScheduler, db, next)
 		}
 		if strings.Join(previous.Web.Security.Keyservers, "\x00") != strings.Join(next.Web.Security.Keyservers, "\x00") || schedulerTaskReloadRequired(previous, next, "keyserver_retry") {
-			RegisterPGPKeyserverRetryTask(geoipScheduler, db, next, *configDir)
+			RegisterPGPKeyserverRetryTask(geoipScheduler, db, next, pgpSecurityDir)
 		}
 		if !reflect.DeepEqual(previous.Server.Update, next.Server.Update) || schedulerTaskReloadRequired(previous, next, "update_check") {
 			RegisterUpdateTaskWithInstaller(geoipScheduler, next, *dataDir, startedElevated, db, updateRestart, installer)

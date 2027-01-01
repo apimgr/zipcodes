@@ -459,7 +459,7 @@ func startupMaintenanceTLS(cfg *config.ServerConfig, configDir, ports string) (*
 	return manager.GetTLSConfig(domains)
 }
 
-func registerSecurityCleanupTask(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, configDir string) {
+func registerSecurityCleanupTask(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, securityDir string) {
 	const name = "security_cleanup"
 	interval := 24 * time.Hour
 	task := cfg.Server.Scheduler.Tasks[name]
@@ -482,7 +482,7 @@ func registerSecurityCleanupTask(s *scheduler.Scheduler, db *database.DB, cfg *c
 	s.AddTaskScheduleContext(name, interval, nextRun, func(after time.Time) time.Time {
 		return schedulerNext(task.Schedule, after, location, interval)
 	}, schedulerTaskTimeout(cfg, name), func(ctx context.Context) error {
-		releasePGP, lockErr := projectsecurity.LockProjectPGPContext(ctx, filepath.Join(configDir, "security"))
+		releasePGP, lockErr := projectsecurity.LockProjectPGPContext(ctx, securityDir)
 		if lockErr != nil {
 			return lockErr
 		}
@@ -505,7 +505,7 @@ func registerSecurityCleanupTask(s *scheduler.Scheduler, db *database.DB, cfg *c
 			cleanupErr = cleanupExpiredHMACPreviousSecrets(ctx, db, time.Now().UTC())
 		}
 		if cleanupErr == nil {
-			cleanupErr = cleanupRetiredPGPKey(configDir, time.Now().UTC())
+			cleanupErr = cleanupRetiredPGPKey(securityDir, time.Now().UTC())
 		}
 		finished := time.Now()
 		if err := db.SaveScheduledTaskWithScheduleContext(ctx, name, task.Schedule, schedulerNext(task.Schedule, finished, location, interval), true); err != nil {
@@ -629,7 +629,7 @@ func registerCookieKeyRotationTask(s *scheduler.Scheduler, db *database.DB, cfg 
 	})
 }
 
-func registerPGPKeyserverRetryTask(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, configDir string) {
+func registerPGPKeyserverRetryTask(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, securityDir string) {
 	const name = "keyserver_retry"
 	interval := 15 * time.Minute
 	task := cfg.Server.Scheduler.Tasks[name]
@@ -654,9 +654,9 @@ func registerPGPKeyserverRetryTask(s *scheduler.Scheduler, db *database.DB, cfg 
 	}, schedulerTaskTimeout(cfg, name), func(ctx context.Context) error {
 		started := time.Now()
 		var runErr error
-		if _, err := os.Stat(filepath.Join(configDir, "security", "pgp.pub.asc")); err == nil {
+		if _, err := os.Stat(filepath.Join(securityDir, "pgp.pub.asc")); err == nil {
 			current := config.Get()
-			runErr = publishProjectKeyservers(ctx, current, filepath.Join(configDir, "security"), db)
+			runErr = publishProjectKeyservers(ctx, current, securityDir, db)
 		} else if !os.IsNotExist(err) {
 			runErr = fmt.Errorf("inspect project PGP key: %w", err)
 		}
@@ -671,8 +671,8 @@ func registerPGPKeyserverRetryTask(s *scheduler.Scheduler, db *database.DB, cfg 
 	})
 }
 
-func cleanupRetiredPGPKey(configDir string, now time.Time) error {
-	path := filepath.Join(configDir, "security", "pgp.priv.old.asc.enc")
+func cleanupRetiredPGPKey(securityDir string, now time.Time) error {
+	path := filepath.Join(securityDir, "pgp.priv.old.asc.enc")
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -1231,20 +1231,20 @@ func ToSSLManagerConfig(cfg *config.ServerConfig, configDir string, db *database
 	return toSSLManagerConfig(cfg, configDir, db)
 }
 
-func RegisterSecurityCleanupTask(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, configDir string) {
-	registerSecurityCleanupTask(s, db, cfg, configDir)
+func RegisterSecurityCleanupTask(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, securityDir string) {
+	registerSecurityCleanupTask(s, db, cfg, securityDir)
 }
 
 func RegisterCookieKeyRotationTask(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig) {
 	registerCookieKeyRotationTask(s, db, cfg)
 }
 
-func RegisterPGPKeyserverRetryTask(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, configDir string) {
-	registerPGPKeyserverRetryTask(s, db, cfg, configDir)
+func RegisterPGPKeyserverRetryTask(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, securityDir string) {
+	registerPGPKeyserverRetryTask(s, db, cfg, securityDir)
 }
 
-func CleanupRetiredPGPKey(configDir string, now time.Time) error {
-	return cleanupRetiredPGPKey(configDir, now)
+func CleanupRetiredPGPKey(securityDir string, now time.Time) error {
+	return cleanupRetiredPGPKey(securityDir, now)
 }
 
 func RegisterSSLRenewalTask(s *scheduler.Scheduler, manager *sslmanager.Manager, domains []string, cfg *config.ServerConfig, db *database.DB, notificationManagers ...*notification.Manager) {

@@ -223,7 +223,7 @@ func TestSecurityMaintenanceSchedulers(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Secrets.Server.Security.EncryptionKey = strings.Repeat("0", 64)
 	cleanupScheduler := scheduler.New()
-	app.RegisterSecurityCleanupTask(cleanupScheduler, db, cfg, configDir)
+	app.RegisterSecurityCleanupTask(cleanupScheduler, db, cfg, securityDir)
 	if err := cleanupScheduler.RunNow("security_cleanup"); err != nil {
 		t.Fatalf("run security cleanup task: %v", err)
 	}
@@ -232,7 +232,7 @@ func TestSecurityMaintenanceSchedulers(t *testing.T) {
 	}
 
 	retryScheduler := scheduler.New()
-	app.RegisterPGPKeyserverRetryTask(retryScheduler, db, cfg, configDir)
+	app.RegisterPGPKeyserverRetryTask(retryScheduler, db, cfg, securityDir)
 	if err := retryScheduler.RunNow("keyserver_retry"); err != nil {
 		t.Fatalf("run keyserver retry without a published key: %v", err)
 	}
@@ -520,7 +520,7 @@ func TestCleanupRetiredPGPKeyAfterThirtyDays(t *testing.T) {
 	if err := os.Chtimes(path, now.Add(-29*24*time.Hour), now.Add(-29*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if err := app.CleanupRetiredPGPKey(configDir, now); err != nil {
+	if err := app.CleanupRetiredPGPKey(filepath.Join(configDir, "security"), now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path); err != nil {
@@ -529,7 +529,7 @@ func TestCleanupRetiredPGPKeyAfterThirtyDays(t *testing.T) {
 	if err := os.Chtimes(path, now.Add(-31*24*time.Hour), now.Add(-31*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if err := app.CleanupRetiredPGPKey(configDir, now); err != nil {
+	if err := app.CleanupRetiredPGPKey(filepath.Join(configDir, "security"), now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
