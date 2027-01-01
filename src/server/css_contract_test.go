@@ -58,8 +58,8 @@ func TestEmbeddedStylesheetsMeetArchitectureConstraints(t *testing.T) {
 		for {
 			grammar, _, value := parser.Next()
 			if grammar == css.ErrorGrammar {
-				if err := parser.Err(); err != nil && !errors.Is(err, io.EOF) {
-					return fmt.Errorf("%s:%d [css-parse] CSS parse error: %w", stylesheet, sourceLine(data, parser.Offset()), err)
+				if err := cssParserErrorDiagnostic(stylesheet, data, parser); err != nil {
+					return err
 				}
 				break
 			}
@@ -1250,22 +1250,21 @@ func TestThemeColorPairsMeetContrastRequirements(t *testing.T) {
 			variables, err = cssThemeVariables(string(common), theme.selector)
 		}
 		if err != nil {
-			t.Fatalf("read %s theme CSS tokens: %v", theme.name, err)
+			t.Fatalf("%s", themeContrastDiagnostic(common, theme.name, theme.selector, theme.media, "--color-text", fmt.Sprintf("cannot read theme CSS tokens: %v", err)))
 		}
 		for _, pair := range pairs {
 			foreground, err := resolveThemeColor(variables, pair.foreground, "", make(map[string]bool))
 			if err != nil {
-				t.Errorf("static/css/common.css:%d [theme-contrast] %s theme foreground %s: %v", cssPropertyLine(common, pair.foreground), theme.name, pair.foreground, err)
+				t.Errorf("%s", themeContrastDiagnostic(common, theme.name, theme.selector, theme.media, pair.foreground, fmt.Sprintf("foreground: %v", err)))
 				continue
 			}
 			background, err := resolveThemeColor(variables, pair.background, pair.base, make(map[string]bool))
 			if err != nil {
-				t.Errorf("static/css/common.css:%d [theme-contrast] %s theme background %s: %v", cssPropertyLine(common, pair.background), theme.name, pair.background, err)
+				t.Errorf("%s", themeContrastDiagnostic(common, theme.name, theme.selector, theme.media, pair.background, fmt.Sprintf("background: %v", err)))
 				continue
 			}
 			if ratio := cssContrastRatio(foreground, background); ratio < pair.minimum {
-				line := cssPropertyLine(common, pair.foreground)
-				t.Errorf("static/css/common.css:%d [theme-contrast] %s theme contrast %s on %s is %.2f:1, want at least %.1f:1", line, theme.name, pair.foreground, pair.background, ratio, pair.minimum)
+				t.Errorf("%s", themeContrastDiagnostic(common, theme.name, theme.selector, theme.media, pair.foreground, fmt.Sprintf("contrast %s on %s is %.2f:1, want at least %.1f:1", pair.foreground, pair.background, ratio, pair.minimum)))
 			}
 		}
 	}
@@ -1277,6 +1276,68 @@ func cssPropertyLine(source []byte, property string) int {
 		return 1
 	}
 	return sourceLine(source, match[0])
+}
+
+func themeContrastDiagnostic(source []byte, theme, selector, media, property, message string) string {
+	return themeRuleDiagnostic(source, "theme-contrast", theme, selector, media, property, message)
+}
+
+func themeRuleDiagnostic(source []byte, rule, theme, selector, media, property, message string) string {
+	start := 0
+	if media != "" {
+		condition := "@media (prefers-color-scheme: " + media + ")"
+		if offset := strings.Index(string(source), condition); offset >= 0 {
+			start = offset + len(condition)
+		}
+	}
+	selectorOffset := strings.Index(string(source[start:]), selector)
+	if selectorOffset >= 0 {
+		propertyOffset := regexp.MustCompile(regexp.QuoteMeta(property) + `\s*:`).FindIndex(source[start+selectorOffset:])
+		if propertyOffset != nil {
+			return fmt.Sprintf("static/css/common.css:%d [%s] %s theme %s", sourceLine(source, start+selectorOffset+propertyOffset[0]), rule, theme, message)
+		}
+	}
+	return fmt.Sprintf("static/css/common.css:%d [%s] %s theme %s", cssPropertyLine(source, property), rule, theme, message)
+}
+
+func TestThemeContrastDiagnosticsIncludeFileLineAndRule(t *testing.T) {
+	source := []byte(":root {\n  --color-text: var(--text-alias);\n  --text-alias: #111111;\n  --color-bg: #111111;\n}\nhtml.theme-light {\n  --color-text: var(--text-alias);\n  --text-alias: #eeeeee;\n  --color-bg: #eeeeee;\n}\n@media (prefers-color-scheme: light) {\nhtml.theme-auto {\n  --color-text: var(--text-alias);\n  --text-alias: #222222;\n  --color-bg: #222222;\n}\n}\n@media (prefers-color-scheme: dark) {\nhtml.theme-auto {\n  --color-text: var(--text-alias);\n  --text-alias: #333333;\n  --color-bg: #333333;\n}\n}\n")
+	for _, test := range []struct {
+		name     string
+		selector string
+		media    string
+		line     int
+	}{
+		{name: "dark", selector: ":root", line: 2},
+		{name: "light", selector: "html.theme-light", line: 7},
+		{name: "automatic light", selector: "html.theme-auto", media: "light", line: 13},
+		{name: "automatic dark", selector: "html.theme-auto", media: "dark", line: 20},
+	} {
+		variables, err := cssThemeVariables(string(source), test.selector)
+		if test.media != "" {
+			variables, err = cssThemeVariablesForPreference(string(source), test.selector, test.media)
+		}
+		if err != nil {
+			t.Fatalf("read %s fixture variables: %v", test.name, err)
+		}
+		foreground, err := resolveThemeColor(variables, "--color-text", "", make(map[string]bool))
+		if err != nil {
+			t.Fatalf("resolve %s foreground alias: %v", test.name, err)
+		}
+		background, err := resolveThemeColor(variables, "--color-bg", "", make(map[string]bool))
+		if err != nil {
+			t.Fatalf("resolve %s background alias: %v", test.name, err)
+		}
+		ratio := cssContrastRatio(foreground, background)
+		if ratio >= 4.5 {
+			t.Fatalf("%s fixture contrast = %.2f:1, want a failing contrast fixture", test.name, ratio)
+		}
+		diagnostic := themeContrastDiagnostic(source, test.name, test.selector, test.media, "--color-text", fmt.Sprintf("contrast is %.2f:1", ratio))
+		want := fmt.Sprintf("static/css/common.css:%d [theme-contrast] %s theme", test.line, test.name)
+		if !strings.HasPrefix(diagnostic, want) {
+			t.Fatalf("%s diagnostic = %q, want file:line and rule", test.name, diagnostic)
+		}
+	}
 }
 
 func TestSharedCSSThemeColorsMirrorGoPalette(t *testing.T) {
@@ -1304,7 +1365,7 @@ func TestSharedCSSThemeColorsMirrorGoPalette(t *testing.T) {
 			variables, err = cssThemeVariables(string(common), item.selector)
 		}
 		if err != nil {
-			t.Fatalf("read %s theme CSS tokens: %v", item.name, err)
+			t.Fatalf("%s", themeRuleDiagnostic(common, "palette-parity", item.name, item.selector, item.media, "--color-text", fmt.Sprintf("cannot read theme CSS tokens: %v", err)))
 		}
 		roles := map[string]string{
 			"--color-bg":           item.palette.Background,
@@ -1323,7 +1384,7 @@ func TestSharedCSSThemeColorsMirrorGoPalette(t *testing.T) {
 		}
 		for property, expected := range roles {
 			if got := strings.ToLower(variables[property]); got != strings.ToLower(expected) {
-				t.Errorf("static/css/common.css:%d [palette-parity] %s theme %s = %q, want Go palette value %q", cssPropertyLine(common, property), item.name, property, got, expected)
+				t.Errorf("%s", themeRuleDiagnostic(common, "palette-parity", item.name, item.selector, item.media, property, fmt.Sprintf("%s = %q, want Go palette value %q", property, got, expected)))
 			}
 		}
 	}
@@ -1336,28 +1397,28 @@ func TestAutomaticThemeMatchesExplicitThemeForBothPreferences(t *testing.T) {
 	}
 	dark, err := cssThemeVariables(string(common), ":root")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(themeRuleDiagnostic(common, "automatic-theme-parity", "dark", ":root", "", "--color-text", fmt.Sprintf("cannot read theme CSS tokens: %v", err)))
 	}
 	light, err := cssThemeVariables(string(common), "html.theme-light, .gallery-preview.theme-light")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(themeRuleDiagnostic(common, "automatic-theme-parity", "light", "html.theme-light, .gallery-preview.theme-light", "", "--color-text", fmt.Sprintf("cannot read theme CSS tokens: %v", err)))
 	}
 	autoLight, err := cssThemeVariablesForPreference(string(common), "html.theme-auto, .gallery-preview.theme-auto", "light")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(themeRuleDiagnostic(common, "automatic-theme-parity", "automatic light", "html.theme-auto, .gallery-preview.theme-auto", "light", "--color-text", fmt.Sprintf("cannot read theme CSS tokens: %v", err)))
 	}
 	autoDark, err := cssThemeVariablesForPreference(string(common), "html.theme-auto, .gallery-preview.theme-auto", "dark")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(themeRuleDiagnostic(common, "automatic-theme-parity", "automatic dark", "html.theme-auto, .gallery-preview.theme-auto", "dark", "--color-text", fmt.Sprintf("cannot read theme CSS tokens: %v", err)))
 	}
 	for property, value := range light {
 		if strings.HasPrefix(property, "--color-") && autoLight[property] != value {
-			t.Errorf("static/css/common.css:%d [automatic-theme-parity] automatic light theme %s = %q, want explicit light value %q", cssPropertyLine(common, property), property, autoLight[property], value)
+			t.Errorf("%s", themeRuleDiagnostic(common, "automatic-theme-parity", "automatic light", "html.theme-auto, .gallery-preview.theme-auto", "light", property, fmt.Sprintf("%s = %q, want explicit light value %q", property, autoLight[property], value)))
 		}
 	}
 	for property, value := range dark {
 		if strings.HasPrefix(property, "--color-") && autoDark[property] != value {
-			t.Errorf("static/css/common.css:%d [automatic-theme-parity] automatic dark theme %s = %q, want explicit dark value %q", cssPropertyLine(common, property), property, autoDark[property], value)
+			t.Errorf("%s", themeRuleDiagnostic(common, "automatic-theme-parity", "automatic dark", "html.theme-auto, .gallery-preview.theme-auto", "dark", property, fmt.Sprintf("%s = %q, want explicit dark value %q", property, autoDark[property], value)))
 		}
 	}
 	for _, check := range []struct {
@@ -1370,21 +1431,21 @@ func TestAutomaticThemeMatchesExplicitThemeForBothPreferences(t *testing.T) {
 	} {
 		got, ok := cssRulePropertyValue(string(common), check.selector, "color-scheme")
 		if !ok || got != check.want {
-			t.Errorf("static/css/common.css:%d [color-scheme] %s theme color-scheme = %q, want %q", cssPropertyLine(common, "color-scheme"), check.name, got, check.want)
+			t.Errorf("%s", themeRuleDiagnostic(common, "color-scheme", check.name, check.selector, "", "color-scheme", fmt.Sprintf("color-scheme = %q, want %q", got, check.want)))
 		}
 	}
 	for _, preference := range []string{"light", "dark"} {
 		variables, err := cssThemeVariablesForPreference(string(common), "html.theme-auto, .gallery-preview.theme-auto", preference)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatal(themeRuleDiagnostic(common, "color-scheme", "automatic "+preference, "html.theme-auto, .gallery-preview.theme-auto", preference, "color-scheme", fmt.Sprintf("cannot read theme CSS tokens: %v", err)))
 		}
 		want := preference
 		if got := variables["color-scheme"]; got != want {
-			t.Errorf("static/css/common.css:%d [color-scheme] automatic %s preference color-scheme = %q, want %q", cssPropertyLine(common, "color-scheme"), preference, got, want)
+			t.Errorf("%s", themeRuleDiagnostic(common, "color-scheme", "automatic "+preference, "html.theme-auto, .gallery-preview.theme-auto", preference, "color-scheme", fmt.Sprintf("preference color-scheme = %q, want %q", got, want)))
 		}
 	}
 	if got, ok := cssRulePropertyValue(string(common), ":root", "color-scheme"); !ok || got != "dark" {
-		t.Errorf("static/css/common.css:%d [color-scheme] dark fallback color-scheme = %q, want dark", cssPropertyLine(common, "color-scheme"), got)
+		t.Errorf("%s", themeRuleDiagnostic(common, "color-scheme", "dark fallback", ":root", "", "color-scheme", fmt.Sprintf("color-scheme = %q, want dark", got)))
 	}
 }
 
@@ -1845,40 +1906,53 @@ func cssMovesElementOnHoverOrFocus(propertyName, selector string) bool {
 
 func checkCSSRuleset(t *testing.T, stylesheet string, source []byte, offset int, layer, selector string) {
 	t.Helper()
+	for _, diagnostic := range cssRulesetDiagnostics(stylesheet, source, offset, layer, selector) {
+		t.Error(diagnostic)
+	}
+}
+
+type cssRuleViolation struct {
+	rule    string
+	message string
+}
+
+func cssRulesetDiagnostics(stylesheet string, source []byte, offset int, layer, selector string) []string {
 	location := fmt.Sprintf("%s:%d", stylesheet, sourceLine(source, offset))
+	diagnostics := make([]string, 0)
 	if layer == "tokens" && !cssTokensLayerFileAllowed(stylesheet) {
-		t.Errorf("%s [token-layer-location] tokens may be defined only in common.css or generated runtime.css", location)
+		diagnostics = append(diagnostics, fmt.Sprintf("%s [token-layer-location] tokens may be defined only in common.css or generated runtime.css", location))
 	}
 	for _, violation := range cssRulesetViolations(layer, selector) {
-		t.Errorf("%s [css-selector-architecture] %s", location, violation)
+		diagnostics = append(diagnostics, fmt.Sprintf("%s [%s] %s", location, violation.rule, violation.message))
 	}
+	return diagnostics
 }
 
 func cssTokensLayerFileAllowed(stylesheet string) bool {
 	return stylesheet == "static/css/common.css" || stylesheet == "static/css/runtime.css"
 }
 
-func cssRulesetViolations(layer, selector string) []string {
-	var violations []string
+func cssRulesetViolations(layer, selector string) []cssRuleViolation {
+	var violations []cssRuleViolation
 	if layer == "" {
-		violations = append(violations, fmt.Sprintf("has rule outside a cascade layer (selector %q)", selector))
+		violations = append(violations, cssRuleViolation{rule: "cascade-layer", message: fmt.Sprintf("has rule outside a cascade layer (selector %q)", selector)})
 	} else if !validCSSLayer(layer) {
-		violations = append(violations, fmt.Sprintf("uses undocumented cascade layer %q (selector %q)", layer, selector))
+		violations = append(violations, cssRuleViolation{rule: "cascade-layer", message: fmt.Sprintf("uses undocumented cascade layer %q (selector %q)", layer, selector)})
 	}
 	if containsCSSIDSelector(selector) {
-		violations = append(violations, fmt.Sprintf("uses an ID selector %q", selector))
+		violations = append(violations, cssRuleViolation{rule: "no-id-selectors", message: fmt.Sprintf("uses an ID selector %q", selector)})
 	}
 	if layer == "components" {
 		for _, part := range splitCSSSelectorList(selector) {
 			part = strings.TrimSpace(part)
 			if cssSpecificityExceeds(part, 0, 4, 1) {
-				violations = append(violations, fmt.Sprintf("component selector %q exceeds specificity (0,4,1)", part))
+				violations = append(violations, cssRuleViolation{rule: "component-specificity", message: fmt.Sprintf("component selector %q exceeds specificity (0,4,1)", part)})
 			}
 			if componentSelectorUsesForeignClass(part) {
-				violations = append(violations, fmt.Sprintf("component selector %q styles a class owned by another component", part))
+				violations = append(violations, cssRuleViolation{rule: "component-ownership", message: fmt.Sprintf("component selector %q styles a class owned by another component", part)})
 			}
 			if bareElementDescendant(part) {
-				violations = append(violations, fmt.Sprintf("component selector %q has a bare-element descendant under a foreign component", part))
+				violations = append(violations, cssRuleViolation{rule: "component-descendant", message: fmt.Sprintf("component selector %q has a bare-element descendant under a foreign component", part)})
 			}
 		}
 	}
@@ -1995,19 +2069,29 @@ func TestCSSRulesetGateChecksEmptyRules(t *testing.T) {
 		name     string
 		layer    string
 		selector string
-		want     int
+		wantRule string
 	}{
-		{name: "empty unlayered rule", selector: ".empty", want: 1},
-		{name: "empty undocumented layer", layer: "overrides", selector: ".empty", want: 1},
-		{name: "empty ID rule", layer: "base", selector: "#empty", want: 1},
-		{name: "functional ID rule", layer: "base", selector: ".item:not(#empty)", want: 1},
+		{name: "empty unlayered rule", selector: ".empty", wantRule: "cascade-layer"},
+		{name: "empty undocumented layer", layer: "overrides", selector: ".empty", wantRule: "cascade-layer"},
+		{name: "empty ID rule", layer: "base", selector: "#empty", wantRule: "no-id-selectors"},
+		{name: "functional ID rule", layer: "base", selector: ".item:not(#empty)", wantRule: "no-id-selectors"},
 		{name: "hash in attribute string", layer: "base", selector: `[href="#section"]`},
-		{name: "empty over-specific component", layer: "components", selector: ".a.b.c.d.e", want: 1},
+		{name: "empty over-specific component", layer: "components", selector: ".a.b.c.d.e", wantRule: "component-specificity"},
+		{name: "foreign component class", layer: "components", selector: ".btn .input", wantRule: "component-ownership"},
+		{name: "bare element under foreign component", layer: "components", selector: ".section-card h2", wantRule: "component-descendant"},
 		{name: "layered valid empty rule", layer: "components", selector: ".empty"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := len(cssRulesetViolations(test.layer, test.selector)); got != test.want {
-				t.Fatalf("cssRulesetViolations(%q, %q) returned %d violations, want %d", test.layer, test.selector, got, test.want)
+			source := []byte(".before {}\n" + test.selector + " {}\n")
+			diagnostics := cssRulesetDiagnostics("static/css/components.css", source, strings.Index(string(source), test.selector), test.layer, test.selector)
+			if test.wantRule == "" {
+				if len(diagnostics) != 0 {
+					t.Fatalf("cssRulesetDiagnostics() = %v, want no violations", diagnostics)
+				}
+				return
+			}
+			if len(diagnostics) == 0 || !strings.Contains(diagnostics[0], "static/css/components.css:2 ["+test.wantRule+"]") {
+				t.Fatalf("cssRulesetDiagnostics() = %v, want file:line and rule %q", diagnostics, test.wantRule)
 			}
 		})
 	}

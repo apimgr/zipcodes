@@ -24,10 +24,11 @@ import (
 var cssClassName = regexp.MustCompile(`\.([a-z][a-z0-9_-]*)`)
 var cssCatalogUtility = regexp.MustCompile(`\.([a-z][a-z0-9_-]*)-\{([0-9,]+)\}`)
 var copyButtonMarkup = regexp.MustCompile(`(?s)<button\b[^>]*class="[^"]*\bcopy-btn\b[^"]*"[^>]*>`)
+var forbiddenJavaScriptSink = regexp.MustCompile(`(?i)\b(?:innerHTML|insertAdjacentHTML|document\s*\.\s*write|eval\s*\(|new\s+Function\s*\()`)
 
-func dynamicClassDiagnostic(locations []string, message string) string {
+func dynamicClassDiagnostic(locations []string, fallbackLocation, message string) string {
 	if len(locations) == 0 {
-		return "unknown source [dynamic-template-class]: " + message
+		return fallbackLocation + " [dynamic-template-class] " + message
 	}
 	return strings.Join(locations, ", ") + " [dynamic-template-class] " + message
 }
@@ -36,12 +37,44 @@ func cssCatalogParseError(name string, source []byte, offset int, err error) err
 	return fmt.Errorf("%s:%d [css-parse] CSS parse error: %w", name, sourceLine(source, offset), err)
 }
 
+func cssParserErrorDiagnostic(name string, source []byte, parser *css.Parser) error {
+	err := parser.Err()
+	if err == nil || errors.Is(err, io.EOF) {
+		return nil
+	}
+	return cssCatalogParseError(name, source, parser.Offset(), err)
+}
+
+func javascriptSinkDiagnostic(name string, source []byte) (string, bool) {
+	match := forbiddenJavaScriptSink.Find(source)
+	if match == nil {
+		return "", false
+	}
+	offset := bytes.Index(source, match)
+	return fmt.Sprintf("%s:%d [javascript-markup-sink] uses forbidden markup sink %q", name, sourceLine(source, offset), match), true
+}
+
+func sourceFragmentDiagnostic(name string, source []byte, fragment, rule, message string) string {
+	offset := bytes.Index(source, []byte(fragment))
+	if offset < 0 {
+		offset = 0
+	}
+	return fmt.Sprintf("%s:%d [%s] %s", name, sourceLine(source, offset), rule, message)
+}
+
 func TestCSSCatalogParseErrorsIncludeSourceLocation(t *testing.T) {
-	source := []byte(".valid {\n  color: var(--color-text)\n}\ninvalid { color: ; }")
-	diagnostic := cssCatalogParseError("static/css/components.css", source, len(source), errors.New("unexpected token"))
-	want := "static/css/components.css:4 [css-parse] CSS parse error: unexpected token"
-	if diagnostic.Error() != want {
-		t.Fatalf("CSS catalog parse diagnostic = %q, want %q", diagnostic, want)
+	source := []byte(".valid { color: red; }\n\x00")
+	parser := css.NewParser(parse.NewInput(bytes.NewReader(source)), false)
+	for {
+		grammar, _, _ := parser.Next()
+		if grammar != css.ErrorGrammar {
+			continue
+		}
+		diagnostic := cssParserErrorDiagnostic("static/css/components.css", source, parser)
+		if diagnostic == nil || !strings.HasPrefix(diagnostic.Error(), "static/css/components.css:2 [css-parse] CSS parse error:") {
+			t.Fatalf("CSS parser diagnostic = %v, want actual parser error with file, line, and rule", diagnostic)
+		}
+		return
 	}
 }
 
@@ -128,9 +161,34 @@ func stripCSSComments(source []byte) []byte {
 }
 
 func TestDynamicClassDiagnosticIncludesSourceLocation(t *testing.T) {
-	diagnostic := dynamicClassDiagnostic([]string{"template/page/public.tmpl:18"}, "no project stylesheet rule styles dynamic class .feature-enabled")
+	diagnostic := dynamicClassDiagnostic([]string{"template/page/public.tmpl:18"}, "src/server/css_catalog_test.go:42", "no project stylesheet rule styles dynamic class .feature-enabled")
 	if !strings.HasPrefix(diagnostic, "template/page/public.tmpl:18 [dynamic-template-class]") {
 		t.Fatalf("dynamic class diagnostic = %q, want a file, source line, and rule", diagnostic)
+	}
+	missingLocation := dynamicClassDiagnostic(nil, "src/server/css_catalog_test.go:42", "dynamic class .untracked has no source location inventory")
+	if !strings.HasPrefix(missingLocation, "src/server/css_catalog_test.go:42 [dynamic-template-class]") {
+		t.Fatalf("missing-location diagnostic = %q, want a file, source line, and rule", missingLocation)
+	}
+}
+
+func TestJavaScriptSinkDiagnosticsIncludeSourceLineAndRule(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		source string
+	}{
+		{name: "innerHTML", source: `node.innerHTML = value;`},
+		{name: "insertAdjacentHTML", source: `node.insertAdjacentHTML("beforeend", value);`},
+		{name: "document.write", source: `document.write(value);`},
+		{name: "eval", source: `eval(value);`},
+		{name: "new Function", source: `new Function(value);`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			source := []byte("const safe = true;\n" + test.source + "\n")
+			diagnostic, found := javascriptSinkDiagnostic("static/js/pages/example.js", source)
+			if !found || !strings.HasPrefix(diagnostic, "static/js/pages/example.js:2 [javascript-markup-sink]") {
+				t.Fatalf("JavaScript sink diagnostic = %q, found=%t, want file:line and rule", diagnostic, found)
+			}
+		})
 	}
 }
 
@@ -147,9 +205,13 @@ func sourceLine(source []byte, offset int) int {
 func cssSourceLocation(name string, source []byte, fragment string) string {
 	offset := bytes.Index(source, []byte(fragment))
 	if offset < 0 {
-		return name + " (missing fragment; no source line exists)"
+		return fmt.Sprintf("%s:1", name)
 	}
 	return fmt.Sprintf("%s:%d", name, sourceLine(source, offset))
+}
+
+func cssSourceDiagnostic(name string, source []byte, fragment, rule, message string) string {
+	return fmt.Sprintf("%s [%s] %s", cssSourceLocation(name, source, fragment), rule, message)
 }
 
 func TestCSSSourceLocationReportsMatchedLineAndMissingRule(t *testing.T) {
@@ -157,8 +219,11 @@ func TestCSSSourceLocationReportsMatchedLineAndMissingRule(t *testing.T) {
 	if got := cssSourceLocation("static/css/components.css", source, ".second {"); got != "static/css/components.css:2" {
 		t.Fatalf("matched CSS location = %q, want line 2", got)
 	}
-	if got := cssSourceLocation("static/css/components.css", source, ".missing {"); got != "static/css/components.css (missing fragment; no source line exists)" {
+	if got := cssSourceLocation("static/css/components.css", source, ".missing {"); got != "static/css/components.css:1" {
 		t.Fatalf("missing CSS location = %q", got)
+	}
+	if got := cssSourceDiagnostic("static/css/components.css", source, ".missing {", "required-component-rule", "missing required rule"); got != "static/css/components.css:1 [required-component-rule] missing required rule" {
+		t.Fatalf("missing CSS rule diagnostic = %q", got)
 	}
 }
 
@@ -168,20 +233,20 @@ func TestCopyButtonsUseTranslatedFeedbackState(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(appJS), "classList.add('is-copied')") || !strings.Contains(string(appJS), "classList.remove('is-copied')") {
-		t.Fatal("copy feedback JavaScript does not toggle the is-copied state")
+		t.Fatal(sourceFragmentDiagnostic("static/js/app.js", appJS, "classList.add('is-copied')", "copy-feedback-state", "copy feedback JavaScript does not toggle the is-copied state"))
 	}
 	if !strings.Contains(string(appJS), "closest('[data-js-copy]')") || strings.Contains(string(appJS), "closest('[data-copy]')") {
-		t.Fatal("copy feedback JavaScript does not use the specified data-js-copy hook")
+		t.Fatal(sourceFragmentDiagnostic("static/js/app.js", appJS, "closest('[data-js-copy]')", "copy-feedback-hook", "copy feedback JavaScript does not use the specified data-js-copy hook"))
 	}
 	if strings.Contains(string(appJS), "classList.add('copied')") || strings.Contains(string(appJS), "classList.remove('copied')") {
-		t.Fatal("copy feedback JavaScript still uses the obsolete copied state")
+		t.Fatal(sourceFragmentDiagnostic("static/js/app.js", appJS, "classList.add('copied')", "copy-feedback-state", "copy feedback JavaScript still uses the obsolete copied state"))
 	}
 	styles, err := staticFiles.ReadFile("static/css/components.css")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(styles), ".copy-btn.is-copied") || strings.Contains(string(styles), ".copy-btn.copied") {
-		t.Fatal("copy feedback stylesheet does not match the is-copied state")
+		t.Fatal(sourceFragmentDiagnostic("static/css/components.css", styles, ".copy-btn.is-copied", "copy-feedback-state", "copy feedback stylesheet does not match the is-copied state"))
 	}
 	buttons := 0
 	err = fs.WalkDir(webTemplateFiles, "template", func(name string, entry fs.DirEntry, walkErr error) error {
@@ -195,10 +260,11 @@ func TestCopyButtonsUseTranslatedFeedbackState(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		for _, button := range copyButtonMarkup.FindAll(data, -1) {
+		for _, match := range copyButtonMarkup.FindAllIndex(data, -1) {
 			buttons++
+			button := data[match[0]:match[1]]
 			if !bytes.Contains(button, []byte(`data-js-copy`)) || !bytes.Contains(button, []byte(`data-copied-label="{{t `)) || !bytes.Contains(button, []byte(`"common.copied"`)) || !bytes.Contains(button, []byte(`aria-live="polite"`)) {
-				return errors.New("embedded template has a copy button without its translated, announced success label")
+				return fmt.Errorf("%s:%d [copy-button-feedback] embedded template has a copy button without its translated, announced success label", name, sourceLine(data, match[0]))
 			}
 		}
 		return nil
@@ -207,7 +273,7 @@ func TestCopyButtonsUseTranslatedFeedbackState(t *testing.T) {
 		t.Fatal(err)
 	}
 	if buttons == 0 {
-		t.Fatal("no copy buttons were found in embedded templates")
+		t.Fatal("template:1 [copy-button-presence] no copy buttons were found in embedded templates")
 	}
 }
 
@@ -217,8 +283,9 @@ func TestCredentialCopyControlsUseVisibleText(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, credential := range []string{`.PrimaryRaw`, `.Raw`} {
-		if bytes.Contains(template, []byte(`data-copy="{{`+credential+`}}"`)) {
-			t.Errorf("credential %s is embedded in a copy-control attribute", credential)
+		fragment := `data-copy="{{` + credential + `}}"`
+		if bytes.Contains(template, []byte(fragment)) {
+			t.Errorf("%s", sourceFragmentDiagnostic("template/page/tokens_manage.tmpl", template, fragment, "credential-copy-source", fmt.Sprintf("credential %s is embedded in a copy-control attribute", credential)))
 		}
 	}
 	appJS, err := staticFiles.ReadFile("static/js/app.js")
@@ -226,12 +293,11 @@ func TestCredentialCopyControlsUseVisibleText(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Contains(appJS, []byte("button.closest('.copy-value')?.querySelector('code')?.textContent")) {
-		t.Fatal("copy handler does not read the paired visible credential value")
+		t.Fatal(sourceFragmentDiagnostic("static/js/app.js", appJS, "button.closest('.copy-value')?.querySelector('code')?.textContent", "credential-copy-source", "copy handler does not read the paired visible credential value"))
 	}
 }
 
 func TestProjectJavaScriptAvoidsMarkupInjectionSinks(t *testing.T) {
-	forbidden := regexp.MustCompile(`(?i)\b(?:innerHTML|insertAdjacentHTML|document\s*\.\s*write|eval\s*\(|new\s+Function\s*\()`)
 	if err := fs.WalkDir(staticFiles, "static/js", func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -243,8 +309,8 @@ func TestProjectJavaScriptAvoidsMarkupInjectionSinks(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if match := forbidden.Find(data); match != nil {
-			return fmt.Errorf("%s:%d [javascript-markup-sink] uses forbidden markup sink %q", name, sourceLine(data, bytes.Index(data, match)), match)
+		if diagnostic, found := javascriptSinkDiagnostic(name, data); found {
+			return errors.New(diagnostic)
 		}
 		return nil
 	}); err != nil {
@@ -254,14 +320,9 @@ func TestProjectJavaScriptAvoidsMarkupInjectionSinks(t *testing.T) {
 
 func TestJavaScriptSinkDiagnosticIncludesSourceLine(t *testing.T) {
 	source := []byte("const safe = true;\nnode.innerHTML = value;\n")
-	forbidden := regexp.MustCompile(`(?i)\b(?:innerHTML|insertAdjacentHTML|document\s*\.\s*write|eval\s*\(|new\s+Function\s*\()`)
-	match := forbidden.Find(source)
-	if match == nil {
-		t.Fatal("test source does not contain a forbidden JavaScript sink")
-	}
-	location := sourceLine(source, bytes.Index(source, match))
-	if location != 2 {
-		t.Fatalf("sink diagnostic line = %d, want 2", location)
+	diagnostic, found := javascriptSinkDiagnostic("static/js/app.js", source)
+	if !found || !strings.HasPrefix(diagnostic, "static/js/app.js:2 [javascript-markup-sink]") {
+		t.Fatalf("JavaScript sink diagnostic = %q, found=%t, want file:line and rule", diagnostic, found)
 	}
 }
 
@@ -552,12 +613,12 @@ func TestURLNodeListsUseResponsiveFlexLayout(t *testing.T) {
 		".code-block { display: flex; min-width: var(--code-block-min-width, auto); flex: var(--code-block-flex, 0 1 auto);",
 	} {
 		if !strings.Contains(string(styles), rule) {
-			t.Errorf("%s is missing URL-list layout rule %q", cssSourceLocation("static/css/components.css", styles, rule), rule)
+			t.Errorf("%s", cssSourceDiagnostic("static/css/components.css", styles, rule, "url-list-layout", fmt.Sprintf("is missing required rule %q", rule)))
 		}
 	}
 	forbidden := ".stats-grid, .feature-list, .node-list"
 	if strings.Contains(string(styles), forbidden) {
-		t.Fatalf("%s: URL lists still share the generic grid layout", cssSourceLocation("static/css/components.css", styles, forbidden))
+		t.Fatalf("%s", cssSourceDiagnostic("static/css/components.css", styles, forbidden, "url-list-layout", "URL lists still share the generic grid layout"))
 	}
 }
 
@@ -574,12 +635,12 @@ func TestLongValuesWithCopyControlsUseSingleLineScrollBoxes(t *testing.T) {
 		".code-block { max-width: 100%; overflow-x: auto;",
 	} {
 		if !strings.Contains(string(styles), rule) {
-			t.Errorf("%s is missing long-value scroll-box rule %q", cssSourceLocation("static/css/components.css", styles, rule), rule)
+			t.Errorf("%s", cssSourceDiagnostic("static/css/components.css", styles, rule, "long-value-scroll-box", fmt.Sprintf("is missing required rule %q", rule)))
 		}
 	}
 	for _, forbidden := range []string{".copy-value { display: flex", ".copy-value { flex-wrap:", ".copy-value { overflow-wrap:"} {
 		if strings.Contains(string(styles), forbidden) {
-			t.Errorf("%s still allows copyable long values to wrap through %q", cssSourceLocation("static/css/components.css", styles, forbidden), forbidden)
+			t.Errorf("%s", cssSourceDiagnostic("static/css/components.css", styles, forbidden, "long-value-scroll-box", fmt.Sprintf("still allows copyable long values to wrap through %q", forbidden)))
 		}
 	}
 }
@@ -604,12 +665,12 @@ func TestButtonsUseCanonicalTokenizedRules(t *testing.T) {
 		".btn-xl { --control-height: var(--size-xl); }",
 	} {
 		if !strings.Contains(string(styles), rule) {
-			t.Errorf("%s is missing canonical button rule %q", cssSourceLocation("static/css/components.css", styles, rule), rule)
+			t.Errorf("%s", cssSourceDiagnostic("static/css/components.css", styles, rule, "canonical-button", fmt.Sprintf("is missing required rule %q", rule)))
 		}
 	}
 	for _, forbidden := range []string{".btn:hover { box-shadow:", ".btn-sm { min-height:", ".btn-lg { min-height:", ".btn-xl { min-height:"} {
 		if strings.Contains(string(styles), forbidden) {
-			t.Errorf("%s contains non-canonical button rule %q", cssSourceLocation("static/css/components.css", styles, forbidden), forbidden)
+			t.Errorf("%s", cssSourceDiagnostic("static/css/components.css", styles, forbidden, "canonical-button", fmt.Sprintf("contains non-canonical rule %q", forbidden)))
 		}
 	}
 }
@@ -624,12 +685,12 @@ func TestThemeButtonCustomizesIconThroughComponentProperties(t *testing.T) {
 		".icon { width: var(--icon-md); height: var(--icon-md); fill: var(--theme-button-icon-fill, initial); stroke: var(--theme-button-icon-stroke, initial); }",
 	} {
 		if !strings.Contains(string(styles), rule) {
-			t.Errorf("%s is missing theme icon property rule %q", cssSourceLocation("static/css/components.css", styles, rule), rule)
+			t.Errorf("%s", cssSourceDiagnostic("static/css/components.css", styles, rule, "theme-icon-property", fmt.Sprintf("is missing required rule %q", rule)))
 		}
 	}
 	forbidden := ".theme-button .icon"
 	if strings.Contains(string(styles), forbidden) {
-		t.Fatalf("%s: theme button styles the shared icon through a cross-component selector", cssSourceLocation("static/css/components.css", styles, forbidden))
+		t.Fatalf("%s", cssSourceDiagnostic("static/css/components.css", styles, forbidden, "theme-icon-property", "theme button styles the shared icon through a cross-component selector"))
 	}
 }
 
@@ -644,12 +705,12 @@ func TestFeatureListsUseResponsiveSubcontentLayout(t *testing.T) {
 		".feature-enabled:has(.code-block), .feature-disabled:has(.code-block) { flex-basis: 100%; }",
 	} {
 		if !strings.Contains(string(styles), rule) {
-			t.Errorf("%s is missing feature-list layout rule %q", cssSourceLocation("static/css/components.css", styles, rule), rule)
+			t.Errorf("%s", cssSourceDiagnostic("static/css/components.css", styles, rule, "feature-list-layout", fmt.Sprintf("is missing required rule %q", rule)))
 		}
 	}
 	forbidden := ".stats-grid, .feature-list { display: grid;"
 	if strings.Contains(string(styles), forbidden) {
-		t.Fatalf("%s: feature lists still use the generic grid layout", cssSourceLocation("static/css/components.css", styles, forbidden))
+		t.Fatalf("%s", cssSourceDiagnostic("static/css/components.css", styles, forbidden, "feature-list-layout", "feature lists still use the generic grid layout"))
 	}
 }
 
@@ -672,7 +733,13 @@ func TestEmbeddedStylesheetClassesUseDocumentedCatalog(t *testing.T) {
 		"flex", "items-center", "py-2", "rounded-md", "text-sm", "fas", "fa-copy", "svelte-1gf5iup", "tw-bg-opacity",
 	} {
 		if allowed[className] {
-			t.Errorf("framework or compiled-component class %q was included in the documented CSS catalog", className)
+			sourceName := "AI.md"
+			source := ai
+			if !bytes.Contains(source, []byte(className)) {
+				sourceName = "IDEA.md"
+				source = idea
+			}
+			t.Errorf("%s", sourceFragmentDiagnostic(sourceName, source, className, "class-catalog", fmt.Sprintf("framework or compiled-component class %q was included in the documented CSS catalog", className)))
 		}
 	}
 	unknown := make(map[string][]string)
@@ -691,8 +758,8 @@ func TestEmbeddedStylesheetClassesUseDocumentedCatalog(t *testing.T) {
 		for {
 			grammar, _, value := parser.Next()
 			if grammar == css.ErrorGrammar {
-				if err := parser.Err(); err != nil && !errors.Is(err, io.EOF) {
-					return cssCatalogParseError(stylesheet, data, parser.Offset(), err)
+				if err := cssParserErrorDiagnostic(stylesheet, data, parser); err != nil {
+					return err
 				}
 				break
 			}
@@ -1358,21 +1425,21 @@ func TestComponentGallerySizesMatchDocumentedStyles(t *testing.T) {
 		pattern := regexp.MustCompile(field + `:\s*\[\]string\{([^}]*)\}`)
 		match := pattern.FindSubmatchIndex(componentSource)
 		if len(match) != 4 {
-			t.Fatalf("component gallery does not define %s", field)
+			t.Fatalf("src/server/debug_components.go:1 [component-gallery-inventory] component gallery does not define %s", field)
 		}
 		sizePattern := regexp.MustCompile(`"([a-z]+)"`)
 		sizes := sizePattern.FindAllSubmatchIndex(componentSource[match[2]:match[3]], -1)
 		if len(sizes) == 0 {
-			t.Fatalf("src/server/debug_components.go:%d component gallery %s is empty", sourceLine(componentSource, match[0]), field)
+			t.Fatalf("src/server/debug_components.go:%d [component-gallery-inventory] component gallery %s is empty", sourceLine(componentSource, match[0]), field)
 		}
 		for _, size := range sizes {
 			line := sourceLine(componentSource, match[2]+size[0])
 			className := block + "-" + string(componentSource[match[2]+size[2]:match[2]+size[3]])
 			if !allowed[className] {
-				t.Errorf("src/server/debug_components.go:%d component gallery emits undocumented size class .%s", line, className)
+				t.Errorf("src/server/debug_components.go:%d [component-gallery-class] component gallery emits undocumented size class .%s", line, className)
 			}
 			if !styled[className] {
-				t.Errorf("src/server/debug_components.go:%d component gallery size class .%s has no stylesheet rule", line, className)
+				t.Errorf("src/server/debug_components.go:%d [component-gallery-style] component gallery size class .%s has no stylesheet rule", line, className)
 			}
 		}
 	}
@@ -1479,15 +1546,16 @@ func TestDynamicTemplateClassesHaveDocumentedStyles(t *testing.T) {
 	}
 	for className := range classes {
 		classLocations := locations[className]
+		fallbackLocation := classFunctionLocation("src/server/css_catalog_test.go", "TestDynamicTemplateClassesHaveDocumentedStyles")
 		if len(classLocations) == 0 {
-			t.Errorf("dynamic template class .%s has no source location inventory", className)
+			t.Error(dynamicClassDiagnostic(nil, fallbackLocation, fmt.Sprintf("dynamic template class .%s has no source location inventory", className)))
 			continue
 		}
 		if !allowed[className] {
-			t.Error(dynamicClassDiagnostic(classLocations, fmt.Sprintf("dynamic template class .%s is absent from AI.md and IDEA.md", className)))
+			t.Error(dynamicClassDiagnostic(classLocations, fallbackLocation, fmt.Sprintf("dynamic template class .%s is absent from AI.md and IDEA.md", className)))
 		}
 		if !styled[className] {
-			t.Error(dynamicClassDiagnostic(classLocations, fmt.Sprintf("no project stylesheet rule styles dynamic template class .%s", className)))
+			t.Error(dynamicClassDiagnostic(classLocations, fallbackLocation, fmt.Sprintf("no project stylesheet rule styles dynamic template class .%s", className)))
 		}
 	}
 }
