@@ -17,10 +17,11 @@ import (
 )
 
 var (
-	ErrI2PDisabled                = errors.New("i2p disabled")
-	ErrNoProvider                 = errors.New("no I2P provider available")
-	ErrDuplicatedDestination      = errors.New("I2P destination already has an active session")
-	ErrI2PStartupRetriesExhausted = errors.New("I2P SAM readiness retries exhausted")
+	ErrI2PDisabled                      = errors.New("i2p disabled")
+	ErrNoProvider                       = errors.New("no I2P provider available")
+	ErrI2PReseedCertificatesUnavailable = errors.New("I2P reseed certificate directory unavailable")
+	ErrDuplicatedDestination            = errors.New("I2P destination already has an active session")
+	ErrI2PStartupRetriesExhausted       = errors.New("I2P SAM readiness retries exhausted")
 )
 
 var i2pSAMReadinessRetryDelays = [...]time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second}
@@ -96,6 +97,9 @@ func StartI2P(ctx context.Context, cfg I2PConfig, dirs Paths) (*I2PService, erro
 	}
 	provider, binary := resolveProvider(cfg)
 	if provider == ProviderNone {
+		if cfg.SAMAddress == "" {
+			return nil, fmt.Errorf("%w: i2pd was not found and no external SAM address is configured", ErrNoProvider)
+		}
 		return nil, fmt.Errorf("%w at %s", ErrNoProvider, cfg.SAMAddress)
 	}
 	if err := ensureI2PDirs(dirs); err != nil {
@@ -131,9 +135,6 @@ func StartI2P(ctx context.Context, cfg I2PConfig, dirs Paths) (*I2PService, erro
 
 func normalizedConfig(cfg I2PConfig) I2PConfig {
 	defaults := DefaultConfig()
-	if cfg.SAMAddress == "" {
-		cfg.SAMAddress = defaults.SAMAddress
-	}
 	if cfg.VirtualPort == 0 {
 		cfg.VirtualPort = defaults.VirtualPort
 	}
@@ -159,13 +160,10 @@ func normalizedConfig(cfg I2PConfig) I2PConfig {
 }
 
 func DefaultConfig() I2PConfig {
-	return I2PConfig{SAMAddress: "127.0.0.1:7656", VirtualPort: 80, InboundLength: 3, OutboundLength: 3, InboundQuantity: 5, OutboundQuantity: 5, SignatureType: 7, BootstrapTimeout: 300}
+	return I2PConfig{VirtualPort: 80, InboundLength: 3, OutboundLength: 3, InboundQuantity: 5, OutboundQuantity: 5, SignatureType: 7, BootstrapTimeout: 300}
 }
 
 func validateConfig(cfg I2PConfig) error {
-	if cfg.SAMAddress == "" {
-		return errors.New("i2p SAM address is empty")
-	}
 	if cfg.VirtualPort < 1 || cfg.VirtualPort > 65535 {
 		return errors.New("i2p virtual_port must be between 1 and 65535")
 	}
@@ -184,6 +182,9 @@ func validateConfig(cfg I2PConfig) error {
 func resolveProvider(cfg I2PConfig) (Provider, string) {
 	if binary, err := resolveI2PDBinary(cfg); err == nil {
 		return ProviderI2PD, binary
+	}
+	if cfg.SAMAddress == "" {
+		return ProviderNone, ""
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

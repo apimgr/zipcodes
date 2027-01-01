@@ -90,7 +90,11 @@ func TestWriteI2PHostnameUsesPublicModeOnCreateAndReuse(t *testing.T) {
 }
 
 func TestI2PDConfigDisablesUnmanagedServices(t *testing.T) {
-	config := i2pdConfig(64001)
+	certsDir := t.TempDir()
+	config := i2pdConfig(64001, certsDir)
+	if !strings.Contains(config, "certsdir = "+certsDir) {
+		t.Fatalf("i2pd.conf missing packaged reseed certificate directory %q", certsDir)
+	}
 	for _, service := range []string{"[http]\nenabled = false", "[httpproxy]\nenabled = false", "[socksproxy]\nenabled = false", "[bob]\nenabled = false", "[i2cp]\nenabled = false", "[i2pcontrol]\nenabled = false", "[upnp]\nenabled = false"} {
 		if !strings.Contains(config, service) {
 			t.Errorf("i2pd.conf missing disabled service %q", service)
@@ -106,6 +110,9 @@ func TestI2PDConfigDisablesUnmanagedServices(t *testing.T) {
 
 func TestI2PConfigDefaultsAndValidation(t *testing.T) {
 	defaults := DefaultConfig()
+	if defaults.SAMAddress != "" {
+		t.Fatalf("default SAM address = %q, want empty", defaults.SAMAddress)
+	}
 	got := normalizedConfig(I2PConfig{})
 	if got != defaults {
 		t.Fatalf("normalized zero config = %#v, want %#v", got, defaults)
@@ -117,7 +124,6 @@ func TestI2PConfigDefaultsAndValidation(t *testing.T) {
 		name   string
 		change func(*I2PConfig)
 	}{
-		{"empty SAM address", func(c *I2PConfig) { c.SAMAddress = "" }},
 		{"low virtual port", func(c *I2PConfig) { c.VirtualPort = 0 }},
 		{"high virtual port", func(c *I2PConfig) { c.VirtualPort = 65536 }},
 		{"negative inbound length", func(c *I2PConfig) { c.InboundLength = -1 }},
@@ -135,6 +141,13 @@ func TestI2PConfigDefaultsAndValidation(t *testing.T) {
 				t.Fatal("validateConfig succeeded for invalid configuration")
 			}
 		})
+	}
+}
+
+func TestResolveI2PProviderDoesNotProbeLocalhostWithoutExplicitSAM(t *testing.T) {
+	provider, binary := resolveProvider(I2PConfig{Binary: filepath.Join(t.TempDir(), "missing-i2pd")})
+	if provider != ProviderNone || binary != "" {
+		t.Fatalf("resolveProvider without configured SAM = (%q, %q), want no provider", provider, binary)
 	}
 }
 

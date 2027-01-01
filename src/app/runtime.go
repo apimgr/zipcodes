@@ -1989,6 +1989,8 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 					state := "error"
 					if errors.Is(startErr, overlay.ErrNoProvider) {
 						state = "no_provider"
+					} else if errors.Is(startErr, overlay.ErrI2PReseedCertificatesUnavailable) {
+						state = "unavailable"
 					}
 					log.Printf("WARN: I2P not started: %v", startErr)
 					srv.SetI2PState(state != "no_provider", "none", state, "")

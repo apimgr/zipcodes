@@ -598,7 +598,9 @@ Each full archive fills one enabled retention category, in yearly (January 1), m
 | `i2p.enabled` | boolean | `false` | No | Truthy or falsy; the default is true in an application container and false elsewhere |
 | `i2p.publish_address` | boolean | `false` | No | Publish the `.b32.i2p` address in health and discovery responses |
 | `i2p.binary` | string | `""` | No | Path of `i2pd`; empty = detect |
-| `i2p.sam_address` | string | `""` | No | External SAM bridge `host:port`, used only when no `i2pd` binary exists |
+| `i2p.sam_address` | string | `""` | No | External SAM bridge `host:port`, used only when no `i2pd` binary exists; empty means no external router is probed (including localhost) |
+
+When Model A starts, generated `i2pd.conf` points `certsdir` at the first installed directory found in `/usr/share/i2pd/certificates`, `/var/lib/i2pd/certificates`, then `/usr/local/share/i2pd/certificates`. If none exists, the server logs the checked paths and reports I2P as unavailable; it does not start i2pd with an untrusted or guessed certificate directory.
 #### `geoip.*`: GeoIP
 
 | Key | Type | Default | Restart | Purpose |

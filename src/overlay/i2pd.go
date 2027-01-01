@@ -7,15 +7,33 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
-func i2pdConfig(samPort int) string {
+var i2pReseedCertificateDirectories = []string{
+	"/usr/share/i2pd/certificates",
+	"/var/lib/i2pd/certificates",
+	"/usr/local/share/i2pd/certificates",
+}
+
+func firstExistingI2PCertificateDirectory(candidates []string) (string, error) {
+	for _, candidate := range candidates {
+		info, err := os.Stat(candidate)
+		if err == nil && info.IsDir() {
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("%w: checked %s", ErrI2PReseedCertificatesUnavailable, strings.Join(candidates, ", "))
+}
+
+func i2pdConfig(samPort int, certsDir string) string {
 	return fmt.Sprintf(`daemon = false
 ipv4 = true
 ipv6 = false
 notransit = true
 floodfill = false
+certsdir = %s
 log = stdout
 loglevel = warn
 
@@ -37,12 +55,16 @@ enabled = false
 enabled = false
 [upnp]
 enabled = false
-`, samPort)
+`, certsDir, samPort)
 }
 
 func (s *I2PService) startI2PD(binary string) (string, error) {
+	certsDir, err := firstExistingI2PCertificateDirectory(i2pReseedCertificateDirectories)
+	if err != nil {
+		return "", err
+	}
 	for attempt := 0; ; attempt++ {
-		address, err := s.startI2PDAttempt(binary)
+		address, err := s.startI2PDAttempt(binary, certsDir)
 		if err == nil || !errors.Is(err, errI2PSAMReadinessTimeout) {
 			return address, err
 		}
@@ -64,7 +86,7 @@ func (s *I2PService) startI2PD(binary string) (string, error) {
 
 var errI2PSAMReadinessTimeout = errors.New("i2pd SAM readiness timeout")
 
-func (s *I2PService) startI2PDAttempt(binary string) (string, error) {
+func (s *I2PService) startI2PDAttempt(binary string, certsDir string) (string, error) {
 	configDir := filepath.Join(s.paths.Config, "i2p")
 	dataDir := filepath.Join(s.paths.Data, "i2p")
 	configPath := filepath.Join(configDir, "i2pd.conf")
@@ -78,7 +100,7 @@ func (s *I2PService) startI2PDAttempt(binary string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := atomicPrivateWrite(configPath, []byte(i2pdConfig(samPort))); err != nil {
+	if err := atomicPrivateWrite(configPath, []byte(i2pdConfig(samPort, certsDir))); err != nil {
 		return "", fmt.Errorf("write i2pd.conf: %w", err)
 	}
 	if err := atomicPrivateWrite(tunnelConfig, nil); err != nil {
