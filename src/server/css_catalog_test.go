@@ -273,7 +273,7 @@ func TestCopyButtonsUseTranslatedFeedbackState(t *testing.T) {
 		t.Fatal(err)
 	}
 	if buttons == 0 {
-		t.Fatal("template:1 [copy-button-presence] no copy buttons were found in embedded templates")
+		t.Fatal("template/page/tokens_manage.tmpl:1 [copy-button-presence] no copy buttons were found in embedded templates")
 	}
 }
 
@@ -984,7 +984,7 @@ func TestEmbeddedStylesheetCustomPropertiesUseCSSContract(t *testing.T) {
 	}
 	scaleTokens, err := cssReferenceScaleTokens(string(ai))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(cssReferenceScaleDiagnostic(string(ai), err))
 	}
 	common, err := staticFiles.ReadFile("static/css/common.css")
 	if err != nil {
@@ -993,6 +993,34 @@ func TestEmbeddedStylesheetCustomPropertiesUseCSSContract(t *testing.T) {
 	tokenDefinitions := cssCustomPropertyDefinitionsInLayer(common, "tokens")
 	for _, property := range missingCSSReferenceScaleTokens(scaleTokens, tokenDefinitions) {
 		t.Errorf("static/css/common.css:1 [reference-scale-token] is missing required CSS Variable Reference scale token %s in the tokens layer", property)
+	}
+}
+
+func cssReferenceScaleDiagnostic(ai string, err error) string {
+	const marker = "## CSS Variable Reference"
+	line := 1
+	if sectionStart := strings.Index(ai, marker); sectionStart >= 0 {
+		line = sourceLine([]byte(ai), sectionStart)
+		if codeStart := strings.Index(ai[sectionStart:], "```css"); codeStart >= 0 {
+			line = sourceLine([]byte(ai), sectionStart+codeStart)
+		}
+	}
+	return fmt.Sprintf("AI.md:%d [reference-scale-token] %v", line, err)
+}
+
+func TestCSSReferenceScaleDiagnosticIncludesSourceLocation(t *testing.T) {
+	missingMarker := cssReferenceScaleDiagnostic("no reference section\n", errors.New("missing CSS Variable Reference"))
+	if missingMarker != "AI.md:1 [reference-scale-token] missing CSS Variable Reference" {
+		t.Fatalf("missing-marker diagnostic = %q", missingMarker)
+	}
+	source := "## CSS Variable Reference\n\n```css\n--custom-value: 1px;\n```\n"
+	_, err := cssReferenceScaleTokens(source)
+	if err == nil {
+		t.Fatal("reference without scale tokens unexpectedly passed")
+	}
+	got := cssReferenceScaleDiagnostic(source, err)
+	if !strings.HasPrefix(got, "AI.md:3 [reference-scale-token]") {
+		t.Fatalf("missing-scale diagnostic = %q, want code-block source line and rule", got)
 	}
 }
 
