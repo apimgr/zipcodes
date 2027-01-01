@@ -41,8 +41,8 @@ func TestPublicZIPResponsesSetCachePolicy(t *testing.T) {
 		text bool
 		want string
 	}{
-		{path: "/zipcodes/90210", code: "90210", want: "public, max-age=60"},
-		{path: "/zipcodes/90210.txt", code: "90210", text: true, want: "public, max-age=60"},
+		{path: "/zipcodes/90210", code: "90210", want: "public, max-age=30"},
+		{path: "/zipcodes/90210.txt", code: "90210", text: true, want: "public, max-age=30"},
 		{path: "/zipcodes/invalid", code: "invalid", want: "no-store"},
 		{path: "/zipcodes/99999", code: "99999", want: "no-store"},
 	} {

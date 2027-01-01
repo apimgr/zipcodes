@@ -444,7 +444,7 @@ func setResponseCacheControl(w http.ResponseWriter, r *http.Request, status int)
 		return
 	}
 	if status >= http.StatusOK && status < http.StatusMultipleChoices {
-		w.Header().Set("Cache-Control", "public, max-age=60")
+		w.Header().Set("Cache-Control", "public, max-age=30")
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

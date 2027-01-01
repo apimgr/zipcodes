@@ -46,7 +46,7 @@ func TestHomepageAPIAndRootUseCanonicalData(t *testing.T) {
 			t.Errorf("homepage data is missing required field %q", field)
 		}
 	}
-	if got := apiResponse.Header().Get("Cache-Control"); got != "public, max-age=60" {
+	if got := apiResponse.Header().Get("Cache-Control"); got != "public, max-age=30" {
 		t.Errorf("homepage Cache-Control = %q", got)
 	}
 

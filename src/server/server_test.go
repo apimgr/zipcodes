@@ -1869,9 +1869,9 @@ func TestAPIResponsesUsePublicOrPrivateCachePolicies(t *testing.T) {
 		cache      string
 		varyHeader string
 	}{
-		{path: "/api/v1/server/about", cache: "public, max-age=60", varyHeader: "Accept-Language"},
-		{path: "/api/v1/server/swagger", cache: "public, max-age=60", varyHeader: "Accept-Language"},
-		{path: "/api/v1/server/healthz", cache: "public, max-age=60", varyHeader: "Accept"},
+		{path: "/api/v1/server/about", cache: "public, max-age=30", varyHeader: "Accept-Language"},
+		{path: "/api/v1/server/swagger", cache: "public, max-age=30", varyHeader: "Accept-Language"},
+		{path: "/api/v1/server/healthz", cache: "private, no-store", varyHeader: "Accept"},
 		{path: "/api/v1/server/preferences", cache: "no-store"},
 		{path: "/api/v1/server/contact", cache: "no-store"},
 		{path: "/api/v1/geoip?ip=192.0.2.1", cache: "no-store"},

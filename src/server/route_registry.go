@@ -140,11 +140,8 @@ func publicCacheableAPIPath(path string) bool {
 	case "/api/autodiscover",
 		"/api/{api_version}/homepage",
 		"/api/swagger",
-		"/api/healthz",
 		"/api/{api_version}",
 		"/api/{api_version}/server/swagger",
-		"/api/{api_version}/server/healthz",
-		"/api/{api_version}/server/healthz.txt",
 		"/api/{api_version}/server/about",
 		"/api/{api_version}/server/help",
 		"/api/{api_version}/server/privacy",
@@ -163,7 +160,7 @@ func publicCacheableAPIPath(path string) bool {
 func apiCacheMiddleware(next http.Handler, public bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if public && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-			w.Header().Set("Cache-Control", "public, max-age=60")
+			w.Header().Set("Cache-Control", "public, max-age=30")
 			addVaryHeader(w.Header(), "Accept-Language")
 		} else {
 			w.Header().Set("Cache-Control", "no-store")

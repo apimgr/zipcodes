@@ -20,7 +20,7 @@ During the final full reconciliation of a recovered remote database mirror, HTTP
 
 On frontend routes, recognized interactive text browsers receive server-rendered HTML without JavaScript, PWA assets, or script-dependent controls. Core navigation and forms continue to use ordinary links and server-side GET/POST requests. An absent or unrecognized `User-Agent` defaults to browser HTML.
 
-Successful public ZIP lookup and static server-information responses, including text representations, use `Cache-Control: public, max-age=60`. Localized public server-information responses vary on `Accept-Language`; negotiated formats vary on `Accept` and `User-Agent`. API errors, health failures, visitor-specific responses, GeoIP responses, MCP, metrics, and authenticated API responses use `Cache-Control: no-store`.
+Successful public ZIP lookup and static server-information responses, including text representations, use `Cache-Control: public, max-age=30`, matching the API response-cache TTL. Localized public server-information responses vary on `Accept-Language`; negotiated formats vary on `Accept` and `User-Agent`. Health responses carry per-request values and use `Cache-Control: private, no-store`; API errors, visitor-specific responses, GeoIP responses, MCP, metrics, and authenticated API responses are not stored.
 
 ## Autodiscovery
 

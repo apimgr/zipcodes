@@ -1494,11 +1494,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if !healthy {
 		status = http.StatusServiceUnavailable
 	}
-	if status >= http.StatusOK && status < http.StatusMultipleChoices {
-		w.Header().Set("Cache-Control", "public, max-age=60")
-	} else {
-		w.Header().Set("Cache-Control", "no-store")
-	}
+	w.Header().Set("Cache-Control", "private, no-store")
 	addVaryHeader(w.Header(), "Accept")
 	addVaryHeader(w.Header(), "User-Agent")
 	addVaryHeader(w.Header(), "Accept-Language")
