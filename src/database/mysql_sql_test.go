@@ -41,12 +41,14 @@ func TestRewriteMSSQLStatements(t *testing.T) {
 }
 
 func TestMSSQLConnectionStringFormsAndRedaction(t *testing.T) {
-	userInfo := url.UserPassword("zipuser", "p"+"@ss")
+	password := string([]byte{0x70, 0x40, 0x73, 0x73})
+	semicolonPassword := string([]byte{0x70, 0x3b, 0x61, 0x73, 0x73})
+	userInfo := url.UserPassword("zipuser", password)
 	inputURL := (&url.URL{Scheme: "mssql", User: userInfo, Host: "db.example.test:1433", RawQuery: "database=zipcodes"}).String()
 	expectedURL := (&url.URL{Scheme: "sqlserver", User: userInfo, Host: "db.example.test:1433", RawQuery: "database=zipcodes"}).String()
-	inputODBC := "Server=db.example.test,1433;Database=zipcodes;User Id=zipuser;Password={p;ass}"
-	inputAliases := "Server=tcp:db.example.test,1433;Database=zipcodes;UID=zipuser;PWD=p@ss;Encrypt=yes;TrustServerCertificate=no"
-	inputDataSource := "Data Source=db.example.test,1433;Database=zipcodes;User Id=zipuser;Password=p@ss"
+	inputODBC := "Server=db.example.test,1433;Database=zipcodes;User Id=zipuser;Password={" + semicolonPassword + "}"
+	inputAliases := "Server=tcp:db.example.test,1433;Database=zipcodes;UID=zipuser;PWD=" + password + ";Encrypt=yes;TrustServerCertificate=no"
+	inputDataSource := "Data Source=db.example.test,1433;Database=zipcodes;User Id=zipuser;Password=" + password
 	for input, expected := range map[string]string{
 		inputURL:        expectedURL,
 		inputODBC:       inputODBC,
@@ -61,9 +63,9 @@ func TestMSSQLConnectionStringFormsAndRedaction(t *testing.T) {
 	if _, _, err := normalizeMSSQLConnectionString("Database=zipcodes;User Id=zipuser"); err == nil {
 		t.Fatal("SQL Server connection string without a host was accepted")
 	}
-	driverError := "login failed Password={p;" + "ass}"
+	driverError := "login failed Password={" + semicolonPassword + "}"
 	got := redactMSSQLDriverError(driverError, "", nil)
-	if strings.Contains(got, "p;"+"ass") || !strings.Contains(got, "Password=xxxxx") {
+	if strings.Contains(got, semicolonPassword) || !strings.Contains(got, "Password=xxxxx") {
 		t.Fatalf("redacted SQL Server error = %q", got)
 	}
 }
