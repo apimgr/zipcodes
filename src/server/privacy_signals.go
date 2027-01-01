@@ -60,7 +60,7 @@ func (s *Server) privacySignalMiddleware(next http.Handler) http.Handler {
 				if !item.received {
 					continue
 				}
-				if err := s.db.RecordAuditEventFromSource("compliance", "compliance.gpc_honored", auditRequestSource(r), requestIP(r.RemoteAddr), "privacy_signal", item.signal, map[string]any{"signal": item.signal}, true); err != nil {
+				if err := s.db.RecordAuditEventFromSource("compliance", "compliance.gpc_honored", auditRequestSource(r), s.auditClientIP(r), "privacy_signal", item.signal, map[string]any{"signal": item.signal}, true); err != nil {
 					log.Printf("could not record privacy signal audit event")
 				}
 			}

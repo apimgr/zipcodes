@@ -133,19 +133,94 @@ func captureDatabaseConfigLogs(t *testing.T) *bytes.Buffer {
 
 func TestDatabaseDriverComesFromURLScheme(t *testing.T) {
 	for value, expected := range map[string]string{
-		"file:/var/lib/zipcodes/server.db":                       "sqlite",
-		"libsql://db.example.test":                               "libsql",
-		"https://db.example.test":                                "libsql",
-		"postgres://db.example.test":                             "postgres",
-		"postgresql://db.example.test":                           "postgres",
-		"mysql://zipcodes@db.example.test/zipcodes":              "mysql",
-		"mariadb://zipcodes@db.example.test/zipcodes":            "mysql",
-		"sqlserver://zipcodes@db.example.test?database=zipcodes": "sqlserver",
-		"mssql://zipcodes@db.example.test?database=zipcodes":     "sqlserver",
+		"file:/var/lib/zipcodes/server.db":                                                          "sqlite",
+		"libsql://db.example.test":                                                                  "libsql",
+		"https://db.example.test":                                                                   "libsql",
+		"postgres://db.example.test":                                                                "postgres",
+		"postgresql://db.example.test":                                                              "postgres",
+		"mysql://zipcodes@db.example.test/zipcodes":                                                 "mysql",
+		"mariadb://zipcodes@db.example.test/zipcodes":                                               "mysql",
+		"sqlserver://zipcodes@db.example.test?database=zipcodes":                                    "sqlserver",
+		"mssql://zipcodes@db.example.test?database=zipcodes":                                        "sqlserver",
+		"host=db.example.test port=5432 dbname=zipcodes user=zipcodes":                              "postgres",
+		"Server=tcp:db.example.test,1433;Database=zipcodes;UID=zipcodes;PWD=private-pass":           "sqlserver",
+		"Data Source=db.example.test,1433;Database=zipcodes;User Id=zipcodes;Password=private-pass": "sqlserver",
 	} {
 		if got := DatabaseDriverFromURL(value); got != expected {
 			t.Errorf("DatabaseDriverFromURL(%q) = %q, want %q", value, got, expected)
 		}
+	}
+}
+
+func TestNativePostgresConnectionStringIsCredentialAndDriverInput(t *testing.T) {
+	connection := "host=db.example.test port=5432 dbname='zip codes' user=zipcodes password='private pass' sslmode=require"
+	if got := DatabaseDriverFromURL(connection); got != "postgres" {
+		t.Fatalf("native PostgreSQL driver = %q, want postgres", got)
+	}
+	if !databaseURLHasCredential(connection) {
+		t.Fatal("native PostgreSQL password was not detected as a credential")
+	}
+	if databaseURLHasCredential("host=db.example.test port=5432 dbname=zipcodes user=zipcodes") {
+		t.Fatal("credential-free native PostgreSQL connection was marked secret")
+	}
+
+	t.Setenv("DB_TYPE", "mysql")
+	t.Setenv("DATABASE_URL", connection)
+	directory := t.TempDir()
+	configPath := filepath.Join(directory, "server.yml")
+	cfg, err := LoadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.Database.Driver != "postgres" || cfg.Server.Database.URL != connection || cfg.Secrets.Server.Database.URL != connection {
+		t.Fatalf("native PostgreSQL config = driver %q, url %q, secret url %q", cfg.Server.Database.Driver, cfg.Server.Database.URL, cfg.Secrets.Server.Database.URL)
+	}
+	serverData, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secretData, err := os.ReadFile(filepath.Join(directory, "secrets.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(serverData), "private pass") || !strings.Contains(string(secretData), "private pass") {
+		t.Fatalf("native PostgreSQL credential placement is incorrect: server=%s secrets=%s", serverData, secretData)
+	}
+}
+
+func TestNativeMSSQLConnectionStringIsCredentialAndDriverInput(t *testing.T) {
+	connection := "Server=tcp:db.example.test,1433;Database=zipcodes;UID=zipcodes;PWD={private; pass};Encrypt=yes;TrustServerCertificate=no"
+	if got := DatabaseDriverFromURL(connection); got != "sqlserver" {
+		t.Fatalf("native SQL Server driver = %q, want sqlserver", got)
+	}
+	if !databaseURLHasCredential(connection) {
+		t.Fatal("native SQL Server password was not detected as a credential")
+	}
+	if databaseURLHasCredential("Server=db.example.test;Database=zipcodes;UID=zipcodes") {
+		t.Fatal("credential-free native SQL Server connection was marked secret")
+	}
+
+	t.Setenv("DB_TYPE", "mysql")
+	t.Setenv("DATABASE_URL", connection)
+	directory := t.TempDir()
+	configPath := filepath.Join(directory, "server.yml")
+	cfg, err := LoadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.Database.Driver != "sqlserver" || cfg.Server.Database.URL != connection || cfg.Secrets.Server.Database.URL != connection {
+		t.Fatalf("native SQL Server config = driver %q, url %q, secret url %q", cfg.Server.Database.Driver, cfg.Server.Database.URL, cfg.Secrets.Server.Database.URL)
+	}
+	serverData, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secretData, err := os.ReadFile(filepath.Join(directory, "secrets.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(serverData), "private; pass") || !strings.Contains(string(secretData), "private; pass") {
+		t.Fatalf("native SQL Server credential placement is incorrect: server=%s secrets=%s", serverData, secretData)
 	}
 }
 

@@ -85,7 +85,7 @@ func TestOpenPostgresMirrorCandidateCanCloseBeforeConnect(t *testing.T) {
 }
 
 func TestInitializePostgresRejectsInvalidURLWithoutConnecting(t *testing.T) {
-	if _, err := InitializePostgres("libsql://db.example.test", 1, 1, time.Minute, time.Minute); err == nil || !strings.Contains(err.Error(), "PostgreSQL database URL") {
+	if _, err := InitializePostgres("libsql://db.example.test", 1, 1, time.Minute, time.Minute); err == nil || !strings.Contains(err.Error(), "PostgreSQL connection string") {
 		t.Fatalf("invalid PostgreSQL URL error = %v", err)
 	}
 }

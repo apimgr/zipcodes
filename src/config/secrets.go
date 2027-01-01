@@ -308,6 +308,7 @@ var (
 )
 
 func loadSecrets(path string) (SecretsConfig, error) {
+	CleanUnknownConfigFile(path, SecretsConfig{})
 	return loadSecretsWithReader(path, os.ReadFile)
 }
 

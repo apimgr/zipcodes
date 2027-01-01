@@ -160,7 +160,7 @@ health() { curl -q -LSsf --max-time 10 -H 'Accept: application/json' "$api/serve
 overlay_diagnostics() {
   echo 'Overlay recovery diagnostics:' >&2
   health | jq '{status, features: .features.tor, check: .checks.tor}' >&2 || true
-  "/usr/local/bin/$project_name" --status >&2 || true
+  PORT="$(server_port)" "/usr/local/bin/$project_name" --status >&2 || true
   if [ "$INIT_MODE" = systemd ]; then
     journalctl -u "$service_name" -n 80 --no-pager >&2 || true
   else
@@ -383,6 +383,7 @@ else
     tor_skipped=1
     echo "SKIP: Tor bootstrap requires outbound network; overlay health was not counted as full health" >&2
   else
+    overlay_diagnostics
     fail "Tor did not become healthy within ${TOR_WAIT:-300}s despite outbound network access"
   fi
 fi
@@ -440,6 +441,16 @@ else
   fi
 fi
 health_body=$(health)
+if printf '%s' "$health_body" | jq -e '.checks.tor == "degraded"' >/dev/null && [ "$tor_skipped" -eq 0 ] && ! overlay_network_unavailable; then
+  echo "Tor health is degraded; waiting up to ${TOR_WAIT:-300}s for managed recovery" >&2
+  for seconds in $(seq 1 "${TOR_WAIT:-300}"); do
+    sleep 1
+    health_body=$(health) || continue
+    if ! printf '%s' "$health_body" | jq -e '.checks.tor == "degraded"' >/dev/null; then
+      break
+    fi
+  done
+fi
 if ! printf '%s' "$health_body" | jq -e '.checks | has("database") and has("cache") and has("disk") and has("scheduler") and has("data_zipcodes") and has("cve_nvd") and has("geoip_city_ipv4") and has("geoip_city_ipv6") and has("geoip_country") and has("geoip_asn")' >/dev/null; then
   fail 'required component health checks are missing from the response'
 fi
@@ -479,8 +490,7 @@ else
       tor_skipped=1
       echo 'SKIP: unavailable Tor is degraded while overlay network is unavailable' >&2
     else
-      printf '%s' "$health_body" | jq '{status, features: .features.tor, check: .checks.tor}' >&2 || true
-      "/usr/local/bin/$project_name" --status >&2 || true
+      overlay_diagnostics
       fail 'Tor check is degraded without a documented overlay skip'
     fi
   fi

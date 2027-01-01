@@ -478,6 +478,14 @@ func (s *TorService) OnionAddress() string { return s.onionAddress }
 // OutboundEnabled reports whether Tor SOCKS routing is ready.
 func (s *TorService) OutboundEnabled() bool { return s.dialer != nil }
 
+// ExitError returns the managed Tor process exit result after Done is closed.
+func (s *TorService) ExitError() error {
+	if s == nil {
+		return nil
+	}
+	return s.getProcessError()
+}
+
 // GetHTTPClient returns a bounded HTTP client with optional Tor routing.
 func (s *TorService) GetHTTPClient(useTor bool) *http.Client {
 	if !useTor || s.dialer == nil {

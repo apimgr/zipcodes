@@ -230,7 +230,7 @@ func (s *Server) handleCLIBinary(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "CLI binary not found")
 		return
 	}
-	if err := s.db.RecordAuditEventFromSourceWithUserAgent("api", "cli.update_started", "cli", requestIP(r.RemoteAddr), r.UserAgent(), "cli", platform, map[string]any{"version": entry["version"], "os_arch": platform}, true); err != nil {
+	if err := s.db.RecordAuditEventFromSourceWithUserAgent("api", "cli.update_started", "cli", s.auditClientIP(r), r.UserAgent(), "cli", platform, map[string]any{"version": entry["version"], "os_arch": platform}, true); err != nil {
 		log.Printf("could not record CLI update audit event")
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")

@@ -51,3 +51,22 @@ func TestDisplayEntriesShowWinningSourcesAndMaskSecrets(t *testing.T) {
 		t.Fatal("display entries exposed a secret value")
 	}
 }
+
+func TestDisplayNormalizesDatabaseDriverAliasAndRedactsNativePassword(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "server.yml")
+	writeConfigTestFile(t, configPath, "db:\n  driver: pgsql\n  url: \"host=db.example.test user=zipcodes password='private pass'\"\n")
+	entries, err := DisplayEntries(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := make(map[string]DisplayEntry, len(entries))
+	for _, entry := range entries {
+		found[entry.Key] = entry
+	}
+	if found["db.driver"].Value != `"postgres"` {
+		t.Fatalf("displayed PostgreSQL alias = %s, want canonical postgres", found["db.driver"].Value)
+	}
+	if found["db.url"].Value != `"********"` {
+		t.Fatalf("displayed native PostgreSQL connection = %s, want redacted", found["db.url"].Value)
+	}
+}

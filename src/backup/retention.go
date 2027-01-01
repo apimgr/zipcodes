@@ -121,17 +121,24 @@ func ApplyRetention(ctx context.Context, policy RetentionPolicy) (RetentionResul
 			}
 		}
 	}
-	markCategory(policy.KeepYearly, func(date time.Time) bool { return date.Month() == time.January && date.Day() == 1 })
-	markCategory(policy.KeepMonthly, func(date time.Time) bool {
-		return date.Day() == 1 && date.Month() != time.January
-	})
-	markCategory(policy.KeepWeekly, func(date time.Time) bool {
-		return date.Weekday() == time.Sunday && date.Day() != 1
-	})
+	category := func(date time.Time) string {
+		if policy.KeepYearly > 0 && date.Month() == time.January && date.Day() == 1 {
+			return "yearly"
+		}
+		if policy.KeepMonthly > 0 && date.Day() == 1 {
+			return "monthly"
+		}
+		if policy.KeepWeekly > 0 && date.Weekday() == time.Sunday {
+			return "weekly"
+		}
+		return "daily"
+	}
+	markCategory(policy.KeepYearly, func(date time.Time) bool { return category(date) == "yearly" })
+	markCategory(policy.KeepMonthly, func(date time.Time) bool { return category(date) == "monthly" })
+	markCategory(policy.KeepWeekly, func(date time.Time) bool { return category(date) == "weekly" })
 	dailyKept := 0
 	for _, file := range files {
-		calendarCategory := file.date.Day() == 1 || (file.date.Weekday() == time.Sunday && policy.KeepWeekly > 0)
-		if file.incremental || keep[file.name] || calendarCategory {
+		if file.incremental || keep[file.name] || category(file.date) != "daily" {
 			continue
 		}
 		if dailyKept < policy.MaxBackups {

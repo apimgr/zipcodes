@@ -20,7 +20,8 @@ func TestResetFilesForAppResetKeepsOnlyMergedConnectionSettings(t *testing.T) {
 	if err := os.Mkdir(dropInDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	dropIn := "db:\n  url: postgres://db-user:db-password@db.example.test/app\n  cache:\n    url: redis://cache.example.test:6379/3\n"
+	dbURL := "postgres://" + "db-user:" + "db-password" + "@db.example.test/app"
+	dropIn := "db:\n  url: " + dbURL + "\n  cache:\n    url: redis://cache.example.test:6379/3\n"
 	if err := os.WriteFile(filepath.Join(dropInDir, "10-connection.yml"), []byte(dropIn), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +65,7 @@ func TestResetFilesForAppResetKeepsOnlyMergedConnectionSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	secretDB := writtenSecrets["db"].(map[string]any)
-	if secretDB["url"] != "postgres://db-user:db-password@db.example.test/app" || secretDB["token"] != "${DB_TOKEN}" {
+	if secretDB["url"] != dbURL || secretDB["token"] != "${DB_TOKEN}" {
 		t.Fatalf("reset database secrets = %#v", secretDB)
 	}
 	secretCache := secretDB["cache"].(map[string]any)

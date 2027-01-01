@@ -481,7 +481,7 @@ func (s *Server) handleAuthCheck(w http.ResponseWriter, r *http.Request) {
 		metrics.AuthAttempts.WithLabelValues("token_check", "failed").Inc()
 		if revokedLinked != nil {
 			if strings.HasPrefix(r.UserAgent(), cliUserAgent) {
-				if err := s.db.RecordAuditEventFromSourceWithUserAgent("security", "cli.token_revoked_detected", "cli", requestIP(r.RemoteAddr), r.UserAgent(), "token", revokedLinked.TokenPrefix, map[string]any{"token_prefix": revokedLinked.TokenPrefix}, false); err != nil {
+				if err := s.db.RecordAuditEventFromSourceWithUserAgent("security", "cli.token_revoked_detected", "cli", s.auditClientIP(r), r.UserAgent(), "token", revokedLinked.TokenPrefix, map[string]any{"token_prefix": revokedLinked.TokenPrefix}, false); err != nil {
 					log.Printf("could not record revoked CLI token detection event")
 				}
 			}
@@ -614,14 +614,14 @@ func (s *Server) auditTokenEvent(r *http.Request, action, ownerID, prefix, sourc
 	if source != "" {
 		details["source"] = source
 	}
-	if err := s.db.RecordAuditEventFromSourceWithUserAgent("security", action, auditRequestSource(r), requestIP(r.RemoteAddr), r.UserAgent(), "owner", ownerID, details, true); err != nil {
+	if err := s.db.RecordAuditEventFromSourceWithUserAgent("security", action, auditRequestSource(r), s.auditClientIP(r), r.UserAgent(), "owner", ownerID, details, true); err != nil {
 		log.Printf("could not record token audit event %s", action)
 	}
 }
 
 func (s *Server) auditOwnerRevoke(r *http.Request, ownerID, prefix, source string, tokens, resources int) {
 	details := map[string]any{"scope": "owner", "token_prefix": prefix, "tokens_deleted": tokens, "resources_deleted": resources, "source": source}
-	if err := s.db.RecordAuditEventFromSourceWithUserAgent("security", "token.revoked", source, requestIP(r.RemoteAddr), r.UserAgent(), "owner", ownerID, details, true); err != nil {
+	if err := s.db.RecordAuditEventFromSourceWithUserAgent("security", "token.revoked", source, s.auditClientIP(r), r.UserAgent(), "owner", ownerID, details, true); err != nil {
 		log.Printf("could not record token audit event token.revoked")
 	}
 }
@@ -1390,7 +1390,7 @@ func (s *Server) handleRestorePrimaryTokenPage(w http.ResponseWriter, r *http.Re
 			return
 		case lookupErr == nil && saved.ActiveAt(time.Now()) && saved.Kind == "primary":
 			cfg := s.configSnapshot()
-			merged, mergeErr := s.db.MergeOwnersWithAudit(r.Context(), saved.OwnerID, token.OwnerID, token.TokenHash, requestIP(r.RemoteAddr), r.UserAgent(), cfg.Server.Tokens.MaxLinked, time.Now().UTC())
+			merged, mergeErr := s.db.MergeOwnersWithAudit(r.Context(), saved.OwnerID, token.OwnerID, token.TokenHash, auditNetworkActorIP(cfg.Compliance.PCIDSS, requestIP(r.RemoteAddr)), r.UserAgent(), cfg.Server.Tokens.MaxLinked, time.Now().UTC())
 			if errors.Is(mergeErr, database.ErrOwnerMergeLinkedTokenLimit) {
 				message := i18n.T(i18n.FromContext(r.Context()), "tokens.merge_limit", map[string]any{
 					"count": merged.ActiveLinkedTokens, "limit": cfg.Server.Tokens.MaxLinked,

@@ -591,7 +591,7 @@ func TestPreferencesResetClearsPathScopedAndGuestCookies(t *testing.T) {
 	}
 }
 
-func TestConsentDeclineExpiresPreferencesAndAuditsRealActorIP(t *testing.T) {
+func TestConsentAuditOmitsOriginIPUnlessPCIDSSIsEnabled(t *testing.T) {
 	logDir := t.TempDir()
 	manager, err := logging.Configure(logDir, logging.Config{Files: map[string]logging.FileConfig{
 		"audit": {Filename: "audit.log", Format: "json", Enabled: true},
@@ -647,13 +647,25 @@ func TestConsentDeclineExpiresPreferencesAndAuditsRealActorIP(t *testing.T) {
 	if !consentFound {
 		t.Fatal("decline did not persist the consent choice")
 	}
+	defaultAudit, err := os.ReadFile(filepath.Join(logDir, "audit.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, address := range []string{"203.0.113.149", "2001:db8::149"} {
+		if strings.Contains(string(defaultAudit), address) {
+			t.Fatalf("default consent audit contains request-source address %q: %s", address, defaultAudit)
+		}
+	}
+	updatedConfig := server.configSnapshot()
+	updatedConfig.Compliance.PCIDSS = true
+	server.ApplyConfig(updatedConfig)
 	request.RemoteAddr = "[2001:db8::149]:43122"
 	server.auditConsentUpdate(request, cookieConsent{Essential: true})
 	event, err := os.ReadFile(filepath.Join(logDir, "audit.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{`"event":"compliance.consent_updated"`, `"type":"anonymous"`, `"ip":"203.0.113.149"`, `"ip":"2001:db8::149"`, `"policy_version":"1"`} {
+	for _, field := range []string{`"event":"compliance.consent_updated"`, `"type":"anonymous"`, `"ip":"2001:db8::149"`, `"policy_version":"1"`} {
 		if !strings.Contains(string(event), field) {
 			t.Errorf("consent audit event missing %s: %s", field, event)
 		}

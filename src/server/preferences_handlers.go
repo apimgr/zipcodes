@@ -127,7 +127,7 @@ func (s *Server) auditConsentUpdate(r *http.Request, consent cookieConsent) {
 	if ownerID := s.strictOwnerID(actorRequest, true); ownerID != "" {
 		details["owner_id"] = ownerID
 	}
-	if err := s.db.RecordAuditEventFromSource("compliance", "compliance.consent_updated", auditRequestSource(r), requestIP(r.RemoteAddr), "cookie_consent", "", details, true); err != nil {
+	if err := s.db.RecordAuditEventFromSource("compliance", "compliance.consent_updated", auditRequestSource(r), s.auditClientIP(r), "cookie_consent", "", details, true); err != nil {
 		log.Printf("could not record consent audit event")
 	}
 }

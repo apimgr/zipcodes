@@ -43,7 +43,7 @@ func (s *Server) blocklistMiddleware(next http.Handler) http.Handler {
 			log.Printf("WARN blocklist denied request source=%s path=%s lists=%s", clientIP, r.URL.Path, strings.Join(matches, ","))
 		}
 		if s.db != nil {
-			warnSecurityAuditFailure("blocklist denial", s.db.RecordAuditEventFromSourceWithUserAgent("security", "security.blocklist_blocked", auditRequestSource(r), clientIP, r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"sources": matches}, false))
+			warnSecurityAuditFailure("blocklist denial", s.db.RecordAuditEventFromSourceWithUserAgent("security", "security.blocklist_blocked", auditRequestSource(r), s.auditClientIP(r), r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"sources": matches}, false))
 		}
 		if settings.Action == "drop" {
 			if hijacker, ok := w.(http.Hijacker); ok {

@@ -168,6 +168,9 @@ func TestTorServiceAccessorsAndClose(t *testing.T) {
 	if err := service.getProcessError(); err == nil || err.Error() != "stopped" {
 		t.Fatalf("Tor process error = %v", err)
 	}
+	if err := service.ExitError(); err == nil || err.Error() != "stopped" {
+		t.Fatalf("Tor exit error = %v", err)
+	}
 	if err := service.Close(); err != nil {
 		t.Fatalf("close Tor service: %v", err)
 	}

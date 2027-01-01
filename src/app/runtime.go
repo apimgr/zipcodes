@@ -1296,7 +1296,7 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 		contactWindow = time.Hour
 	}
 	contactWorkflow := &server.ContactWorkflow{
-		DB: db, InstallationSecret: projectSecrets["installation_secret"], PreviousInstallationSecret: previousInstallationSecret, PreviousInstallationSecretUntil: previousInstallationSecretUntil, EncryptionKey: encryptionKey,
+		DB: db, PCIDSS: cfg.Server.Compliance.PCIDSS, InstallationSecret: projectSecrets["installation_secret"], PreviousInstallationSecret: previousInstallationSecret, PreviousInstallationSecretUntil: previousInstallationSecretUntil, EncryptionKey: encryptionKey,
 		PGPPublicKey: func() []byte {
 			if !pgpReady {
 				return nil
@@ -1860,9 +1860,14 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 					continue
 				case <-service.Done():
 					healthTicker.Stop()
+					exitErr := service.ExitError()
 					stopService()
 					srv.SetTorState(true, "unavailable", "")
-					log.Printf("WARN: Tor process exited; restarting the hidden service")
+					if exitErr != nil {
+						log.Printf("WARN: Tor process exited (%v); restarting the hidden service", exitErr)
+					} else {
+						log.Printf("WARN: Tor process exited cleanly; restarting the hidden service")
+					}
 				case <-healthTicker.C:
 					healthTicker.Stop()
 					healthCtx, healthCancel := context.WithTimeout(torCtx, 5*time.Second)

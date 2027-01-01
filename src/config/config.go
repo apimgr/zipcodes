@@ -31,6 +31,7 @@ import (
 	"github.com/apimgr/zipcodes/src/logging"
 	projectpaths "github.com/apimgr/zipcodes/src/paths"
 	sslmanager "github.com/apimgr/zipcodes/src/ssl"
+	"github.com/microsoft/go-mssqldb/msdsn"
 	"golang.org/x/text/language"
 	"gopkg.in/yaml.v3"
 )
@@ -2392,6 +2393,15 @@ func SetConfigFilePath(path string) {
 }
 
 func databaseDriverFromURL(value string) string {
+	value = strings.TrimSpace(value)
+	if !strings.Contains(value, "://") {
+		if parsed, ok := parseNativePostgresConnection(value); ok && parsed.Host != "" {
+			return "postgres"
+		}
+		if parsed, err := msdsn.Parse(value); err == nil && strings.TrimSpace(parsed.Parameters[msdsn.Server]) != "" && strings.TrimSpace(parsed.Host) != "" {
+			return "sqlserver"
+		}
+	}
 	parsed, err := url.Parse(value)
 	if err != nil {
 		return ""
@@ -2511,7 +2521,16 @@ func expandSecretsEnvironment(secrets SecretsConfig) SecretsConfig {
 }
 
 func databaseURLHasCredential(value string) bool {
-	parsed, err := url.Parse(strings.TrimSpace(value))
+	value = strings.TrimSpace(value)
+	if !strings.Contains(value, "://") {
+		if parsed, ok := parseNativePostgresConnection(value); ok {
+			return nativePostgresHasKey(value, "password") && parsed.Password != ""
+		}
+		if parsed, err := msdsn.Parse(value); err == nil && strings.TrimSpace(parsed.Parameters[msdsn.Server]) != "" {
+			return strings.TrimSpace(parsed.Parameters[msdsn.Password]) != ""
+		}
+	}
+	parsed, err := url.Parse(value)
 	if err != nil {
 		return false
 	}

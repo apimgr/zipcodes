@@ -3,7 +3,6 @@ package app
 import (
 	"bytes"
 	"context"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,7 +23,8 @@ func TestMaintenanceConfigShowDispatchesReadOnlyOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader, writer, err := os.Pipe()
+	outputPath := filepath.Join(root, "maintenance-config-show.txt")
+	writer, err := os.Create(outputPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,8 +35,7 @@ func TestMaintenanceConfigShowDispatchesReadOnlyOutput(t *testing.T) {
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	output, err := io.ReadAll(reader)
-	_ = reader.Close()
+	output, err := os.ReadFile(outputPath)
 	if err != nil {
 		t.Fatal(err)
 	}

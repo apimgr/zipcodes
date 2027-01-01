@@ -664,7 +664,7 @@ func (s *Server) writePublicPage(w http.ResponseWriter, r *http.Request, page pu
 func (s *Server) writeRequestError(w http.ResponseWriter, r *http.Request, status int, message string) {
 	csrfFailure := strings.EqualFold(strings.TrimSpace(message), "Invalid CSRF token")
 	if csrfFailure {
-		if err := s.db.RecordAuditEventFromSourceWithUserAgent("security", "security.csrf_failure", auditRequestSource(r), requestIP(r.RemoteAddr), r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"reason": "invalid_token"}, false); err != nil {
+		if err := s.db.RecordAuditEventFromSourceWithUserAgent("security", "security.csrf_failure", auditRequestSource(r), s.auditClientIP(r), r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"reason": "invalid_token"}, false); err != nil {
 			log.Printf("WARN could not record CSRF audit event")
 		}
 	}

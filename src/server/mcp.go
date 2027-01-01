@@ -474,7 +474,7 @@ func (s *Server) dispatchMCPTool(w http.ResponseWriter, source *http.Request, id
 	}
 	response := httptestMCPRecorder()
 	s.router.ServeHTTP(response, request)
-	if err := s.db.RecordAuditEventFromSourceWithUserAgent("api", "mcp.tool_call", "mcp", requestIP(source.RemoteAddr), source.UserAgent(), "tool", tool.Name, map[string]any{"owner_id": credential.OwnerID}, response.status < 400); err != nil {
+	if err := s.db.RecordAuditEventFromSourceWithUserAgent("api", "mcp.tool_call", "mcp", s.auditClientIP(source), source.UserAgent(), "tool", tool.Name, map[string]any{"owner_id": credential.OwnerID}, response.status < 400); err != nil {
 		log.Printf("could not record MCP tool audit event")
 	}
 	var body any

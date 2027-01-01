@@ -44,10 +44,14 @@ func TestMSSQLConnectionStringFormsAndRedaction(t *testing.T) {
 	userInfo := url.UserPassword("zipuser", "p"+"@ss")
 	inputURL := (&url.URL{Scheme: "mssql", User: userInfo, Host: "db.example.test:1433", RawQuery: "database=zipcodes"}).String()
 	expectedURL := (&url.URL{Scheme: "sqlserver", User: userInfo, Host: "db.example.test:1433", RawQuery: "database=zipcodes"}).String()
-	inputODBC := "Server=db.example.test,1433;Database=zipcodes;User Id=zipuser;ass}"
+	inputODBC := "Server=db.example.test,1433;Database=zipcodes;User Id=zipuser;Password={p;ass}"
+	inputAliases := "Server=tcp:db.example.test,1433;Database=zipcodes;UID=zipuser;PWD=p@ss;Encrypt=yes;TrustServerCertificate=no"
+	inputDataSource := "Data Source=db.example.test,1433;Database=zipcodes;User Id=zipuser;Password=p@ss"
 	for input, expected := range map[string]string{
-		inputURL:  expectedURL,
-		inputODBC: inputODBC,
+		inputURL:        expectedURL,
+		inputODBC:       inputODBC,
+		inputAliases:    inputAliases,
+		inputDataSource: inputDataSource,
 	} {
 		got, _, err := normalizeMSSQLConnectionString(input)
 		if err != nil || got != expected {

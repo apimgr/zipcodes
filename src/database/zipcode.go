@@ -23,7 +23,7 @@ import (
 	"github.com/apimgr/zipcodes/src/common/i18n"
 	"github.com/apimgr/zipcodes/src/common/specversion"
 	"github.com/apimgr/zipcodes/src/logging"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	pgxstdlib "github.com/jackc/pgx/v5/stdlib"
 	_ "github.com/microsoft/go-mssqldb"
 	mssqldriver "github.com/microsoft/go-mssqldb"
 	"github.com/microsoft/go-mssqldb/msdsn"
@@ -303,38 +303,38 @@ func InitializePostgres(databaseURL string, maxOpen, maxIdle int, maxLifetime, m
 
 // InitializePostgresWithTLS opens a pooled PostgreSQL primary with configured TLS files.
 func InitializePostgresWithTLS(databaseURL string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration, tlsOptions RemoteTLSOptions, templateReset ...bool) (*DB, error) {
-	parsed, err := url.Parse(databaseURL)
-	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") || parsed.Hostname() == "" || parsed.User == nil {
-		return nil, fmt.Errorf("PostgreSQL database URL must use postgres:// or postgresql:// and include a user")
+	if _, err := postgresConfigWithTLS(databaseURL, RemoteTLSOptions{}); err != nil {
+		return nil, err
 	}
+	parsed, _ := url.Parse(databaseURL)
 	conn, err := openPostgres(databaseURL, tlsOptions)
 	if err != nil {
-		return nil, fmt.Errorf("configure PostgreSQL connection: %w", err)
+		return nil, fmt.Errorf("configure PostgreSQL connection: %s", redactPostgresConnectionError(err.Error(), databaseURL, parsed))
 	}
 	configureRemotePool(conn, maxOpen, maxIdle, maxLifetime, maxIdleTime)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := conn.PingContext(ctx); err != nil {
 		_ = conn.Close()
-		return nil, fmt.Errorf("connect to PostgreSQL failed: %w", remoteConnectionFailure{cause: err, message: redactPostgresCredential(err.Error(), parsed), connection: isDatabaseConnectionError(err)})
+		return nil, fmt.Errorf("connect to PostgreSQL failed: %w", remoteConnectionFailure{cause: err, message: redactPostgresConnectionError(err.Error(), databaseURL, parsed), connection: isDatabaseConnectionError(err)})
 	}
 	db := newRemoteDB(conn, true)
 	db.conn.postgres = true
 	if err := db.createSchemaWithReset(resetRequested(templateReset)); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("initialize PostgreSQL schema: %s", redactPostgresCredential(err.Error(), parsed))
+		return nil, fmt.Errorf("initialize PostgreSQL schema: %s", redactPostgresConnectionError(err.Error(), databaseURL, parsed))
 	}
 	if err := verifyInitializedDatabase(db); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("verify PostgreSQL schema: %s", redactPostgresCredential(err.Error(), parsed))
+		return nil, fmt.Errorf("verify PostgreSQL schema: %s", redactPostgresConnectionError(err.Error(), databaseURL, parsed))
 	}
 	if _, err := db.DeleteExpiredIPBlocks(time.Now()); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("remove expired PostgreSQL IP blocks: %s", redactPostgresCredential(err.Error(), parsed))
+		return nil, fmt.Errorf("remove expired PostgreSQL IP blocks: %s", redactPostgresConnectionError(err.Error(), databaseURL, parsed))
 	}
 	if err := db.loadRateLimitEvents(); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("load PostgreSQL rate-limit state: %s", redactPostgresCredential(err.Error(), parsed))
+		return nil, fmt.Errorf("load PostgreSQL rate-limit state: %s", redactPostgresConnectionError(err.Error(), databaseURL, parsed))
 	}
 	return db, nil
 }
@@ -346,13 +346,13 @@ func OpenPostgresMirrorCandidate(databaseURL string, maxOpen, maxIdle int, maxLi
 
 // OpenPostgresMirrorCandidateWithTLS creates a lazy PostgreSQL primary handle with configured TLS files.
 func OpenPostgresMirrorCandidateWithTLS(databaseURL string, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration, tlsOptions RemoteTLSOptions) (*DB, error) {
-	parsed, err := url.Parse(databaseURL)
-	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") || parsed.Hostname() == "" || parsed.User == nil {
-		return nil, fmt.Errorf("PostgreSQL database URL must use postgres:// or postgresql:// and include a user")
+	if _, err := postgresConfigWithTLS(databaseURL, RemoteTLSOptions{}); err != nil {
+		return nil, err
 	}
+	parsed, _ := url.Parse(databaseURL)
 	conn, err := openPostgres(databaseURL, tlsOptions)
 	if err != nil {
-		return nil, fmt.Errorf("configure PostgreSQL connection: %s", redactPostgresCredential(err.Error(), parsed))
+		return nil, fmt.Errorf("configure PostgreSQL connection: %s", redactPostgresConnectionError(err.Error(), databaseURL, parsed))
 	}
 	configureRemotePool(conn, maxOpen, maxIdle, maxLifetime, maxIdleTime)
 	db := newRemoteDB(conn, true)
@@ -493,11 +493,19 @@ func openPostgres(databaseURL string, configuredTLS ...RemoteTLSOptions) (*sql.D
 	if len(configuredTLS) > 0 {
 		tlsOptions = configuredTLS[0]
 	}
-	url, err := postgresURLWithTLS(databaseURL, tlsOptions)
+	trimmed := strings.TrimSpace(databaseURL)
+	if strings.HasPrefix(strings.ToLower(trimmed), "postgres://") || strings.HasPrefix(strings.ToLower(trimmed), "postgresql://") {
+		url, err := postgresURLWithTLS(databaseURL, tlsOptions)
+		if err != nil {
+			return nil, err
+		}
+		return sql.Open("pgx", url)
+	}
+	parsed, err := postgresConfigWithTLS(databaseURL, tlsOptions)
 	if err != nil {
 		return nil, err
 	}
-	return sql.Open("pgx", url)
+	return pgxstdlib.OpenDB(*parsed), nil
 }
 
 func openMSSQL(connectionString string, tlsOptions RemoteTLSOptions) (*sql.DB, error) {
@@ -581,6 +589,14 @@ func redactPostgresCredential(message string, parsed *url.URL) string {
 		}
 	}
 	return message
+}
+
+func redactPostgresConnectionError(message, connectionString string, parsed *url.URL) string {
+	message = redactPostgresCredential(message, parsed)
+	if connectionString != "" {
+		message = strings.ReplaceAll(message, connectionString, "xxxxx")
+	}
+	return postgresPasswordValue.ReplaceAllString(message, `${1}xxxxx`)
 }
 
 // OpenRemoteMirrorCandidate opens the configured remote handle without requiring an initial connection.
@@ -1585,7 +1601,7 @@ func (db *DB) Transaction(ctx context.Context, timeout time.Duration, fn func(*i
 	return db.conn.Transaction(ctx, timeout, fn)
 }
 
-// RecordRateLimitHit records abuse-control events with the real client address.
+// RecordRateLimitHit records an abuse-control event with an optional PCI-DSS actor address.
 func (db *DB) RecordRateLimitHit(class, actorIP string) error {
 	return db.RecordAuditEvent("security", "rate_limit_hit", actorIP, "rate_limit", class, map[string]any{"class": class}, false)
 }

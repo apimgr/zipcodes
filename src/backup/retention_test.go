@@ -84,7 +84,7 @@ func TestApplyRetentionUsesExclusiveCalendarCategories(t *testing.T) {
 	}
 }
 
-func TestApplyRetentionDoesNotCountDisabledCategoriesAsDaily(t *testing.T) {
+func TestApplyRetentionSendsDisabledCategoriesToDaily(t *testing.T) {
 	directory := backupTestDir(t)
 	names := []string{
 		"zipcodes_backup_2023-12-31.tar.gz",
@@ -102,11 +102,41 @@ func TestApplyRetentionDoesNotCountDisabledCategoriesAsDaily(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(directory, names[0])); err != nil {
-		t.Fatalf("daily backup should fill the daily slot: %v", err)
+	if _, err := os.Stat(filepath.Join(directory, names[0])); !os.IsNotExist(err) {
+		t.Fatalf("older daily backup should be removed, stat error = %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(directory, names[1])); !os.IsNotExist(err) {
-		t.Fatalf("disabled yearly category was retained as daily, stat error = %v", err)
+	if _, err := os.Stat(filepath.Join(directory, names[1])); err != nil {
+		t.Fatalf("January 1 backup should fill the daily slot: %v", err)
+	}
+}
+
+func TestApplyRetentionClassifiesJanuaryFirstAsWeeklyWhenYearlyIsDisabled(t *testing.T) {
+	directory := backupTestDir(t)
+	names := []string{
+		"zipcodes_backup_2022-12-30.tar.gz",
+		"zipcodes_backup_2022-12-31.tar.gz",
+		"zipcodes_backup_2023-01-01.tar.gz",
+	}
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := ApplyRetention(context.Background(), RetentionPolicy{
+		ProjectName: "zipcodes", Directory: directory, MaxBackups: 1, KeepWeekly: 1,
+		Now: time.Date(2023, time.January, 2, 0, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(directory, names[0])); err == nil {
+		t.Fatal("oldest daily backup should be removed")
+	}
+	if _, err := os.Stat(filepath.Join(directory, names[1])); err != nil {
+		t.Fatalf("newest daily backup should fill the daily slot: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(directory, names[2])); err != nil {
+		t.Fatalf("January 1 backup should fill the weekly slot: %v", err)
 	}
 }
 

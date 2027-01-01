@@ -30,6 +30,33 @@ func TestPostgresURLUsesConfiguredTLS(t *testing.T) {
 	}
 }
 
+func TestPostgresLibpqConnectionStringParsesAndUsesTLS(t *testing.T) {
+	connection := "host=db.example.test port=5432 dbname='zip codes' user=zipcodes password='private pass' sslmode=require"
+	parsed, err := postgresConfigWithTLS(connection, RemoteTLSOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Host != "db.example.test" || parsed.Port != 5432 || parsed.Database != "zip codes" || parsed.User != "zipcodes" || parsed.Password != "private pass" || parsed.TLSConfig == nil {
+		t.Fatalf("parsed PostgreSQL native config = host=%q port=%d db=%q user=%q password=%q TLS=%t", parsed.Host, parsed.Port, parsed.Database, parsed.User, parsed.Password, parsed.TLSConfig != nil)
+	}
+	prefer, err := postgresConfigWithTLS("host=db.example.test user=zipcodes sslmode=disable", RemoteTLSOptions{Mode: "prefer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prefer.TLSConfig == nil || len(prefer.Fallbacks) != 1 || prefer.Fallbacks[0].TLSConfig != nil {
+		t.Fatalf("PostgreSQL prefer mode TLS configuration = %#v", prefer)
+	}
+}
+
+func TestPostgresNativeConnectionErrorRedactsPassword(t *testing.T) {
+	connection := "host=db.example.test user=zipcodes password='private pass'"
+	message := "failed with " + connection + " and password=private"
+	got := redactPostgresConnectionError(message, connection, nil)
+	if strings.Contains(got, "private pass") || strings.Contains(got, "password=private") {
+		t.Fatalf("PostgreSQL native connection error leaked credentials: %s", got)
+	}
+}
+
 func TestMySQLConfiguredTLSBuildsTLSDSN(t *testing.T) {
 	dsn, _, err := mysqlDSNFromURL("mysql://zipcodes@example.test/zipcodes", RemoteTLSOptions{Mode: "require"})
 	if err != nil {

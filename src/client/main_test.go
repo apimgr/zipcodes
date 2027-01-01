@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -451,6 +452,49 @@ func TestLoadCLIConfigUsesSharedBooleanParser(t *testing.T) {
 	}
 }
 
+func TestLoadCLIConfigRemovesUnknownKeysWithBackup(t *testing.T) {
+	configRoot := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configRoot)
+	configDir := filepath.Join(configRoot, internalOrg, projectName)
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(configDir, "cli.yml")
+	original := []byte("# client configuration\ndebug: true\nremoved_option: old-value # preserve this comment\n")
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, _, err := loadConfigFor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Debug {
+		t.Fatal("known CLI setting was lost during unknown-key cleanup")
+	}
+	cleaned, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(cleaned), "removed_option") || !strings.Contains(string(cleaned), "# preserve this comment") {
+		t.Fatalf("unexpected cleaned client config:\n%s", cleaned)
+	}
+	backup, err := os.ReadFile(path + ".bak")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(backup, original) {
+		t.Fatal("client config backup is not a byte-for-byte copy")
+	}
+	info, err := os.Stat(path + ".bak")
+	if err != nil {
+		t.Fatalf("stat client config backup: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("client config backup mode = %04o, want 0600", info.Mode().Perm())
+	}
+}
+
 func TestCLIConfigUsesCanonicalLogKeys(t *testing.T) {
 	configRoot := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", configRoot)
@@ -480,7 +524,7 @@ func TestInvalidCLIConfigBooleanWarningIncludesSourceLocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(configDir, "cli.yml")
-	if err := os.WriteFile(path, []byte("lang: en\ndebug: perhaps\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("defaults:\n  lang: en\ndebug: perhaps\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var output strings.Builder
@@ -494,7 +538,7 @@ func TestInvalidCLIConfigBooleanWarningIncludesSourceLocation(t *testing.T) {
 	if cfg.Debug {
 		t.Fatal("invalid CLI debug boolean did not use the default")
 	}
-	for _, want := range []string{"cli.yml:2", "debug", "using default"} {
+	for _, want := range []string{"cli.yml:3", "debug", "using default"} {
 		if !strings.Contains(output.String(), want) {
 			t.Fatalf("invalid CLI boolean warning lacks %q: %s", want, output.String())
 		}

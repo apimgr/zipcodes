@@ -2331,6 +2331,7 @@ func loadConfigFor(configName string, languages ...string) (*cliConfig, string, 
 	if err != nil {
 		return nil, "", err
 	}
+	config.CleanUnknownConfigFile(path, cliConfig{})
 	cfg := defaultCLIConfig()
 	data, err := os.ReadFile(path)
 	if err == nil {

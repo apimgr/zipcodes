@@ -6,7 +6,11 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // RemoteTLSOptions contains operator-managed TLS settings for remote databases.
@@ -16,6 +20,8 @@ type RemoteTLSOptions struct {
 	CertFile string
 	KeyFile  string
 }
+
+var postgresPasswordValue = regexp.MustCompile(`(?i)(\bpassword\s*=\s*)(?:'(?:[^']|'')*'|[^\s]+)`)
 
 func (options RemoteTLSOptions) tlsConfig() (*tls.Config, error) {
 	mode := strings.ToLower(strings.TrimSpace(options.Mode))
@@ -102,4 +108,31 @@ func postgresURLWithTLS(databaseURL string, options RemoteTLSOptions) (string, e
 	}
 	parsed.RawQuery = query.Encode()
 	return parsed.String(), nil
+}
+
+func postgresConfigWithTLS(connectionString string, options RemoteTLSOptions) (*pgx.ConnConfig, error) {
+	mode := strings.ToLower(strings.TrimSpace(options.Mode))
+	if mode != "" && mode != "disable" && mode != "prefer" && mode != "require" && mode != "verify-ca" && mode != "verify-full" {
+		return nil, fmt.Errorf("unsupported database TLS mode %q", options.Mode)
+	}
+	parsed, err := pgx.ParseConfig(connectionString)
+	if err != nil || parsed.Host == "" || parsed.User == "" {
+		return nil, fmt.Errorf("PostgreSQL connection string must include host and user")
+	}
+	if mode == "" && options.CAFile == "" && options.CertFile == "" && options.KeyFile == "" {
+		return parsed, nil
+	}
+	tlsConfig, err := options.tlsConfig()
+	if err != nil {
+		return nil, err
+	}
+	if tlsConfig != nil && tlsConfig.ServerName == "" {
+		tlsConfig.ServerName = parsed.Host
+	}
+	parsed.Fallbacks = nil
+	parsed.TLSConfig = tlsConfig
+	if mode == "prefer" {
+		parsed.Fallbacks = []*pgconn.FallbackConfig{{Host: parsed.Host, Port: parsed.Port}}
+	}
+	return parsed, nil
 }

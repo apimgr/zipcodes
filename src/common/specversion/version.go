@@ -2,7 +2,7 @@ package specversion
 
 import "time"
 
-const Current = "202612311544"
+const Current = "202701010244"
 
 const AppReset = true
 

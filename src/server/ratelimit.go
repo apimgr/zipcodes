@@ -152,6 +152,7 @@ func rateLimitMiddlewareWithAlertAndWriter(db *database.DB, cache *rateCache, al
 			now := time.Now()
 			identity := rateLimitIdentity(db, currentConfig, r)
 			clientAddress := rateLimitClientAddress(r)
+			auditIP := auditNetworkActorIP(currentConfig.Server.Compliance.PCIDSS, clientAddress)
 			ipFlooded := blockRequestFlood(db, currentConfig, r, class, limit, now, notifyAbuse)
 			wait, tokenAbuseDetected, tokenAbuseErr := consumeTokenAbuse(db, identity, class, limit, now)
 			if tokenAbuseErr != nil && !ipFlooded {
@@ -166,7 +167,7 @@ func rateLimitMiddlewareWithAlertAndWriter(db *database.DB, cache *rateCache, al
 				if err != nil {
 					log.Printf("WARN could not reserve token-abuse alert")
 				} else if report {
-					if err := db.RecordAuditEventFromSourceWithUserAgent("security", "abuse.api_abuse", auditRequestSource(r), clientAddress, r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"limit": "api_abuse", "class": class, "scope": "token"}, false); err != nil {
+					if err := db.RecordAuditEventFromSourceWithUserAgent("security", "abuse.api_abuse", auditRequestSource(r), auditIP, r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"limit": "api_abuse", "class": class, "scope": "token"}, false); err != nil {
 						log.Printf("WARN could not record token-abuse audit event")
 					}
 					notifyAbuse(clientAddress, "token-scoped API abuse; reference "+reportKey)
@@ -225,8 +226,8 @@ func rateLimitMiddlewareWithAlertAndWriter(db *database.DB, cache *rateCache, al
 			if wait > 0 {
 				metrics.RateLimitRequests.WithLabelValues(limitName, "limited").Inc()
 				metrics.RateLimitBlocked.WithLabelValues(limitName).Inc()
-				warnSecurityAuditFailure("rate-limit hit", db.RecordRateLimitHit(class, clientAddress))
-				if err := db.RecordAuditEventFromSourceWithUserAgent("security", "security.rate_limit_exceeded", auditRequestSource(r), clientAddress, r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"limit": limitName, "class": class}, false); err != nil {
+				warnSecurityAuditFailure("rate-limit hit", db.RecordRateLimitHit(class, auditIP))
+				if err := db.RecordAuditEventFromSourceWithUserAgent("security", "security.rate_limit_exceeded", auditRequestSource(r), auditIP, r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"limit": limitName, "class": class}, false); err != nil {
 					log.Printf("WARN could not record rate-limit audit event")
 				}
 				writeLimited(w, r, wait)
@@ -336,7 +337,7 @@ func blockRequestFlood(db *database.DB, cfg *config.ServerConfig, r *http.Reques
 		return false
 	}
 	if isI2PBackendRequest(r) {
-		if err := db.RecordAuditEventFromSourceWithUserAgent("security", "abuse.request_flood", "i2p", "i2p", r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"class": class, "duration_seconds": int64(requestFloodBlockDuration.Seconds())}, false); err != nil {
+		if err := db.RecordAuditEventFromSourceWithUserAgent("security", "abuse.request_flood", "i2p", auditNetworkActorIP(cfg.Compliance.PCIDSS, "i2p"), r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"class": class, "duration_seconds": int64(requestFloodBlockDuration.Seconds())}, false); err != nil {
 			log.Printf("WARN could not record I2P request-flood audit event")
 		}
 		if alert != nil {
@@ -347,7 +348,7 @@ func blockRequestFlood(db *database.DB, cfg *config.ServerConfig, r *http.Reques
 	address, err := normalizeBlockAddress(clientIP)
 	if err != nil {
 		if clientIP == "tor" || strings.HasPrefix(strings.ToLower(clientIP), "tor:") {
-			if err := db.RecordAuditEventFromSourceWithUserAgent("security", "security.suspicious_activity", auditRequestSource(r), "tor", r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"activity": "request flood", "action": "throttled"}, false); err != nil {
+			if err := db.RecordAuditEventFromSourceWithUserAgent("security", "security.suspicious_activity", auditRequestSource(r), auditNetworkActorIP(cfg.Compliance.PCIDSS, requestIP(r.RemoteAddr)), r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"activity": "request flood", "action": "throttled"}, false); err != nil {
 				log.Printf("WARN could not record Tor request-flood audit event")
 			}
 			if alert != nil {
@@ -362,10 +363,10 @@ func blockRequestFlood(db *database.DB, cfg *config.ServerConfig, r *http.Reques
 		return false
 	}
 	if created {
-		if err := db.RecordAuditEventFromSourceWithUserAgent("security", "abuse.request_flood", auditRequestSource(r), address, r.UserAgent(), "ip", address, map[string]any{"class": class, "duration_seconds": int64(requestFloodBlockDuration.Seconds())}, false); err != nil {
+		if err := db.RecordAuditEventFromSourceWithUserAgent("security", "abuse.request_flood", auditRequestSource(r), auditNetworkActorIP(cfg.Compliance.PCIDSS, requestIP(r.RemoteAddr)), r.UserAgent(), "ip", address, map[string]any{"class": class, "duration_seconds": int64(requestFloodBlockDuration.Seconds())}, false); err != nil {
 			log.Printf("WARN could not record request-flood audit event")
 		}
-		if err := db.RecordAuditEventFromSourceWithUserAgent("security", "security.ip_blocked", auditRequestSource(r), address, r.UserAgent(), "ip", address, map[string]any{"reason": "request flood", "duration_seconds": int64(requestFloodBlockDuration.Seconds())}, false); err != nil {
+		if err := db.RecordAuditEventFromSourceWithUserAgent("security", "security.ip_blocked", auditRequestSource(r), auditNetworkActorIP(cfg.Compliance.PCIDSS, requestIP(r.RemoteAddr)), r.UserAgent(), "ip", address, map[string]any{"reason": "request flood", "duration_seconds": int64(requestFloodBlockDuration.Seconds())}, false); err != nil {
 			log.Printf("WARN could not record IP block audit event")
 		}
 		log.Printf("WARN security request-flood IP block created")
@@ -399,7 +400,7 @@ func (s *Server) recordFailedAuthentication(r *http.Request, raw string) error {
 		return &authenticationRateLimitError{unavailable: true}
 	}
 	metrics.RateLimitRequests.WithLabelValues("auth_failures", "failed").Inc()
-	warnSecurityAuditFailure("failed-authentication rate-limit hit", s.db.RecordRateLimitHit("auth_failures", rateLimitClientAddress(r)))
+	warnSecurityAuditFailure("failed-authentication rate-limit hit", s.db.RecordRateLimitHit("auth_failures", s.auditClientIP(r)))
 	if globalWait, globalErr := s.cacheCounters.consume(s.db, "auth-failures:global", "auth_failures_global", rule.GlobalRequests, window, now); globalErr != nil {
 		log.Printf("WARN failed-authentication global counter unavailable")
 		return &authenticationRateLimitError{unavailable: true}
@@ -489,7 +490,7 @@ func (s *Server) enforceStrictRateLimitWithIdentity(w http.ResponseWriter, r *ht
 	if wait > 0 {
 		metrics.RateLimitRequests.WithLabelValues("strict", "limited").Inc()
 		metrics.RateLimitBlocked.WithLabelValues("strict").Inc()
-		warnSecurityAuditFailure("strict rate-limit hit", s.db.RecordRateLimitHit("strict", rateLimitClientAddress(r)))
+		warnSecurityAuditFailure("strict rate-limit hit", s.db.RecordRateLimitHit("strict", s.auditClientIP(r)))
 		s.writeRateLimitResponse(w, r, wait)
 		return false
 	}

@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/microsoft/go-mssqldb/msdsn"
 )
 
 func normalizeMSSQLConnectionString(value string) (string, *url.URL, error) {
@@ -19,14 +21,8 @@ func normalizeMSSQLConnectionString(value string) (string, *url.URL, error) {
 		}
 		return parsed.String(), parsed, nil
 	}
-	properties := make(map[string]string)
-	for _, part := range strings.Split(value, ";") {
-		key, item, found := strings.Cut(strings.TrimSpace(part), "=")
-		if found {
-			properties[strings.ToLower(strings.TrimSpace(key))] = strings.Trim(strings.TrimSpace(item), "{}")
-		}
-	}
-	if properties["server"] == "" && properties["data source"] == "" && properties["address"] == "" && properties["addr"] == "" {
+	parsed, err := msdsn.Parse(value)
+	if err != nil || strings.TrimSpace(parsed.Parameters[msdsn.Server]) == "" || strings.TrimSpace(parsed.Host) == "" {
 		return "", nil, errors.New("SQL Server connection string must include Server or Data Source")
 	}
 	return value, nil, nil

@@ -26,7 +26,7 @@ func (s *Server) ipBlockMiddleware(next http.Handler) http.Handler {
 				if err != nil {
 					log.Printf("WARN could not release allowlisted temporary IP block")
 				} else if released {
-					warnSecurityAuditFailure("IP block release", s.db.RecordAuditEventFromSource("security", "security.ip_unblocked", auditRequestSource(r), address, "ip", address, map[string]any{"reason": "added to allowlist"}, true))
+					warnSecurityAuditFailure("IP block release", s.db.RecordAuditEventFromSource("security", "security.ip_unblocked", auditRequestSource(r), s.auditClientIP(r), "ip", address, map[string]any{"reason": "added to allowlist"}, true))
 				}
 			}
 			next.ServeHTTP(w, r)

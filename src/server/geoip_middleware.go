@@ -111,7 +111,7 @@ func geoIPContentSelector(clientIP string, tor bool, country string) string {
 
 func (s *Server) denyGeoIPRequest(w http.ResponseWriter, r *http.Request, selector, clientIP string) {
 	log.Printf("GeoIP request restriction denied request: selector=%s ip=%s path=%s", selector, clientIP, r.URL.Path)
-	if err := s.db.RecordAuditEventFromSourceWithUserAgent("security", "security.country_blocked", auditRequestSource(r), clientIP, r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"country": selector}, false); err != nil {
+	if err := s.db.RecordAuditEventFromSourceWithUserAgent("security", "security.country_blocked", auditRequestSource(r), s.auditClientIP(r), r.UserAgent(), "endpoint", r.URL.Path, map[string]any{"country": selector}, false); err != nil {
 		log.Printf("WARN could not record country restriction audit event")
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {

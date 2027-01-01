@@ -462,27 +462,18 @@ type unknownConfigKey struct {
 }
 
 func warnUnknownConfigFile(path string, schema any) {
-	if reflect.TypeOf(schema) == reflect.TypeOf(ServerConfig{}) {
-		removeUnknownConfigFileKeys(path, schema)
+	removeUnknownConfigFileKeys(path, schema)
+}
+
+// CleanUnknownConfigFile removes keys that are not declared by schema from a
+// valid YAML file, preserving comments and writing an exact .bak before the
+// atomic replacement. Malformed, non-regular, or unwritable files are left
+// unchanged and produce no warning.
+func CleanUnknownConfigFile(path string, schema any) {
+	if schema == nil {
 		return
 	}
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return
-	}
-	if err != nil {
-		log.Printf("Warning: could not inspect configuration keys in %s", filepath.Base(path))
-		return
-	}
-	var document yaml.Node
-	if err := yaml.Unmarshal(data, &document); err != nil || len(document.Content) == 0 {
-		return
-	}
-	root := document.Content[0]
-	unknown := findUnknownConfigKeys(root, reflect.TypeOf(schema), "")
-	for _, key := range unknown {
-		log.Printf("Warning: unknown configuration key in %s:%d: %s", filepath.Base(path), key.line, key.path)
-	}
+	removeUnknownConfigFileKeys(path, schema)
 }
 
 func removeUnknownConfigFileKeys(path string, schema any) {

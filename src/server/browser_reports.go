@@ -82,12 +82,12 @@ func (s *Server) handleBrowserReport(w http.ResponseWriter, r *http.Request) {
 		violations, otherCount := browserReportAuditSummary(name, payload, mediaType)
 		violations = sampleCSPViolations(violations, current.Web.CSP.ReportsSampleRate, cspReportSampled)
 		for _, violation := range violations {
-			if err := s.db.RecordAuditEventFromSourceWithUserAgent("security", "security.csp_violation", auditRequestSource(r), requestIP(r.RemoteAddr), "", "endpoint", r.URL.Path, map[string]any{"blocked_uri": violation.BlockedURI, "violated_directive": violation.ViolatedDirective}, true); err != nil {
+			if err := s.db.RecordAuditEventFromSourceWithUserAgent("security", "security.csp_violation", auditRequestSource(r), s.auditClientIP(r), "", "endpoint", r.URL.Path, map[string]any{"blocked_uri": violation.BlockedURI, "violated_directive": violation.ViolatedDirective}, true); err != nil {
 				log.Printf("WARN could not record browser security report")
 			}
 		}
 		if otherCount > 0 {
-			if err := s.db.RecordAuditEventFromSourceWithUserAgent("security", "security.browser_report", auditRequestSource(r), requestIP(r.RemoteAddr), "", "endpoint", r.URL.Path, map[string]any{"name": name, "media_type": mediaType, "report_count": otherCount}, true); err != nil {
+			if err := s.db.RecordAuditEventFromSourceWithUserAgent("security", "security.browser_report", auditRequestSource(r), s.auditClientIP(r), "", "endpoint", r.URL.Path, map[string]any{"name": name, "media_type": mediaType, "report_count": otherCount}, true); err != nil {
 				log.Printf("WARN could not record browser security report")
 			}
 		}

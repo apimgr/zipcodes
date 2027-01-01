@@ -161,6 +161,7 @@ func (c *ContactWorkflow) pageFormFields(lang, typ string, security bool, r *htt
 
 type ContactWorkflow struct {
 	DB                              *database.DB
+	PCIDSS                          bool
 	InstallationSecret              []byte
 	PreviousInstallationSecret      []byte
 	PreviousInstallationSecretUntil time.Time
@@ -1022,7 +1023,7 @@ func (c *ContactWorkflow) submitSecurity(w http.ResponseWriter, r *http.Request,
 			log.Printf("WARN security report delivery skipped: absolute origin unavailable tracking_id=%s", trackingID)
 		}
 	}
-	if auditErr := c.DB.RecordAuditEventFromSourceWithUserAgent("security", "security.report_received", auditRequestSource(r), requestIP(r.RemoteAddr), r.UserAgent(), "security_report", trackingID, map[string]any{"severity": strings.ToLower(fields["severity"]), "component": sanitizeSecurityComponent(fields["component"]), "notified": maintainerSent}, true); auditErr != nil {
+	if auditErr := c.DB.RecordAuditEventFromSourceWithUserAgent("security", "security.report_received", auditRequestSource(r), auditNetworkActorIP(c.PCIDSS, requestIP(r.RemoteAddr)), r.UserAgent(), "security_report", trackingID, map[string]any{"severity": strings.ToLower(fields["severity"]), "component": sanitizeSecurityComponent(fields["component"]), "notified": maintainerSent}, true); auditErr != nil {
 		log.Printf("WARN could not record security report audit event tracking_id=%s", trackingID)
 	}
 	c.success(w, r, map[string]any{"tracking_id": trackingID, "acknowledgment_sent": acknowledgmentSent})
