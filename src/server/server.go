@@ -79,6 +79,7 @@ type Server struct {
 	startedAt               time.Time
 	dataDir                 string
 	configDir               string
+	securityDir             string
 	assetsDir               string
 	cacheCounters           *rateCache
 	activeRequests          atomic.Int64
@@ -153,6 +154,7 @@ func NewWithPaths(db *database.DB, cfg *config.ServerConfig, address, port, vers
 		corsLearned:       make(map[string]struct{}),
 		dataDir:           dataDir,
 		configDir:         configDir,
+		securityDir:       filepath.Join(configDir, "security"),
 		assetsDir:         assetsDir,
 		cacheCounters:     newRateCache(),
 		operatorTokenHash: hashOperatorToken(cfg.Secrets.Server.Token),
@@ -250,6 +252,14 @@ func (s *Server) SetDataDir(directory string) {
 func (s *Server) SetConfigDir(directory string) {
 	if strings.TrimSpace(directory) != "" {
 		s.configDir = directory
+		s.securityDir = filepath.Join(directory, "security")
+	}
+}
+
+// SetSecurityDir supplies the resolved runtime PGP security directory.
+func (s *Server) SetSecurityDir(directory string) {
+	if strings.TrimSpace(directory) != "" {
+		s.securityDir = directory
 	}
 }
 
@@ -2653,7 +2663,7 @@ func (s *Server) handleSecurityTxt(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if cfg.Web.Security.PublishPGPKey {
-		if _, err := os.Stat(filepath.Join(s.configDir, "security", "pgp.pub.asc")); err == nil {
+		if _, err := os.Stat(filepath.Join(s.securityDir, "pgp.pub.asc")); err == nil {
 			if _, err := fmt.Fprintf(w, "Encryption: %s\n", BuildURL(r, "/.well-known/pgp-key.asc")); err != nil {
 				return
 			}
@@ -2701,7 +2711,7 @@ func (s *Server) handlePGPKey(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	key, err := os.ReadFile(filepath.Join(s.configDir, "security", "pgp.pub.asc"))
+	key, err := os.ReadFile(filepath.Join(s.securityDir, "pgp.pub.asc"))
 	if err != nil {
 		http.NotFound(w, r)
 		return

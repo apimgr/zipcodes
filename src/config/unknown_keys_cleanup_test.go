@@ -53,6 +53,29 @@ func TestUnknownKeysAreRemovedWithExactBackupAndCommentsPreserved(t *testing.T) 
 	}
 }
 
+func TestRetiredDataSettingsAreRemovedWithoutMigration(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "server.yml")
+	original := []byte("data:\n  security_dir: /old/security\n  cve:\n    source: https://old.example/nvd\n  nvd:\n    url: https://nvd.nist.gov/feeds/json/cve/2.0\n  trivy:\n    enabled: false\n    source: ghcr.io/old/trivy\n    url: ghcr.io/aquasecurity/trivy-db:2\n")
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	warnUnknownConfigFile(path, DefaultConfig())
+
+	cleaned, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(cleaned, []byte("security_dir:")) || bytes.Contains(cleaned, []byte("cve:")) || bytes.Contains(cleaned, []byte("old.example")) || bytes.Contains(cleaned, []byte("ghcr.io/old/trivy")) || bytes.Contains(cleaned, []byte("source:")) || !bytes.Contains(cleaned, []byte("https://nvd.nist.gov/feeds/json/cve/2.0")) || !bytes.Contains(cleaned, []byte("ghcr.io/aquasecurity/trivy-db:2")) {
+		t.Fatalf("retired data settings were migrated or current NVD URL was lost:\n%s", cleaned)
+	}
+	backup, err := os.ReadFile(path + ".bak")
+	if err != nil || !bytes.Equal(backup, original) {
+		t.Fatalf("retired data settings backup = %q, error %v", backup, err)
+	}
+}
+
 func TestUnknownKeyCleanupLeavesMalformedFileAndSymlinkAlone(t *testing.T) {
 	directory := t.TempDir()
 	malformed := filepath.Join(directory, "malformed.yml")

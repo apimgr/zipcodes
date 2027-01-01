@@ -197,11 +197,23 @@ func handleBackupMaintenance(command string, arguments []string, configDir, data
 	if err != nil {
 		return fmt.Errorf("resolve data directory: %w", err)
 	}
+	configDir, err = resolveRuntimeAppDirectory(configDir)
+	if err != nil {
+		return fmt.Errorf("resolve config directory target: %w", err)
+	}
+	dataDir, err = resolveRuntimeAppDirectory(dataDir)
+	if err != nil {
+		return fmt.Errorf("resolve data directory target: %w", err)
+	}
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		return fmt.Errorf("create config directory: %w", err)
 	}
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
+	}
+	securityDir, err := resolveProjectPGPSecurityDir(configDir)
+	if err != nil {
+		return fmt.Errorf("resolve PGP security directory: %w", err)
 	}
 	cfg, err := config.LoadFile(filepath.Join(configDir, "server.yml"))
 	if err != nil {
@@ -239,11 +251,11 @@ func handleBackupMaintenance(command string, arguments []string, configDir, data
 		if secretErr != nil {
 			return fmt.Errorf("load project secrets: %w", secretErr)
 		}
-		releaseRecovery, lockErr := projectsecurity.LockProjectPGP(filepath.Join(configDir, "security"))
+		releaseRecovery, lockErr := projectsecurity.LockProjectPGP(securityDir)
 		if lockErr != nil {
 			return lockErr
 		}
-		recoveryErr := recoverProjectPGPRotation(context.Background(), cfg, filepath.Join(configDir, "security"), db, projectSecrets["installation_secret"])
+		recoveryErr := recoverProjectPGPRotation(context.Background(), cfg, securityDir, db, projectSecrets["installation_secret"])
 		releaseRecovery()
 		if recoveryErr != nil {
 			return fmt.Errorf("recover project PGP state before backup operation: %w", recoveryErr)
@@ -254,7 +266,7 @@ func handleBackupMaintenance(command string, arguments []string, configDir, data
 		return err
 	}
 	password := cfg.Secrets.Backup.Encryption.Password
-	options, err := backupOptions(cfg, db, configDir, dataDir, backupDir, dbPath, password, includeSSL, includeData, limits, "cli")
+	options, err := backupOptionsWithSecurity(cfg, db, configDir, securityDir, dataDir, backupDir, dbPath, password, includeSSL, includeData, limits, "cli")
 	if err != nil {
 		return fmt.Errorf("export application secrets for backup: %w", err)
 	}
@@ -294,7 +306,7 @@ func handleBackupMaintenance(command string, arguments []string, configDir, data
 		if err := checkBackupCapacity(backupDir, cfg.Server.Maintenance.Cleanup.DiskThreshold); err != nil {
 			return err
 		}
-		releasePGP, err := projectsecurity.LockProjectPGP(filepath.Join(configDir, "security"))
+		releasePGP, err := projectsecurity.LockProjectPGP(securityDir)
 		if err != nil {
 			return err
 		}
@@ -353,7 +365,7 @@ func handleBackupMaintenance(command string, arguments []string, configDir, data
 				return errors.New("invalid operator token")
 			}
 		}
-		releasePGP, err := projectsecurity.LockProjectPGP(filepath.Join(configDir, "security"))
+		releasePGP, err := projectsecurity.LockProjectPGP(securityDir)
 		if err != nil {
 			return err
 		}
@@ -452,7 +464,7 @@ func handleBackupMaintenance(command string, arguments []string, configDir, data
 				if len(liveSecrets) == 0 {
 					return true, "", nil
 				}
-				return compareRemoteRestoreKeyMaterial(archiveFiles, archivedSecrets, liveSecrets, liveDB, filepath.Join(configDir, "security"))
+				return compareRemoteRestoreKeyMaterial(archiveFiles, archivedSecrets, liveSecrets, liveDB, securityDir)
 			},
 			Warning: func(message string) { log.Print(message) },
 			DatabaseIntegrityCheck: func(ctx context.Context, contents []byte) error {
@@ -467,12 +479,12 @@ func handleBackupMaintenance(command string, arguments []string, configDir, data
 		restoredConfig, configErr := config.LoadFile(filepath.Join(configDir, "server.yml"))
 		if configErr != nil {
 			log.Printf("Warning: restored PGP key publication will retry after restart: could not load restored configuration: %v", configErr)
-		} else if _, keyErr := os.Stat(filepath.Join(configDir, "security", "pgp.pub.asc")); keyErr == nil {
+		} else if _, keyErr := os.Stat(filepath.Join(securityDir, "pgp.pub.asc")); keyErr == nil {
 			restoredDB, _, dbErr := openMaintenanceDatabase(restoredConfig, dataDir)
 			if dbErr != nil {
 				log.Printf("Warning: restored PGP key publication will retry after restart: could not open restored database: %v", dbErr)
 			} else {
-				if publishErr := publishProjectKeyservers(context.Background(), restoredConfig, filepath.Join(configDir, "security"), restoredDB); publishErr != nil {
+				if publishErr := publishProjectKeyservers(context.Background(), restoredConfig, securityDir, restoredDB); publishErr != nil {
 					log.Printf("Warning: restored PGP key publication will retry when due: %v", publishErr)
 				}
 				_ = restoredDB.Close()
@@ -603,10 +615,14 @@ func decodeBackupInstallationSecret(value string) ([]byte, error) {
 }
 
 func backupOptions(cfg *config.ServerConfig, db *database.DB, configDir, dataDir, backupDir, dbPath, password string, includeSSL, includeData bool, limits backup.Limits, auditSource string) (backup.Options, error) {
-	return backupOptionsContext(context.Background(), cfg, db, configDir, dataDir, backupDir, dbPath, password, includeSSL, includeData, limits, auditSource)
+	return backupOptionsContextWithSecurity(context.Background(), cfg, db, configDir, filepath.Join(configDir, "security"), dataDir, backupDir, dbPath, password, includeSSL, includeData, limits, auditSource)
 }
 
-func backupOptionsContext(ctx context.Context, cfg *config.ServerConfig, db *database.DB, configDir, dataDir, backupDir, dbPath, password string, includeSSL, includeData bool, limits backup.Limits, auditSource string) (backup.Options, error) {
+func backupOptionsWithSecurity(cfg *config.ServerConfig, db *database.DB, configDir, securityDir, dataDir, backupDir, dbPath, password string, includeSSL, includeData bool, limits backup.Limits, auditSource string) (backup.Options, error) {
+	return backupOptionsContextWithSecurity(context.Background(), cfg, db, configDir, securityDir, dataDir, backupDir, dbPath, password, includeSSL, includeData, limits, auditSource)
+}
+
+func backupOptionsContextWithSecurity(ctx context.Context, cfg *config.ServerConfig, db *database.DB, configDir, securityDir, dataDir, backupDir, dbPath, password string, includeSSL, includeData bool, limits backup.Limits, auditSource string) (backup.Options, error) {
 	if db == nil {
 		return backup.Options{}, errors.New("database is required to export application secrets")
 	}
@@ -625,6 +641,7 @@ func backupOptionsContext(ctx context.Context, cfg *config.ServerConfig, db *dat
 		AppVersion:             RuntimeVersion,
 		BackupDir:              backupDir,
 		ConfigDir:              configDir,
+		SecurityDir:            securityDir,
 		DataDir:                dataDir,
 		DatabasePath:           dbPath,
 		AppSecrets:             appSecrets,
@@ -1021,18 +1038,27 @@ func complianceEnabled(compliance config.ComplianceConfig) bool {
 }
 
 func registerBackupTasks(taskScheduler *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, configDir, dataDir, backupDir, dbPath string, notificationManager *notification.Manager) {
+	securityDir, err := resolveProjectPGPSecurityDir(configDir)
+	if err != nil {
+		log.Printf("WARN PGP security directory cannot be resolved; scheduled backups are unavailable: %v", err)
+		return
+	}
+	registerBackupTasksWithSecurity(taskScheduler, db, cfg, configDir, securityDir, dataDir, backupDir, dbPath, notificationManager)
+}
+
+func registerBackupTasksWithSecurity(taskScheduler *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, configDir, securityDir, dataDir, backupDir, dbPath string, notificationManager *notification.Manager) {
 	notify := func(ctx context.Context, current *config.ServerConfig, template string, values map[string]string, timeout time.Duration) {
 		SendOperatorNotificationContext(ctx, notificationManager, current, template, values, timeout)
 	}
-	registerBackupTasksWithNotifier(taskScheduler, db, cfg, configDir, dataDir, backupDir, dbPath, notify)
+	registerBackupTasksWithNotifier(taskScheduler, db, cfg, configDir, securityDir, dataDir, backupDir, dbPath, notify)
 }
 
-func registerBackupTasksWithNotifier(taskScheduler *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, configDir, dataDir, backupDir, dbPath string, notify func(context.Context, *config.ServerConfig, string, map[string]string, time.Duration)) {
-	registerBackupTask(taskScheduler, db, cfg, "backup_daily", configDir, dataDir, backupDir, dbPath, notify)
-	registerBackupTask(taskScheduler, db, cfg, "backup_hourly", configDir, dataDir, backupDir, dbPath, notify)
+func registerBackupTasksWithNotifier(taskScheduler *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, configDir, securityDir, dataDir, backupDir, dbPath string, notify func(context.Context, *config.ServerConfig, string, map[string]string, time.Duration)) {
+	registerBackupTask(taskScheduler, db, cfg, "backup_daily", configDir, securityDir, dataDir, backupDir, dbPath, notify)
+	registerBackupTask(taskScheduler, db, cfg, "backup_hourly", configDir, securityDir, dataDir, backupDir, dbPath, notify)
 }
 
-func registerBackupTask(taskScheduler *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, name, configDir, dataDir, backupDir, dbPath string, notify func(context.Context, *config.ServerConfig, string, map[string]string, time.Duration)) {
+func registerBackupTask(taskScheduler *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, name, configDir, securityDir, dataDir, backupDir, dbPath string, notify func(context.Context, *config.ServerConfig, string, map[string]string, time.Duration)) {
 	taskConfig := cfg.Server.Scheduler.Tasks[name]
 	schedule := strings.TrimSpace(taskConfig.Schedule)
 	if schedule == "" {
@@ -1075,7 +1101,7 @@ func registerBackupTask(taskScheduler *scheduler.Scheduler, db *database.DB, cfg
 		}
 		password := current.Secrets.Backup.Encryption.Password
 		limits := mustBackupLimits(current.Server.Restore)
-		releasePGP, lockErr := projectsecurity.LockProjectPGPContext(ctx, filepath.Join(configDir, "security"))
+		releasePGP, lockErr := projectsecurity.LockProjectPGPContext(ctx, securityDir)
 		if lockErr != nil {
 			taskErr = lockErr
 		} else {
@@ -1094,7 +1120,7 @@ func registerBackupTask(taskScheduler *scheduler.Scheduler, db *database.DB, cfg
 					} else if _, syncErr := syncFallbackBackups(ctx, dataDir, backupDir); syncErr != nil {
 						logSchedulerf("WARN could not sync fallback backups from %s to %s; local copies were retained: %v", filepath.Join(dataDir, "backup"), backupDir, syncErr)
 					}
-					options, optionsErr := backupOptionsContext(ctx, current, db, configDir, dataDir, targetDir, dbPath, password, false, false, limits, "scheduler")
+					options, optionsErr := backupOptionsContextWithSecurity(ctx, current, db, configDir, securityDir, dataDir, targetDir, dbPath, password, false, false, limits, "scheduler")
 					if optionsErr != nil {
 						taskErr = optionsErr
 					} else if name == "backup_daily" {
@@ -1364,7 +1390,16 @@ func localizedBackupOperationError(language string, cause error) error {
 }
 
 func RegisterBackupTasks(taskScheduler *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, configDir, dataDir, backupDir, dbPath string, manager *notification.Manager) {
-	registerBackupTasks(taskScheduler, db, cfg, configDir, dataDir, backupDir, dbPath, manager)
+	securityDir, err := resolveProjectPGPSecurityDir(configDir)
+	if err != nil {
+		log.Printf("WARN PGP security directory cannot be resolved; scheduled backups are unavailable: %v", err)
+		return
+	}
+	registerBackupTasksWithSecurity(taskScheduler, db, cfg, configDir, securityDir, dataDir, backupDir, dbPath, manager)
+}
+
+func RegisterBackupTasksWithSecurity(taskScheduler *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, configDir, securityDir, dataDir, backupDir, dbPath string, manager *notification.Manager) {
+	registerBackupTasksWithSecurity(taskScheduler, db, cfg, configDir, securityDir, dataDir, backupDir, dbPath, manager)
 }
 
 func BackupAudit(db *database.DB) func(backup.AuditEvent) { return backupAudit(db, "") }

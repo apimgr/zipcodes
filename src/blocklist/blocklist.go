@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -17,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	projectpaths "github.com/apimgr/zipcodes/src/paths"
 )
 
 const (
@@ -231,6 +234,23 @@ func Validate(sources []Source) error {
 
 // New creates a manager. The data directory is supplied by the caller (normally data_dir).
 func New(dataDir string, cfg Config, fetcher Fetcher) (*Manager, error) {
+	return NewAtDir(filepath.Join(dataDir, "security", "blocklists"), cfg, fetcher)
+}
+
+// NewAtDir creates a manager with a pinned blocklist directory target.
+func NewAtDir(directory string, cfg Config, fetcher Fetcher) (*Manager, error) {
+	resolvedDirectory, err := projectpaths.ResolveAppFileTarget(directory)
+	if err != nil {
+		return nil, fmt.Errorf("resolve blocklist directory %s: %w", directory, err)
+	}
+	if filepath.Clean(directory) != filepath.Clean(resolvedDirectory) {
+		log.Printf("INFO: resolved app path %s -> %s", directory, resolvedDirectory)
+	}
+	return NewAtResolvedDir(resolvedDirectory, cfg, fetcher)
+}
+
+// NewAtResolvedDir creates a manager using a target resolved by the caller.
+func NewAtResolvedDir(directory string, cfg Config, fetcher Fetcher) (*Manager, error) {
 	cfg.ExtraSources = append([]Source(nil), cfg.ExtraSources...)
 	for index := range cfg.ExtraSources {
 		if cfg.ExtraSources[index].Format == "" {
@@ -249,7 +269,7 @@ func New(dataDir string, cfg Config, fetcher Fetcher) (*Manager, error) {
 	if fetcher == nil {
 		fetcher = HTTPFetcher{}
 	}
-	root := filepath.Join(dataDir, "security", "blocklists")
+	root := filepath.Clean(directory)
 	trusted := make([]netip.Prefix, 0, len(cfg.TrustedRanges)+8)
 	for _, raw := range append(append([]string(nil), fixedSafeRanges...), cfg.TrustedRanges...) {
 		if p, err := parsePrefix(raw); err == nil {

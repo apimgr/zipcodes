@@ -66,6 +66,7 @@ type Options struct {
 	BackupDir              string
 	Filename               string
 	ConfigDir              string
+	SecurityDir            string
 	DataDir                string
 	DatabasePath           string
 	AppSecrets             map[string]string
@@ -750,7 +751,11 @@ func collectFiles(ctx context.Context, options Options) (map[string][]byte, erro
 			return nil, err
 		}
 	}
-	if err := addSecurityFiles(ctx, files, options.fileMtimes, filepath.Join(options.ConfigDir, "security"), options.Limits); err != nil {
+	securityDir := options.SecurityDir
+	if securityDir == "" {
+		securityDir = filepath.Join(options.ConfigDir, "security")
+	}
+	if err := addSecurityFiles(ctx, files, options.fileMtimes, securityDir, options.Limits); err != nil {
 		return nil, err
 	}
 	if err := addPath(ctx, files, options.fileMtimes, options.ConfigDir, "server.yml", "server.yml", options.Limits); err != nil {

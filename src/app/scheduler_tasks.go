@@ -135,14 +135,18 @@ func (state *schedulerNotificationState) diskRecovered(volume string) bool {
 }
 
 func RegisterGeoIPUpdateTask(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, dataDir string, stateMu *sync.Mutex, forceReschedule ...bool) {
-	registerGeoIPUpdateTask(s, db, cfg, dataDir, stateMu, nil, forceReschedule...)
+	registerGeoIPUpdateTask(s, db, cfg, filepath.Join(dataDir, "security", "geoip"), stateMu, nil, forceReschedule...)
 }
 
 func RegisterGeoIPUpdateTaskWithCache(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, dataDir string, stateMu *sync.Mutex, refreshCache func(context.Context) error, forceReschedule ...bool) {
-	registerGeoIPUpdateTask(s, db, cfg, dataDir, stateMu, refreshCache, forceReschedule...)
+	registerGeoIPUpdateTask(s, db, cfg, filepath.Join(dataDir, "security", "geoip"), stateMu, refreshCache, forceReschedule...)
 }
 
-func registerGeoIPUpdateTask(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, dataDir string, stateMu *sync.Mutex, refreshCache func(context.Context) error, forceReschedule ...bool) {
+func RegisterGeoIPUpdateTaskInDir(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, geoipDir string, stateMu *sync.Mutex, refreshCache func(context.Context) error, forceReschedule ...bool) {
+	registerGeoIPUpdateTask(s, db, cfg, geoipDir, stateMu, refreshCache, forceReschedule...)
+}
+
+func registerGeoIPUpdateTask(s *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, geoipDir string, stateMu *sync.Mutex, refreshCache func(context.Context) error, forceReschedule ...bool) {
 	const name = "geoip_update"
 	if s == nil || db == nil || cfg == nil {
 		return
@@ -196,7 +200,7 @@ func registerGeoIPUpdateTask(s *scheduler.Scheduler, db *database.DB, cfg *confi
 		}
 		started := time.Now()
 		runErr := refreshGeoIPAndWarm(ctx, func(refreshCtx context.Context) error {
-			return RefreshGeoIPContext(refreshCtx, dataDir)
+			return refreshGeoIPInDirContext(refreshCtx, geoipDir)
 		}, refreshCache)
 		finished := time.Now()
 		currentSchedule := currentTask.Schedule

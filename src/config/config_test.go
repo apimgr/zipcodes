@@ -53,15 +53,35 @@ func TestRestoreLimitsMatchOperatorRecoveryContract(t *testing.T) {
 	}
 }
 
-func TestDefaultCVEConfigUsesFeedSourceWithoutAPIKey(t *testing.T) {
-	defaults := DefaultConfig().Data.CVE
-	if defaults.Source != "https://nvd.nist.gov/feeds/json/cve/2.0" {
-		t.Fatalf("default CVE source = %q, want NVD JSON feed base", defaults.Source)
+func TestDefaultNVDConfigUsesFeedURLWithoutAPIKey(t *testing.T) {
+	defaults := DefaultConfig().Data.NVD
+	if defaults.URL != "https://nvd.nist.gov/feeds/json/cve/2.0" {
+		t.Fatalf("default NVD URL = %q, want NVD JSON feed base", defaults.URL)
 	}
-	for _, removedField := range []string{"APIKey", "FilterByCPE"} {
+	for _, removedField := range []string{"APIKey", "FilterByCPE", "Source"} {
 		if _, ok := reflect.TypeOf(defaults).FieldByName(removedField); ok {
-			t.Errorf("CVE config still exposes retired field %s", removedField)
+			t.Errorf("NVD config still exposes retired field %s", removedField)
 		}
+	}
+	trivy := DefaultConfig().Data.Trivy
+	if trivy.URL != "ghcr.io/aquasecurity/trivy-db:2" {
+		t.Fatalf("default Trivy URL = %q, want schema-2 OCI reference", trivy.URL)
+	}
+	if _, ok := reflect.TypeOf(trivy).FieldByName("Source"); ok {
+		t.Fatal("Trivy config still exposes the retired source field")
+	}
+}
+
+func TestSecurityDataDirectoryIsNotConfigurable(t *testing.T) {
+	if _, ok := reflect.TypeOf(DataConfig{}).FieldByName("SecurityDir"); ok {
+		t.Fatal("DataConfig still exposes the retired security_dir setting")
+	}
+	data, err := yaml.Marshal(DefaultConfig().Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("security_dir:")) {
+		t.Fatalf("default security data directory is serialized as configuration: %s", data)
 	}
 }
 

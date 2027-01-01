@@ -38,6 +38,11 @@ project_parent_dir=${project_dir%/*}
 project_org=${project_parent_dir##*/}
 internal_name=${INTERNAL_NAME:-$project_name}
 echo "Browser E2E harness version ${VERSION}"
+spec_version=$(sed -n 's/^const Current = "\([0-9][0-9]*\)"$/\1/p' "$project_dir/src/common/specversion/version.go")
+if [[ ! "$spec_version" =~ ^[0-9]{12}$ ]]; then
+  echo "ERROR: current application specification version is unavailable" >&2
+  exit 1
+fi
 umask 077
 project_tmp_dir=${PROJECT_TMP_DIR:-${TMPDIR:-$HOME/.local/tmp}/$project_org/$internal_name}
 mkdir -p "$project_tmp_dir/runs"
@@ -108,7 +113,7 @@ timeout -k 30 "${E2E_TIMEOUT:-2400}" docker run --rm --no-healthcheck --name "$c
   --cidfile "$runtime_dir/container.cid" --memory=8g --cpus=4 --cpu-shares=256 --network "$network_name" \
   -v "$project_dir:/app:ro" -v "$bin_dir:/binaries:ro" -v "$runtime_dir:/test" \
   -v "$go_cache:/usr/local/share/go/pkg/mod" -v "$go_build:/usr/local/share/go/cache" \
-  -w /app -e HOME=/test/home -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false -e GOCACHE=/usr/local/share/go/cache -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+  -w /app -e HOME=/test/home -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false -e GOCACHE=/usr/local/share/go/cache -e GOMODCACHE=/usr/local/share/go/pkg/mod -e E2E_SPEC_VERSION="$spec_version" \
   -e TMPDIR=/test/tmp \
   -e DATABASE_DIR=/test/data/db/sqlite -e E2E_TEST_PATTERN \
   -e E2E_BASE_URL=http://127.0.0.1:64731 -e E2E_CONFIG_DIR=/test/config -e E2E_CHROME_PROFILE=/test/chrome-profile -e CHROME_BIN=/usr/bin/chromium-browser \
@@ -121,7 +126,7 @@ timeout -k 30 "${E2E_TIMEOUT:-2400}" docker run --rm --no-healthcheck --name "$c
     chmod 700 /test/home
     cat >/test/config/server.yml <<CONFIG
 server:
-  spec_version: "202612301451"
+  spec_version: "$E2E_SPEC_VERSION"
   privacy:
     cookies:
       preferences:
@@ -138,12 +143,14 @@ server:
 limit:
   rate:
     read:
-      requests: 1000
+      requests: 1000000
     write:
-      requests: 1000
+      requests: 1000000
+    health:
+      requests: 1000000
     auth_failures:
-      requests: 1000
-    global_burst: 5000
+      requests: 1000000
+    global_burst: 5000000
 healthz:
   root_alias: true
 scheduler:

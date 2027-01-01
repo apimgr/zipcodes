@@ -21,15 +21,17 @@ import (
 const externalDataMaxAge = 72 * time.Hour
 
 func RegisterSecurityDataTasks(tasks *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, dataDir string, srv *server.Server, cacheStores ...cache.Store) *blocklist.Manager {
+	return RegisterSecurityDataTasksAtDir(tasks, db, cfg, filepath.Join(dataDir, "security"), srv, cacheStores...)
+}
+
+func RegisterSecurityDataTasksAtDir(tasks *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, securityDir string, srv *server.Server, cacheStores ...cache.Store) *blocklist.Manager {
+	return RegisterSecurityDataTasksWithPaths(tasks, db, cfg, securityDir, filepath.Join(securityDir, "blocklists"), srv, cacheStores...)
+}
+
+func RegisterSecurityDataTasksWithPaths(tasks *scheduler.Scheduler, db *database.DB, cfg *config.ServerConfig, securityDir, blocklistsDir string, srv *server.Server, cacheStores ...cache.Store) *blocklist.Manager {
 	var cacheStore cache.Store
 	if len(cacheStores) > 0 {
 		cacheStore = cacheStores[0]
-	}
-	securityDir := cfg.Data.SecurityDir
-	if securityDir == "" {
-		securityDir = filepath.Join(dataDir, "security")
-	} else {
-		securityDir = strings.ReplaceAll(securityDir, "{data_dir}", dataDir)
 	}
 	securityDir = filepath.Clean(securityDir)
 	blocklistSources := make([]blocklist.Source, 0, len(cfg.Server.Security.Blocklists.ExtraSources))
@@ -45,24 +47,32 @@ func RegisterSecurityDataTasks(tasks *scheduler.Scheduler, db *database.DB, cfg 
 	if srv != nil {
 		trustedRanges = srv.TrustedProxyRanges()
 	}
-	blocklists, err := blocklist.New(dataDir, blocklist.Config{
-		Enabled: settings.Enabled, AutoUpdate: settings.AutoUpdate, Action: settings.Action,
-		RejectMessage: settings.RejectMessage, LogBlocked: settings.LogBlocked,
-		ExtraSources: blocklistSources, TrustedRanges: trustedRanges,
-	}, nil)
-	if err != nil {
-		log.Printf("WARN external blocklists are unavailable: %v", err)
-		return nil
+	var blocklists *blocklist.Manager
+	var err error
+	if strings.TrimSpace(blocklistsDir) != "" {
+		blocklists, err = blocklist.NewAtResolvedDir(blocklistsDir, blocklist.Config{
+			Enabled: settings.Enabled, AutoUpdate: settings.AutoUpdate, Action: settings.Action,
+			RejectMessage: settings.RejectMessage, LogBlocked: settings.LogBlocked,
+			ExtraSources: blocklistSources, TrustedRanges: trustedRanges,
+		}, nil)
+		if err != nil {
+			log.Printf("WARN external blocklists are unavailable: %v", err)
+			blocklists = nil
+		}
 	}
-	blocklists.Load()
-	if srv != nil {
-		srv.SetBlocklistManager(blocklists)
+	if blocklists != nil {
+		blocklists.Load()
+		if srv != nil {
+			srv.SetBlocklistManager(blocklists)
+		}
 	}
 	blocklistFirstRun := false
-	for _, status := range blocklists.Statuses() {
-		if !status.Loaded {
-			blocklistFirstRun = true
-			break
+	if blocklists != nil {
+		for _, status := range blocklists.Statuses() {
+			if !status.Loaded {
+				blocklistFirstRun = true
+				break
+			}
 		}
 	}
 	registerExternalUpdateTask(tasks, db, cfg, "blocklist_update", "0 4 * * *", blocklistFirstRun, func(ctx context.Context) error {
@@ -137,7 +147,7 @@ func registerCVETasks(tasks *scheduler.Scheduler, db *database.DB, cfg *config.S
 	registerExternalUpdateTask(tasks, db, cfg, name, "0 5 * * *", firstRun, func(ctx context.Context) error {
 		var updateErrors []error
 		if err := vulnerability.UpdateNVD(ctx, securityDir, vulnerability.NVDConfig{
-			Source: cfg.Data.CVE.Source,
+			Source: cfg.Data.NVD.URL,
 			Warn: func(count int, firstID string) {
 				logSchedulerf("WARN NVD skipped %d CVE record(s) with invalid timestamps; first CVE id: %s", count, firstID)
 			},
@@ -148,7 +158,7 @@ func registerCVETasks(tasks *scheduler.Scheduler, db *database.DB, cfg *config.S
 			updateErrors = append(updateErrors, err)
 		}
 		if cfg.Data.Trivy.Enabled {
-			if _, err := vulnerability.UpdateTrivy(ctx, securityDir, vulnerability.TrivyConfig{Source: cfg.Data.Trivy.Source}); err != nil {
+			if _, err := vulnerability.UpdateTrivy(ctx, securityDir, vulnerability.TrivyConfig{Source: cfg.Data.Trivy.URL}); err != nil {
 				logSchedulerf("WARN Trivy vulnerability data update failed: %v", err)
 				updateErrors = append(updateErrors, err)
 			}

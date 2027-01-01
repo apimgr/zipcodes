@@ -248,6 +248,22 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	if filepath.Clean(originalConfigPath) != filepath.Clean(configPath) {
 		log.Printf("INFO: resolved app path %s -> %s", originalConfigPath, configPath)
 	}
+	instanceLock, lockErr := paths.AcquireInstanceLock(*configDir)
+	if errors.Is(lockErr, paths.ErrAlreadyRunning) {
+		return paths.ErrAlreadyRunning
+	}
+	if lockErr != nil {
+		return fmt.Errorf("acquire application instance lock: %w", lockErr)
+	}
+	defer func() {
+		if err := instanceLock.Close(); err != nil {
+			log.Printf("WARN could not release application instance lock: %v", err)
+		}
+	}()
+	secretsPath, err := resolveRuntimeAppPath(filepath.Join(filepath.Dir(configPath), "secrets.yml"))
+	if err != nil {
+		runtimeFatalExit(78, "secrets file path %s cannot be resolved: %v", filepath.Join(filepath.Dir(configPath), "secrets.yml"), err)
+	}
 	if !paths.IsContainer() {
 		pidPath := ResolvePIDFilePath(*pidFile, os.Getenv("PID_FILE"), paths.DefaultPIDFile(appName, *dataDir, startedElevated))
 		running, runningPID, pidErr := paths.ExistingServerPIDReadOnly(pidPath)
@@ -262,6 +278,20 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	if err != nil {
 		runtimeFatalExit(78, "private PGP security path %s cannot be resolved: %v", filepath.Join(*configDir, "security"), err)
 	}
+	dataSecurityDir, err := resolveRuntimeAppDirectory(filepath.Join(*dataDir, "security"))
+	if err != nil {
+		runtimeFatalExit(70, "data security directory %s cannot be resolved: %v", filepath.Join(*dataDir, "security"), err)
+	}
+	dataGeoIPDir, geoIPPathErr := resolveRuntimeAppDirectory(filepath.Join(dataSecurityDir, "geoip"))
+	if geoIPPathErr != nil {
+		log.Printf("WARN optional GeoIP database directory %s is unavailable: %v", filepath.Join(dataSecurityDir, "geoip"), geoIPPathErr)
+		dataGeoIPDir = ""
+	}
+	dataBlocklistsDir, blocklistsPathErr := resolveRuntimeAppDirectory(filepath.Join(dataSecurityDir, "blocklists"))
+	if blocklistsPathErr != nil {
+		log.Printf("WARN optional blocklist directory %s is unavailable: %v", filepath.Join(dataSecurityDir, "blocklists"), blocklistsPathErr)
+		dataBlocklistsDir = ""
+	}
 	createdDirectories := make([]string, 0, 5)
 	if err := secureStartupPaths(*configDir, *dataDir); err != nil {
 		runtimeFatalExit(78, "private path enforcement failed; repair configuration and private-path permissions: %v", err)
@@ -269,7 +299,7 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	var resetErr error
 	firstRunSpecVersion := false
 	if runConfig.SchedulerTask == "" {
-		resetResult, preflightErr := runStartupAppReset(ctx, configPath, *configDir, *dataDir, *logsDir, *cacheDir, *backupDir, *pidFile, startedElevated)
+		resetResult, preflightErr := runStartupAppResetWithLock(ctx, configPath, *configDir, *dataDir, *logsDir, *cacheDir, *backupDir, *pidFile, startedElevated, instanceLock)
 		firstRunSpecVersion = resetResult.FirstRun
 		if preflightErr != nil {
 			if resetResult.Config == nil {
@@ -519,7 +549,13 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 				return fmt.Errorf("invalid service account IDs")
 			}
 		}
-		managedPaths := []startupRepairPath{{path: *configDir}, {path: *dataDir}}
+		managedPaths := []startupRepairPath{{path: *configDir}, {path: *dataDir}, {path: dataSecurityDir, private: true}}
+		if dataGeoIPDir != "" {
+			managedPaths = append(managedPaths, startupRepairPath{path: dataGeoIPDir, private: true})
+		}
+		if dataBlocklistsDir != "" {
+			managedPaths = append(managedPaths, startupRepairPath{path: dataBlocklistsDir, private: true})
+		}
 		managedPaths = append(managedPaths, startupRepairPath{path: pgpSecurityDir, private: true})
 		if databaseDirectoryReady {
 			managedPaths = append(managedPaths, startupRepairPath{path: databaseDir})
@@ -536,11 +572,16 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 		if backupDirectoryReady {
 			managedPaths = append(managedPaths, startupRepairPath{path: *backupDir, backupOnly: true})
 		}
-		managedPaths, err = appendResolvedPrivateTargets(managedPaths, []string{
+		privateTargets := []string{
 			paths.ResolveConfigDropInDir(*configDir),
 			filepath.Join(*configDir, "ssl"), filepath.Join(*configDir, "tor"), filepath.Join(*configDir, "i2p"),
-			filepath.Join(*dataDir, "security"), filepath.Join(*dataDir, "tor"), filepath.Join(*dataDir, "i2p"),
-		})
+			filepath.Join(dataSecurityDir, "cve"), filepath.Join(dataSecurityDir, "trivy"),
+			filepath.Join(*dataDir, "tor"), filepath.Join(*dataDir, "i2p"),
+		}
+		if dataGeoIPDir != "" {
+			privateTargets = append(privateTargets, filepath.Join(dataSecurityDir, "geoip"))
+		}
+		managedPaths, err = appendResolvedPrivateTargets(managedPaths, privateTargets)
 		if err != nil {
 			return fmt.Errorf("resolve private startup path targets: %w", err)
 		}
@@ -742,7 +783,7 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	log.Printf("Logs directory: %s", *logsDir)
 
 	if cfg == nil {
-		cfg, err = config.LoadFile(configPath)
+		cfg, err = config.LoadFileAtResolvedPaths(configPath, secretsPath)
 		if err != nil {
 			return fmt.Errorf("load application configuration: %w", err)
 		}
@@ -1085,7 +1126,7 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	}
 	if pgpReady {
 		var secretErr error
-		_, previousInstallationSecret, secretErr = initializeAndRecoverRuntimeSecrets(context.Background(), cfg, db, *configDir, time.Now().UTC())
+		_, previousInstallationSecret, secretErr = initializeAndRecoverRuntimeSecrets(context.Background(), cfg, db, pgpSecurityDir, secretsPath, time.Now().UTC())
 		if secretErr != nil {
 			pgpReady = false
 			markSecuritySecretsDegraded("could not initialize or recover project secrets", secretErr)
@@ -1205,10 +1246,16 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	// GeoIP is always active; unavailable datasets degrade enrichment only.
 	initializeGeoIP := runConfig.InitializeGeoIP
 	if initializeGeoIP == nil {
-		initializeGeoIP = InitializeGeoIP
+		initializeGeoIP = InitializeGeoIPInDir
 	}
-	if err := initializeGeoIP(*dataDir); err != nil {
-		log.Printf("Warning: GeoIP initialization is degraded: %v", err)
+	var initializeGeoIPErr error
+	if dataGeoIPDir == "" {
+		initializeGeoIPErr = errors.New("resolved GeoIP database directory is unavailable")
+	} else {
+		initializeGeoIPErr = initializeGeoIP(dataGeoIPDir)
+	}
+	if initializeGeoIPErr != nil {
+		log.Printf("Warning: GeoIP initialization is degraded: %v", initializeGeoIPErr)
 		if geoip.GetInstance() == nil {
 			log.Println("GeoIP features will be unavailable")
 		} else {
@@ -1266,6 +1313,7 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	srv.SetDebug(mode.IsDebugEnabled())
 	srv.SetDataDir(*dataDir)
 	srv.SetConfigDir(*configDir)
+	srv.SetSecurityDir(pgpSecurityDir)
 	encryptionKey, encryptionKeyErr := decodeAtRestEncryptionKey(cfg.Secrets.Server.Security.EncryptionKey)
 	if encryptionKeyErr != nil {
 		encryptionKey = nil
@@ -1418,7 +1466,7 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	refreshGeoIPCache := func(cacheCtx context.Context) error {
 		return warmGeoIPCache(cacheCtx, runtimeCache)
 	}
-	RegisterGeoIPUpdateTaskWithCache(geoipScheduler, db, cfg, *dataDir, &geoipStateMu, refreshGeoIPCache)
+	RegisterGeoIPUpdateTaskInDir(geoipScheduler, db, cfg, dataGeoIPDir, &geoipStateMu, refreshGeoIPCache)
 	var httpServers []*http.Server
 	var serverTLS []bool
 	displayIPTaskEnabled := cfg.Server.Scheduler.Tasks["public_ip_refresh"].Enabled
@@ -1451,7 +1499,7 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 		return nil
 	}
 	RegisterPublicIPRefreshTask(geoipScheduler, db, cfg, refreshDisplayHost)
-	RegisterBackupTasks(geoipScheduler, db, cfg, *configDir, *dataDir, *backupDir, dbPath, notificationManager)
+	RegisterBackupTasksWithSecurity(geoipScheduler, db, cfg, *configDir, pgpSecurityDir, *dataDir, *backupDir, dbPath, notificationManager)
 	RegisterLogRotationTask(geoipScheduler, db, cfg, logManager)
 	RegisterTokenCleanupTask(geoipScheduler, db, cfg)
 	RegisterIPBlockCleanupTask(geoipScheduler, db, cfg)
@@ -1474,7 +1522,7 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	RegisterSecurityCleanupTask(geoipScheduler, db, cfg, pgpSecurityDir)
 	RegisterCookieKeyRotationTask(geoipScheduler, db, cfg)
 	RegisterPGPKeyserverRetryTask(geoipScheduler, db, cfg, pgpSecurityDir)
-	blocklists := RegisterSecurityDataTasks(geoipScheduler, db, cfg, *dataDir, srv, runtimeCache)
+	blocklists := RegisterSecurityDataTasksWithPaths(geoipScheduler, db, cfg, dataSecurityDir, dataBlocklistsDir, srv, runtimeCache)
 	warmCtx, cancelWarm := context.WithTimeout(context.Background(), 5*time.Second)
 	if err := warmDatasetCaches(warmCtx, runtimeCache, blocklists); err != nil {
 		log.Printf("WARN optional dataset cache warming failed: %v", err)
@@ -2056,7 +2104,7 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	processSignals := make(chan os.Signal, 32)
 	stopProcessSignals := processsignal.Notify(processSignals)
 	defer stopProcessSignals()
-	reloadManager := config.NewConfigReloadManagerWithAssets(configPath, assetsDir, cfg, func(previous, next *config.ServerConfig, changedKeys []string) {
+	reloadManager := config.NewConfigReloadManagerWithResolvedPaths(configPath, secretsPath, assetsDir, cfg, func(previous, next *config.ServerConfig, changedKeys []string) {
 		if len(changedKeys) > 0 {
 			if err := db.RecordAuditEvent("config", "config.updated", "", "config", "server.yml", map[string]any{"changed_keys": changedKeys}, true); err != nil {
 				log.Printf("WARN could not record configuration audit event: %v", err)
@@ -2149,7 +2197,7 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 		ConfigureUpdateNotifications(notificationManager, next, *dataDir)
 		if !reflect.DeepEqual(previous.Server.Scheduler, next.Server.Scheduler) || !secretStringEqual(previous.Secrets.Backup.Encryption.Password, next.Secrets.Backup.Encryption.Password) || previous.Server.Compliance != next.Server.Compliance {
 			backupScheduleMu.Lock()
-			RegisterBackupTasks(geoipScheduler, db, next, *configDir, *dataDir, *backupDir, dbPath, notificationManager)
+			RegisterBackupTasksWithSecurity(geoipScheduler, db, next, *configDir, pgpSecurityDir, *dataDir, *backupDir, dbPath, notificationManager)
 			backupScheduleMu.Unlock()
 		}
 		if previous.Server.Scheduler.Timezone != next.Server.Scheduler.Timezone || previous.Server.Security.Reports.RetentionDays != next.Server.Security.Reports.RetentionDays || previous.Server.Scheduler.Tasks["security_cleanup"] != next.Server.Scheduler.Tasks["security_cleanup"] {
@@ -2165,12 +2213,12 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 			RegisterUpdateTaskWithInstaller(geoipScheduler, next, *dataDir, startedElevated, db, updateRestart, installer)
 		}
 		if !reflect.DeepEqual(previous.Server.Security.Blocklists, next.Server.Security.Blocklists) || !reflect.DeepEqual(previous.Server.Scheduler.Tasks["blocklist_update"], next.Server.Scheduler.Tasks["blocklist_update"]) || !reflect.DeepEqual(previous.Server.Scheduler.Tasks["cve_update"], next.Server.Scheduler.Tasks["cve_update"]) || previous.Server.Scheduler.Timezone != next.Server.Scheduler.Timezone || !reflect.DeepEqual(previous.Data, next.Data) || !reflect.DeepEqual(previous.Server.TrustedProxies, next.Server.TrustedProxies) {
-			RegisterSecurityDataTasks(geoipScheduler, db, next, *dataDir, srv, runtimeCache)
+			RegisterSecurityDataTasksWithPaths(geoipScheduler, db, next, dataSecurityDir, dataBlocklistsDir, srv, runtimeCache)
 		}
 		geoIPTaskChanged := !reflect.DeepEqual(previous.Server.Scheduler.Tasks["geoip_update"], next.Server.Scheduler.Tasks["geoip_update"])
 		geoIPTimezoneChanged := previous.Server.Scheduler.Timezone != next.Server.Scheduler.Timezone
 		if geoIPTaskChanged || geoIPTimezoneChanged {
-			RegisterGeoIPUpdateTaskWithCache(geoipScheduler, db, next, *dataDir, &geoipStateMu, refreshGeoIPCache, geoIPTimezoneChanged)
+			RegisterGeoIPUpdateTaskInDir(geoipScheduler, db, next, dataGeoIPDir, &geoipStateMu, refreshGeoIPCache, geoIPTimezoneChanged)
 		}
 		if schedulerTaskReloadRequired(previous, next, "public_ip_refresh") {
 			RegisterPublicIPRefreshTask(geoipScheduler, db, next, refreshDisplayHost)

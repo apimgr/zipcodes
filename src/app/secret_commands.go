@@ -54,7 +54,19 @@ func HandleSecretMaintenance(arguments []string, configDir, dataDir string, lang
 	if err != nil {
 		return fmt.Errorf("resolve application paths: %w", err)
 	}
-	cfg, err := loadMaintenanceConfig(configDir)
+	configPath, err := resolveRuntimeAppPath(filepath.Join(configDir, "server.yml"))
+	if err != nil {
+		return fmt.Errorf("resolve configuration file: %w", err)
+	}
+	secretsPath, err := resolveRuntimeAppPath(filepath.Join(filepath.Dir(configPath), "secrets.yml"))
+	if err != nil {
+		return fmt.Errorf("resolve secrets file: %w", err)
+	}
+	securityDir, err := resolveProjectPGPSecurityDir(configDir)
+	if err != nil {
+		return fmt.Errorf("resolve PGP security directory: %w", err)
+	}
+	cfg, err := config.LoadFileAtResolvedPaths(configPath, secretsPath)
 	if err != nil {
 		return fmt.Errorf("load server configuration: %w", err)
 	}
@@ -72,11 +84,11 @@ func HandleSecretMaintenance(arguments []string, configDir, dataDir string, lang
 	if _, err := db.InitializeProjectSecrets(); err != nil {
 		return fmt.Errorf("initialize project secrets: %w", err)
 	}
-	releasePGP, err := projectsecurity.LockProjectPGP(filepath.Join(configDir, "security"))
+	releasePGP, err := projectsecurity.LockProjectPGP(securityDir)
 	if err != nil {
 		return err
 	}
-	_, recoveryErr := recoverSecretRotation(ctx, cfg, db, configDir, time.Now().UTC())
+	_, recoveryErr := recoverSecretRotation(ctx, cfg, db, securityDir, secretsPath, time.Now().UTC())
 	releasePGP()
 	if recoveryErr != nil {
 		return fmt.Errorf("recover pending secret rotation: %w", recoveryErr)
@@ -85,16 +97,16 @@ func HandleSecretMaintenance(arguments []string, configDir, dataDir string, lang
 	if err != nil {
 		return fmt.Errorf("reload project secrets after recovery: %w", err)
 	}
-	if err := RecoverProjectPGPRotation(ctx, cfg, filepath.Join(configDir, "security"), db, projectSecrets["installation_secret"]); err != nil {
+	if err := RecoverProjectPGPRotation(ctx, cfg, securityDir, db, projectSecrets["installation_secret"]); err != nil {
 		return fmt.Errorf("recover project PGP state: %w", err)
 	}
 	if err := rejectActivePreviousSecret(db, name); err != nil {
 		return err
 	}
 	if name == "installation_secret" {
-		return rotateInstallationSecret(ctx, cfg, db, configDir, reason)
+		return rotateInstallationSecret(ctx, cfg, db, securityDir, reason)
 	}
-	return rotateEncryptionKey(ctx, cfg, db, configDir, reason)
+	return rotateEncryptionKey(ctx, cfg, db, secretsPath, reason)
 }
 
 func authorizeSecretRotation(cfg *config.ServerConfig, name string, language ...string) (string, error) {
@@ -162,8 +174,8 @@ func rejectActivePreviousSecret(db *database.DB, name string) error {
 	return nil
 }
 
-func rotateInstallationSecret(ctx context.Context, cfg *config.ServerConfig, db *database.DB, configDir, reason string) error {
-	releasePGP, err := projectsecurity.LockProjectPGP(filepath.Join(configDir, "security"))
+func rotateInstallationSecret(ctx context.Context, cfg *config.ServerConfig, db *database.DB, securityDir, reason string) error {
+	releasePGP, err := projectsecurity.LockProjectPGP(securityDir)
 	if err != nil {
 		return err
 	}
@@ -191,7 +203,7 @@ func rotateInstallationSecret(ctx context.Context, cfg *config.ServerConfig, db 
 	if err := db.SetAppSecret("installation_secret", newValue); err != nil {
 		return fmt.Errorf("persist new installation secret: %w", err)
 	}
-	if err := rebaseProjectPrivateKey(configDir, oldSecret, newSecret); err != nil {
+	if err := rebaseProjectPrivateKey(securityDir, oldSecret, newSecret); err != nil {
 		return fmt.Errorf("re-encrypt project PGP private key: %w", err)
 	}
 	if err := db.CompleteAppSecretRotationWithAudit(ctx, "installation_secret_rotation_pending", secretRotationAuditEvent("installation_secret", 7, reason)); err != nil {
@@ -200,8 +212,8 @@ func rotateInstallationSecret(ctx context.Context, cfg *config.ServerConfig, db 
 	return nil
 }
 
-func rebaseProjectPrivateKey(configDir string, oldSecret, newSecret []byte) error {
-	filename := filepath.Join(configDir, "security", "pgp.priv.asc.enc")
+func rebaseProjectPrivateKey(securityDir string, oldSecret, newSecret []byte) error {
+	filename := filepath.Join(securityDir, "pgp.priv.asc.enc")
 	encrypted, err := os.ReadFile(filename)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -232,7 +244,7 @@ func secretRotationAuditEvent(name string, graceDays int, reason ...string) logg
 	}
 }
 
-func rotateEncryptionKey(ctx context.Context, cfg *config.ServerConfig, db *database.DB, configDir, reason string) error {
+func rotateEncryptionKey(ctx context.Context, cfg *config.ServerConfig, db *database.DB, secretsPath, reason string) error {
 	oldKey, err := hex.DecodeString(cfg.Secrets.Server.Security.EncryptionKey)
 	if err != nil || len(oldKey) != 32 {
 		return errors.New("current at-rest encryption key is invalid")
@@ -241,7 +253,6 @@ func rotateEncryptionKey(ctx context.Context, cfg *config.ServerConfig, db *data
 	if _, err := rand.Read(newKey); err != nil {
 		return fmt.Errorf("generate at-rest encryption key: %w", err)
 	}
-	secretsPath := filepath.Join(configDir, "secrets.yml")
 	rotatedDNSCredentials, err := config.StageAtRestEncryptionKey(secretsPath, newKey)
 	if err != nil {
 		return fmt.Errorf("stage new at-rest encryption key: %w", err)
@@ -394,14 +405,14 @@ func ensureEncryptionKeyRecoveryState(ctx context.Context, db *database.DB, oldK
 	return nil
 }
 
-func initializeAndRecoverRuntimeSecrets(ctx context.Context, cfg *config.ServerConfig, db *database.DB, configDir string, now time.Time) (map[string][]byte, []byte, error) {
+func initializeAndRecoverRuntimeSecrets(ctx context.Context, cfg *config.ServerConfig, db *database.DB, securityDir, secretsPath string, now time.Time) (map[string][]byte, []byte, error) {
 	if db == nil {
 		return nil, nil, errors.New("database is required for project secret initialization")
 	}
 	if _, err := db.InitializeProjectSecrets(); err != nil {
 		return nil, nil, fmt.Errorf("initialize project secrets before recovery: %w", err)
 	}
-	previousInstallationSecret, err := recoverSecretRotation(ctx, cfg, db, configDir, now)
+	previousInstallationSecret, err := recoverSecretRotation(ctx, cfg, db, securityDir, secretsPath, now)
 	if err != nil {
 		return nil, nil, fmt.Errorf("recover project secret rotation: %w", err)
 	}
@@ -437,7 +448,7 @@ func previousInstallationSecret(db *database.DB) ([]byte, bool, error) {
 	return previous, true, nil
 }
 
-func recoverSecretRotation(ctx context.Context, cfg *config.ServerConfig, db *database.DB, configDir string, now time.Time) ([]byte, error) {
+func recoverSecretRotation(ctx context.Context, cfg *config.ServerConfig, db *database.DB, securityDir, secretsPath string, now time.Time) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	installationRotationPending := false
@@ -445,7 +456,6 @@ func recoverSecretRotation(ctx context.Context, cfg *config.ServerConfig, db *da
 	if err != nil || len(currentKey) != 32 {
 		return nil, errors.New("current at-rest encryption key is invalid")
 	}
-	secretsPath := filepath.Join(configDir, "secrets.yml")
 	stagedKey, stagedDNSCredentials, hasStagedKey, err := config.LoadStagedAtRestEncryptionKey(secretsPath)
 	if err != nil {
 		return nil, err
@@ -578,7 +588,7 @@ func recoverSecretRotation(ctx context.Context, cfg *config.ServerConfig, db *da
 		return nil, err
 	}
 	if hasPreviousSecret {
-		if err := recoverProjectPrivateKey(configDir, currentSecret, previousSecret); err != nil {
+		if err := recoverProjectPrivateKey(securityDir, currentSecret, previousSecret); err != nil {
 			return nil, err
 		}
 		if installationRotationPending {
@@ -823,8 +833,8 @@ func refreshCSRFSecretKeysContext(ctx context.Context, db *database.DB, now time
 	return nil
 }
 
-func recoverProjectPrivateKey(configDir string, currentSecret, previousSecret []byte) error {
-	filename := filepath.Join(configDir, "security", "pgp.priv.asc.enc")
+func recoverProjectPrivateKey(securityDir string, currentSecret, previousSecret []byte) error {
+	filename := filepath.Join(securityDir, "pgp.priv.asc.enc")
 	encrypted, err := os.ReadFile(filename)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

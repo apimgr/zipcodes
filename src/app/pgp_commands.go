@@ -75,6 +75,14 @@ func handlePGPMaintenance(args []string, configDir, dataDir string, languages ..
 	if dataDir == "" {
 		dataDir = paths.GetDataDir("zipcodes")
 	}
+	configDir, err := resolveRuntimeAppDirectory(configDir)
+	if err != nil {
+		return pgpOperationError(language, fmt.Errorf("resolve configuration directory: %w", err))
+	}
+	dataDir, err = resolveRuntimeAppDirectory(dataDir)
+	if err != nil {
+		return pgpOperationError(language, fmt.Errorf("resolve data directory: %w", err))
+	}
 	cfg, err := config.LoadFile(filepath.Join(configDir, "server.yml"))
 	if err != nil {
 		return pgpOperationError(language, fmt.Errorf("load server configuration: %w", err))
@@ -98,7 +106,10 @@ func handlePGPMaintenance(args []string, configDir, dataDir string, languages ..
 	if err != nil {
 		return pgpOperationError(language, fmt.Errorf("load project secrets: %w", err))
 	}
-	securityDir := filepath.Join(configDir, "security")
+	securityDir, err := resolveProjectPGPSecurityDir(configDir)
+	if err != nil {
+		return pgpOperationError(language, fmt.Errorf("resolve private security directory: %w", err))
+	}
 	if err := os.MkdirAll(securityDir, 0o700); err != nil {
 		return pgpOperationError(language, fmt.Errorf("create private security directory: %w", err))
 	}

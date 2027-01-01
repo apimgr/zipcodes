@@ -103,7 +103,7 @@ func (s *Server) projectPGPPublication(r *http.Request) map[string]any {
 	if !s.configSnapshot().Web.Security.PublishPGPKey {
 		return result
 	}
-	if _, err := os.Stat(filepath.Join(s.configDir, "security", "pgp.pub.asc")); err != nil {
+	if _, err := os.Stat(filepath.Join(s.securityDir, "pgp.pub.asc")); err != nil {
 		return result
 	}
 	metadata, found, err := s.db.GetPGPKeyMetadata(r.Context())

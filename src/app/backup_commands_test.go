@@ -136,6 +136,14 @@ func TestOpenMaintenanceDatabaseUsesDatabaseDirectory(t *testing.T) {
 func TestManualBackupCreationAndVerification(t *testing.T) {
 	configDir, dataDir, backupDir := t.TempDir(), t.TempDir(), t.TempDir()
 	writeCurrentConfigFixture(t, filepath.Join(configDir, "server.yml"), "maintenance:\n  cleanup:\n    disk_threshold: 100\nbackup:\n  retention:\n    keep_weekly: 1\n    keep_monthly: 1\n    keep_yearly: 1\n")
+	linksDir := t.TempDir()
+	configLink, dataLink := filepath.Join(linksDir, "config"), filepath.Join(linksDir, "data")
+	if err := os.Symlink(configDir, configLink); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := os.Symlink(dataDir, dataLink); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
 	loaded, err := config.LoadFile(filepath.Join(configDir, "server.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +152,7 @@ func TestManualBackupCreationAndVerification(t *testing.T) {
 		t.Fatalf("backup disk threshold = %d, want configured value 100", loaded.Server.Maintenance.Cleanup.DiskThreshold)
 	}
 	output := captureStdout(t, func() {
-		if err := handleBackupMaintenance("backup", nil, configDir, dataDir, backupDir, false, false); err != nil {
+		if err := handleBackupMaintenance("backup", nil, configLink, dataLink, backupDir, false, false); err != nil {
 			t.Error(err)
 		}
 	})
@@ -604,7 +612,7 @@ func TestBackupPGPLockFailureIsPersistedAsScheduledFailure(t *testing.T) {
 			}
 		}
 	})
-	registerBackupTasksWithNotifier(tasks, db, cfg, configDir, dataDir, backupDir, filepath.Join(dataDir, "server.db"), func(_ context.Context, _ *config.ServerConfig, template string, _ map[string]string, _ time.Duration) {
+	registerBackupTasksWithNotifier(tasks, db, cfg, configDir, filepath.Join(configDir, "security"), dataDir, backupDir, filepath.Join(dataDir, "server.db"), func(_ context.Context, _ *config.ServerConfig, template string, _ map[string]string, _ time.Duration) {
 		notificationEvents = append(notificationEvents, template)
 	})
 	if err := tasks.RunNow("backup_daily"); err == nil || !strings.Contains(err.Error(), "security") {

@@ -655,7 +655,7 @@ func TestRecoverSecretRotationReencryptsDNSCredentialsAndRefreshesConfig(t *test
 	if err := db.StoreEncryptionKeyRotationRecovery(context.Background(), base64.RawStdEncoding.EncodeToString(warm), base64.RawStdEncoding.EncodeToString(pending), until); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := recoverSecretRotation(context.Background(), cfg, db, configDir, time.Now().UTC()); err != nil {
+	if _, err := recoverSecretRotation(context.Background(), cfg, db, filepath.Join(configDir, "security"), filepath.Join(configDir, "secrets.yml"), time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Secrets.Server.Security.EncryptionKey != hex.EncodeToString(newKey) {
@@ -691,7 +691,7 @@ func TestInitializeAndRecoverRuntimeSecretsSupportsFirstStart(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	secrets, previous, err := initializeAndRecoverRuntimeSecrets(context.Background(), cfg, db, configDir, time.Now().UTC())
+	secrets, previous, err := initializeAndRecoverRuntimeSecrets(context.Background(), cfg, db, filepath.Join(configDir, "security"), filepath.Join(configDir, "secrets.yml"), time.Now().UTC())
 	if err != nil {
 		t.Fatalf("initialize and recover first-start secrets: %v", err)
 	}
@@ -731,7 +731,7 @@ func TestRecoverSecretRotationPromotesStagedKeyWithoutDatabaseRecoveryRows(t *te
 	if _, err := config.StageAtRestEncryptionKey(filepath.Join(configDir, "secrets.yml"), newKey); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := recoverSecretRotation(context.Background(), cfg, db, configDir, time.Now().UTC()); err != nil {
+	if _, err := recoverSecretRotation(context.Background(), cfg, db, filepath.Join(configDir, "security"), filepath.Join(configDir, "secrets.yml"), time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Secrets.Server.Security.EncryptionKey != hex.EncodeToString(newKey) {
@@ -779,7 +779,7 @@ func TestRecoverSecretRotationRepairsMissingPreviousKeyRowsBeforePromotion(t *te
 	if err := db.SetAppSecret("encryption_key_rotation_pending", base64.RawStdEncoding.EncodeToString(pending)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := recoverSecretRotation(context.Background(), cfg, db, configDir, time.Now().UTC()); err != nil {
+	if _, err := recoverSecretRotation(context.Background(), cfg, db, filepath.Join(configDir, "security"), filepath.Join(configDir, "secrets.yml"), time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	previous, found, err := previousEncryptionKey(db, newKey)
@@ -822,7 +822,7 @@ func TestRecoverSecretRotationRepairsMissingPreviousRowsFromPendingValue(t *test
 	if err := db.SetAppSecret("encryption_key_rotation_pending", base64.RawStdEncoding.EncodeToString(pending)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := recoverSecretRotation(context.Background(), cfg, db, configDir, time.Now().UTC()); err != nil {
+	if _, err := recoverSecretRotation(context.Background(), cfg, db, filepath.Join(configDir, "security"), secretsPath, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Secrets.Server.Security.EncryptionKey != hex.EncodeToString(newKey) {
@@ -864,7 +864,7 @@ func TestFailedEncryptionRotationLeavesRecoverableStagedFile(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := rotateEncryptionKey(ctx, cfg, db, configDir, "cancelled test rotation"); err == nil {
+	if err := rotateEncryptionKey(ctx, cfg, db, filepath.Join(configDir, "secrets.yml"), "cancelled test rotation"); err == nil {
 		t.Fatal("rotation succeeded with a cancelled persistence context")
 	}
 	secretsPath := filepath.Join(configDir, "secrets.yml")
@@ -876,7 +876,7 @@ func TestFailedEncryptionRotationLeavesRecoverableStagedFile(t *testing.T) {
 	if err != nil || !found || bytes.Equal(stagedKey, oldKey) {
 		t.Fatalf("failed rotation did not retain a new staged key: found=%t err=%v", found, err)
 	}
-	if _, err := recoverSecretRotation(context.Background(), cfg, db, configDir, time.Now().UTC()); err != nil {
+	if _, err := recoverSecretRotation(context.Background(), cfg, db, filepath.Join(configDir, "security"), secretsPath, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	currentKey, err := hex.DecodeString(cfg.Secrets.Server.Security.EncryptionKey)
@@ -926,7 +926,7 @@ func TestRecoverSecretRotationDiscardsPreviousKeyWithoutNewKeySource(t *testing.
 	if err := db.DeleteAppSecret("encryption_key_rotation_pending"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := recoverSecretRotation(context.Background(), cfg, db, configDir, time.Now().UTC()); err != nil {
+	if _, err := recoverSecretRotation(context.Background(), cfg, db, filepath.Join(configDir, "security"), filepath.Join(configDir, "secrets.yml"), time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"encryption_key_previous", "encryption_key_previous_until"} {
@@ -965,7 +965,7 @@ func TestRecoverInstallationSecretRotationAfterDatabaseCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	previous, err := recoverSecretRotation(context.Background(), cfg, db, configDir, time.Now().UTC())
+	previous, err := recoverSecretRotation(context.Background(), cfg, db, securityDir, filepath.Join(configDir, "secrets.yml"), time.Now().UTC())
 	if err != nil {
 		t.Fatalf("recover committed installation-secret rotation: %v", err)
 	}
@@ -1010,6 +1010,57 @@ func TestRecoverInstallationSecretRotationAfterDatabaseCommit(t *testing.T) {
 	}
 	if _, err := projectsecurity.UnlockProjectPrivateKey(oldSecret, rotatedPrivateKey); err == nil {
 		t.Fatal("recovered PGP private key is still protected by the previous secret")
+	}
+}
+
+func TestRebaseProjectPrivateKeyUsesPinnedSecurityDirectory(t *testing.T) {
+	_, originalSecurityDir, cfg, oldSecret := newPGPCommandTestState(t)
+	newSecret := []byte("abcdef0123456789abcdef0123456789")
+	_, privateKey, _, err := projectsecurity.GenerateProjectKey(projectPGPIdentity(cfg), time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	encrypted, err := projectsecurity.ProtectProjectPrivateKey(oldSecret, privateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privatePath := filepath.Join(originalSecurityDir, "pgp.priv.asc.enc")
+	if err := writePrivateModeFile(privatePath, encrypted); err != nil {
+		t.Fatal(err)
+	}
+
+	configDir := t.TempDir()
+	linkPath := filepath.Join(configDir, "security")
+	secondSecurityDir := filepath.Join(t.TempDir(), "security")
+	if err := os.Mkdir(secondSecurityDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(originalSecurityDir, linkPath); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	pinnedSecurityDir, err := resolveProjectPGPSecurityDir(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secondSecurityDir, linkPath); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := rebaseProjectPrivateKey(pinnedSecurityDir, oldSecret, newSecret); err != nil {
+		t.Fatal(err)
+	}
+	rebased, err := os.ReadFile(privatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := projectsecurity.UnlockProjectPrivateKey(newSecret, rebased); err != nil {
+		t.Fatalf("pinned PGP private key was not re-encrypted: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(secondSecurityDir, "pgp.priv.asc.enc")); !os.IsNotExist(err) {
+		t.Fatalf("retargeted PGP directory received a private key: %v", err)
 	}
 }
 

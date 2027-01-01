@@ -48,6 +48,31 @@ func TestResetDirectoryContentsPreservesNamedPathsAndDoesNotFollowNestedLinks(t 
 	}
 }
 
+func TestStartupResetDirectoryWipePreservesInstanceLock(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	dataDir := filepath.Join(root, "data")
+	if err := os.Mkdir(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(configDir, "instance.lock")
+	if err := os.WriteFile(lockPath, []byte("lock"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "stale.yml"), []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := wipeStartupResetDirectories(configDir, dataDir, "", "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(lockPath); err != nil || string(data) != "lock" {
+		t.Fatalf("instance lock was not preserved: data=%q error=%v", data, err)
+	}
+	if _, err := os.Lstat(filepath.Join(configDir, "stale.yml")); !os.IsNotExist(err) {
+		t.Fatalf("stale config entry remains after reset: %v", err)
+	}
+}
+
 func TestStartupResetLeavesHandWrittenFirstRunUntouched(t *testing.T) {
 	root := t.TempDir()
 	configDir := filepath.Join(root, "config")

@@ -23,6 +23,7 @@ const configReloadInterval = 5 * time.Second
 type ConfigReloadManager struct {
 	mu              sync.RWMutex
 	path            string
+	secretsPath     string
 	assetsDir       string
 	current         *ServerConfig
 	lastGood        map[string][]byte
@@ -46,13 +47,24 @@ func NewConfigReloadManager(path string, initial *ServerConfig, onReload func(ol
 }
 
 func NewConfigReloadManagerWithAssets(path, assetsDir string, initial *ServerConfig, onReload func(oldConfig, newConfig *ServerConfig, changed []string)) *ConfigReloadManager {
+	secretsPath, err := projectpaths.ResolveAppFileTarget(filepath.Join(filepath.Dir(path), "secrets.yml"))
+	if err != nil {
+		secretsPath = filepath.Join(filepath.Dir(path), "secrets.yml")
+	}
+	return NewConfigReloadManagerWithResolvedPaths(path, secretsPath, assetsDir, initial, onReload)
+}
+
+// NewConfigReloadManagerWithResolvedPaths pins the configuration and secrets
+// targets for the lifetime of the reload manager.
+func NewConfigReloadManagerWithResolvedPaths(path, secretsPath, assetsDir string, initial *ServerConfig, onReload func(oldConfig, newConfig *ServerConfig, changed []string)) *ConfigReloadManager {
 	manager := &ConfigReloadManager{
-		path:      path,
-		assetsDir: assetsDir,
-		current:   cloneConfig(initial),
-		lastGood:  make(map[string][]byte),
-		snapshot:  make(map[string]fileState),
-		onReload:  onReload,
+		path:        path,
+		secretsPath: secretsPath,
+		assetsDir:   assetsDir,
+		current:     cloneConfig(initial),
+		lastGood:    make(map[string][]byte),
+		snapshot:    make(map[string]fileState),
+		onReload:    onReload,
 	}
 	manager.primeLastGood()
 	manager.snapshot = manager.fileSnapshot()
@@ -87,10 +99,9 @@ func (manager *ConfigReloadManager) primeLastGood() {
 			manager.lastGood[path] = data
 		}
 	}
-	secretPath := filepath.Join(filepath.Dir(manager.path), "secrets.yml")
-	if data, err := os.ReadFile(secretPath); err == nil {
-		if _, err := decodeSecretsConfig(data, secretPath); err == nil {
-			manager.lastGood[secretPath] = data
+	if data, err := os.ReadFile(manager.secretsPath); err == nil {
+		if _, err := decodeSecretsConfig(data, manager.secretsPath); err == nil {
+			manager.lastGood[manager.secretsPath] = data
 		}
 	}
 }
@@ -121,7 +132,7 @@ func (manager *ConfigReloadManager) configFiles() []string {
 }
 
 func (manager *ConfigReloadManager) watchedPaths() []string {
-	paths := append(manager.configFiles(), filepath.Join(filepath.Dir(manager.path), "secrets.yml"))
+	paths := append(manager.configFiles(), manager.secretsPath)
 	assets := manager.assetsDir
 	paths = append(paths, projectpaths.ResolveConfigDropInDir(filepath.Dir(manager.path)))
 	if assets != "" {
@@ -292,7 +303,7 @@ func (manager *ConfigReloadManager) loadMerged() (*ServerConfig, error) {
 	if err := yaml.Unmarshal(mergedData, next); err != nil {
 		return nil, fmt.Errorf("decode merged configuration")
 	}
-	secretPath := filepath.Join(filepath.Dir(manager.path), "secrets.yml")
+	secretPath := manager.secretsPath
 	if err := os.Chmod(secretPath, 0o600); err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("could not secure secrets file during reload: %w", err)
 	}

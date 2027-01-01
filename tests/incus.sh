@@ -159,7 +159,7 @@ __restart_service() {
 health() { curl -q -LSsf --max-time 10 -H 'Accept: application/json' "$api/server/healthz"; }
 overlay_diagnostics() {
   echo 'Overlay recovery diagnostics:' >&2
-  health | jq '{status, features: .features.tor, check: .checks.tor}' >&2 || true
+  health | jq '{status, features: {tor: .features.tor, i2p: .features.i2p}, checks: {tor: .checks.tor, i2p: .checks.i2p}}' >&2 || true
   PORT="$(server_port)" "/usr/local/bin/$project_name" --status >&2 || true
   if [ "$INIT_MODE" = systemd ]; then
     journalctl -u "$service_name" -n 80 --no-pager >&2 || true
@@ -169,6 +169,7 @@ overlay_diagnostics() {
     tail -n 80 "/var/log/$service_org/$service_name/server.log" 2>/dev/null | sed -E '/Admin token/ s/:.*/: <redacted>/' >&2 || true
   fi
   tail -n 120 "/var/log/$service_org/$service_name/tor.log" 2>/dev/null >&2 || true
+  tail -n 120 "/var/log/$service_org/$service_name/i2pd.log" 2>/dev/null >&2 || true
 }
 core_health_ready() { health | jq -e '.checks.database == "ok" and .checks.cache == "ok" and .checks.disk == "ok" and .checks.scheduler == "ok" and .checks.data_zipcodes == "ok"' >/dev/null; }
 overlay_network_unavailable() {
@@ -499,6 +500,7 @@ else
       i2p_skipped=1
       echo 'SKIP: unavailable I2P is degraded while overlay network is unavailable' >&2
     else
+      overlay_diagnostics
       fail 'I2P check is degraded without a documented overlay skip'
     fi
   fi

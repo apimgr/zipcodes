@@ -89,7 +89,7 @@ func (s *Server) wellKnownOverviewEntries(r *http.Request, cfg *config.ServerCon
 		{ID: "security", Path: "/.well-known/security.txt", Tier: "required", Source: "config_routes", Available: true},
 		{ID: "gpc", Path: "/.well-known/gpc.json", Tier: "optional", Source: "generated", Available: cfg.Web.Headers.HonorSecGPC},
 		{ID: "llms", Path: "/.well-known/llms.txt", Tier: "required", Source: "config_routes", Available: true},
-		{ID: "pgp", Path: "/.well-known/pgp-key.asc", Tier: "feature_gated", Source: "stored_key", Available: cfg.Web.Security.PublishPGPKey && regularWellKnownFile(filepath.Join(s.configDir, "security", "pgp.pub.asc"))},
+		{ID: "pgp", Path: "/.well-known/pgp-key.asc", Tier: "feature_gated", Source: "stored_key", Available: cfg.Web.Security.PublishPGPKey && regularWellKnownFile(filepath.Join(s.securityDir, "pgp.pub.asc"))},
 		{ID: "acme", Path: "/.well-known/acme-challenge/{token}", Tier: "feature_gated", Source: "dynamic", Available: cfg.Server.SSL.Enabled && cfg.Server.SSL.LetsEncrypt.Enabled && sslmanager.ParseChallenge(cfg.Server.SSL.LetsEncrypt.Challenge) == "http-01"},
 	}
 	for index := range entries {

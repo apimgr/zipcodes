@@ -835,6 +835,10 @@ func torConfigFromConfig(cfg config.TorConfig) overlay.TorConfig {
 
 func initializeGeoIP(dataDir string) error {
 	geoipDir := filepath.Join(dataDir, "security", "geoip")
+	return initializeGeoIPInDir(geoipDir)
+}
+
+func initializeGeoIPInDir(geoipDir string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	return initializeGeoIPContextAt(ctx, geoipDir, geoip.DatabasesExistInDirFor, geoip.DownloadSelectedDatabasesContext, geoip.GetDatabasePathsInDir, geoip.Initialize)
@@ -1191,6 +1195,10 @@ func refreshGeoIP(dataDir string) error {
 
 func refreshGeoIPContext(ctx context.Context, dataDir string) error {
 	geoipDir := filepath.Join(dataDir, "security", "geoip")
+	return refreshGeoIPInDirContext(ctx, geoipDir)
+}
+
+func refreshGeoIPInDirContext(ctx context.Context, geoipDir string) error {
 	_, downloadErr := geoip.DownloadSelectedDatabasesContext(ctx, geoipDir, true, true, true)
 	if ctx.Err() != nil {
 		return errors.Join(downloadErr, ctx.Err())
@@ -1252,6 +1260,7 @@ func RegisterSSLRenewalTask(s *scheduler.Scheduler, manager *sslmanager.Manager,
 }
 func TorConfigFromConfig(cfg config.TorConfig) overlay.TorConfig { return torConfigFromConfig(cfg) }
 func InitializeGeoIP(dataDir string) error                       { return initializeGeoIP(dataDir) }
+func InitializeGeoIPInDir(geoipDir string) error                 { return initializeGeoIPInDir(geoipDir) }
 func InitializeGeoIPAt(geoipDir string, databasesExist func(string, bool, bool, bool) bool, download func(string, bool, bool, bool) (*geoip.DatabaseFiles, error), getPaths func(string) *geoip.DatabaseFiles, initialize func(string, string, string, string) error) error {
 	return initializeGeoIPAt(geoipDir, databasesExist, download, getPaths, initialize)
 }

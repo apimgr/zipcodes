@@ -105,6 +105,24 @@ type startupResetResult struct {
 
 func runStartupAppReset(ctx context.Context, configPath, configDir, dataDir, logsDir, cacheDir, backupDir, pidFile string, systemMode bool) (startupResetResult, error) {
 	result := startupResetResult{}
+	lock, err := paths.AcquireInstanceLock(configDir)
+	if errors.Is(err, paths.ErrAlreadyRunning) {
+		result.AlreadyRunning = true
+		return result, nil
+	}
+	if err != nil {
+		return result, fmt.Errorf("acquire instance lock before reset preflight: %w", err)
+	}
+	defer func() {
+		if err := lock.Close(); err != nil {
+			log.Printf("WARN could not release reset preflight instance lock: %v", err)
+		}
+	}()
+	return runStartupAppResetWithLock(ctx, configPath, configDir, dataDir, logsDir, cacheDir, backupDir, pidFile, systemMode, lock)
+}
+
+func runStartupAppResetWithLock(ctx context.Context, configPath, configDir, dataDir, logsDir, cacheDir, backupDir, pidFile string, systemMode bool, lock *paths.InstanceLock) (startupResetResult, error) {
+	result := startupResetResult{}
 	if !specversion.ResetEnabled() {
 		return result, nil
 	}
@@ -176,6 +194,24 @@ func runStartupAppReset(ctx context.Context, configPath, configDir, dataDir, log
 	}
 	if result.DatabaseExists && !validSpecVersionAtLeast(result.NodeVersion, cutoff) {
 		nodeStale = true
+	}
+	if (databaseStale || nodeStale) && lock != nil && !lock.Exclusive() {
+		upgraded, err := lock.TryUpgrade()
+		if err != nil {
+			return result, fmt.Errorf("acquire exclusive instance lock for reset: %w", err)
+		}
+		if !upgraded {
+			result.AlreadyRunning = true
+			return result, nil
+		}
+		result, err = runStartupAppResetWithLock(ctx, configPath, configDir, dataDir, logsDir, cacheDir, backupDir, pidFile, systemMode, lock)
+		if err != nil {
+			return result, err
+		}
+		if err := lock.Downgrade(); err != nil {
+			return result, fmt.Errorf("downgrade instance lock after reset: %w", err)
+		}
+		return result, nil
 	}
 	if !databaseStale && !nodeStale {
 		return result, nil
@@ -302,7 +338,7 @@ func wipeStartupResetDirectories(configDir, dataDir, logsDir, cacheDir, backupDi
 		}
 		targets[path] = entry
 	}
-	add(configDir, []string{"server.d", "yaml.d", "security", "update", "server.yml.bak", "secrets.yml.bak", "secrets.yml.new"}, "server.yml", "secrets.yml", "ssl", "tor", "i2p")
+	add(configDir, []string{"server.d", "yaml.d", "security", "update", "server.yml.bak", "secrets.yml.bak", "secrets.yml.new"}, "server.yml", "secrets.yml", "instance.lock", "ssl", "tor", "i2p")
 	dataOwned := []string{"assets", "backup", "security", "update", "cli", "web", "maintenance-state.json"}
 	dataPreserved := []string{"tor", "i2p"}
 	if preserveSQLite {

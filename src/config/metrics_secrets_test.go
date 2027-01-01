@@ -111,6 +111,27 @@ func TestLoadSecretsCreatesDanglingSymlinkTarget(t *testing.T) {
 	}
 }
 
+func TestLoadFileKeepsSecretsSymlinkAndWritesResolvedTarget(t *testing.T) {
+	configDir := t.TempDir()
+	targetDir := t.TempDir()
+	linkPath := filepath.Join(configDir, "secrets.yml")
+	targetPath := filepath.Join(targetDir, "secrets.yml")
+	if err := os.Symlink(targetPath, linkPath); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+
+	if _, err := LoadFile(filepath.Join(configDir, "server.yml")); err != nil {
+		t.Fatal(err)
+	}
+	linkInfo, err := os.Lstat(linkPath)
+	if err != nil || linkInfo.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("secrets path info = %v, error = %v; want original symlink", linkInfo, err)
+	}
+	if _, err := os.Stat(targetPath); err != nil {
+		t.Fatalf("resolved secrets target was not created: %v", err)
+	}
+}
+
 func TestAtRestKeyRotationKeepsSecretsSymlink(t *testing.T) {
 	configDir := t.TempDir()
 	targetDir := t.TempDir()

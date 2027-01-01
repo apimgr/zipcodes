@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	projectpaths "github.com/apimgr/zipcodes/src/paths"
 )
 
 func TestConfigReloadManagerWatchesResolvedAssetsDirectory(t *testing.T) {
@@ -101,6 +103,54 @@ func TestConfigReloadManagerReadsAndWatchesExternalDropInSymlink(t *testing.T) {
 	}
 	if info, err := os.Stat(linkedDropIn); err != nil || info.Mode().Perm() != 0o644 {
 		t.Fatalf("external drop-in target mode = %v, %v; want unchanged 0644", info, err)
+	}
+}
+
+func TestConfigReloadManagerUsesPinnedSecretsTargetAfterSymlinkRetarget(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	firstTargetDir := filepath.Join(root, "first")
+	secondTargetDir := filepath.Join(root, "second")
+	for _, directory := range []string{configDir, firstTargetDir, secondTargetDir} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configPath := filepath.Join(configDir, "server.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  api_version: v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(configDir, "secrets.yml")
+	firstTarget := filepath.Join(firstTargetDir, "secrets.yml")
+	secondTarget := filepath.Join(secondTargetDir, "secrets.yml")
+	if err := os.WriteFile(firstTarget, []byte("db:\n  token: first\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secondTarget, []byte("db:\n  token: retargeted\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(firstTarget, linkPath); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	pinnedTarget, err := projectpaths.ResolveAppFileTarget(linkPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := NewConfigReloadManagerWithResolvedPaths(configPath, pinnedTarget, "", DefaultConfig(), nil)
+	if err := os.Remove(linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secondTarget, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(firstTarget, []byte("db:\n  token: pinned\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := manager.Reload(); err != nil || !changed {
+		t.Fatalf("Reload() = (%t, %v), want pinned secrets change", changed, err)
+	}
+	if got := manager.Current().Secrets.Server.Database.Token; got != "pinned" {
+		t.Fatalf("reloaded secrets token = %q, want pinned target value", got)
 	}
 }
 

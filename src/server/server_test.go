@@ -509,7 +509,9 @@ func TestPreferenceConsentNoticeAppearsAfterBlockedPreferenceWrite(t *testing.T)
 
 func TestWellKnownPGPKeyRequiresFeatureAndExistingKey(t *testing.T) {
 	server, db := newTestServer(t)
-	keyPath := filepath.Join(server.configDir, "security", "pgp.pub.asc")
+	securityDir := filepath.Join(t.TempDir(), "resolved-security")
+	server.SetSecurityDir(securityDir)
+	keyPath := filepath.Join(securityDir, "pgp.pub.asc")
 	if err := os.MkdirAll(filepath.Dir(keyPath), 0o700); err != nil {
 		t.Fatal(err)
 	}

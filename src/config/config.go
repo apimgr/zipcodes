@@ -220,9 +220,8 @@ type RuntimeOptions struct {
 
 // DataConfig controls external security data sets that are kept outside binaries.
 type DataConfig struct {
-	SecurityDir string          `yaml:"security_dir"`
-	CVE         CVEDataConfig   `yaml:"cve"`
-	Trivy       TrivyDataConfig `yaml:"trivy"`
+	NVD   NVDDataConfig   `yaml:"nvd"`
+	Trivy TrivyDataConfig `yaml:"trivy"`
 }
 
 type DirectoryConfig struct {
@@ -234,13 +233,13 @@ type ProxyConfig struct {
 	IPHeader string   `yaml:"ip_header"`
 }
 
-type CVEDataConfig struct {
-	Source string `yaml:"source"`
+type NVDDataConfig struct {
+	URL string `yaml:"url"`
 }
 
 type TrivyDataConfig struct {
 	Enabled bool   `yaml:"enabled"`
-	Source  string `yaml:"source"`
+	URL     string `yaml:"url"`
 }
 
 // CLIConfig controls the public companion-client binary distribution.
@@ -1494,6 +1493,7 @@ var (
 	current                *ServerConfig
 	mu                     sync.RWMutex
 	configPath             string
+	configSecretsPath      string
 	unsafeProtocolFilename = regexp.MustCompile(`[\\/\x00-\x1f\x7f]`)
 )
 
@@ -1503,7 +1503,7 @@ func DefaultConfig() *ServerConfig {
 	torDefaults := TorConfig{Enabled: true}
 	return &ServerConfig{
 		CLI:  CLIConfig{BinaryDownload: CLIBinaryDownloadConfig{}},
-		Data: DataConfig{SecurityDir: "{data_dir}/security", CVE: CVEDataConfig{Source: "https://nvd.nist.gov/feeds/json/cve/2.0"}, Trivy: TrivyDataConfig{Enabled: false, Source: "ghcr.io/aquasecurity/trivy-db:2"}},
+		Data: DataConfig{NVD: NVDDataConfig{URL: "https://nvd.nist.gov/feeds/json/cve/2.0"}, Trivy: TrivyDataConfig{Enabled: false, URL: "ghcr.io/aquasecurity/trivy-db:2"}},
 		Tor:  torDefaults,
 		I2P:  i2pDefaults,
 		Server: ServerSettingsConfig{
@@ -1665,13 +1665,34 @@ func DefaultConfig() *ServerConfig {
 	}
 }
 
-// Load loads configuration from a YAML file
+// Load loads configuration from a YAML file.
 func LoadFile(path string) (*ServerConfig, error) {
+	originalPath := path
+	resolvedPath, resolveErr := projectpaths.ResolveAppFileTarget(path)
+	if resolveErr != nil {
+		return nil, fmt.Errorf("resolve configuration file: %w", resolveErr)
+	}
+	path = resolvedPath
+	if filepath.Clean(originalPath) != filepath.Clean(path) {
+		log.Printf("INFO: resolved app path %s -> %s", originalPath, path)
+	}
+	originalSecretsPath := filepath.Join(filepath.Dir(path), "secrets.yml")
+	secretsPath, resolveErr := projectpaths.ResolveAppFileTarget(originalSecretsPath)
+	if resolveErr != nil {
+		return nil, fmt.Errorf("resolve secrets file: %w", resolveErr)
+	}
+	if filepath.Clean(originalSecretsPath) != filepath.Clean(secretsPath) {
+		log.Printf("INFO: resolved app path %s -> %s", originalSecretsPath, secretsPath)
+	}
+	return LoadFileAtResolvedPaths(path, secretsPath)
+}
+
+// LoadFileAtResolvedPaths loads configuration using paths already pinned by the caller.
+func LoadFileAtResolvedPaths(path, secretsPath string) (*ServerConfig, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	finishWarnings := beginInvalidTypeWarningScope()
 	defer finishWarnings()
-
 	info, statErr := os.Stat(path)
 	if statErr == nil && !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("configuration path %s is not a regular file", filepath.Base(path))
@@ -1688,6 +1709,7 @@ func LoadFile(path string) (*ServerConfig, error) {
 	}
 
 	configPath = path
+	configSecretsPath = secretsPath
 
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		if err := saveConfig(defaults, path); err != nil {
@@ -1731,7 +1753,7 @@ func LoadFile(path string) (*ServerConfig, error) {
 	if !configUnavailable {
 		warnUnknownConfigFile(path, ServerConfig{})
 	}
-	warnUnknownConfigFile(filepath.Join(filepath.Dir(path), "secrets.yml"), SecretsConfig{})
+	warnUnknownConfigFile(secretsPath, SecretsConfig{})
 	warnUnknownConfigDropins(dropInDir, ServerConfig{})
 	if !configUnavailable {
 		// Re-read inputs after unknown-key cleanup so this load uses the same
@@ -1758,14 +1780,14 @@ func LoadFile(path string) (*ServerConfig, error) {
 		return nil, err
 	}
 	rawValues := cloneYAMLMap(values)
-	secrets, err := loadSecrets(filepath.Join(filepath.Dir(path), "secrets.yml"))
+	secrets, err := loadSecrets(secretsPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load secrets: %w", err)
 	}
 	values = expandConfigEnvironmentValues(values).(map[string]any)
 	if !secrets.Unavailable {
 		if changed := moveContactWebhookURLsToSecrets(values, &secrets); changed {
-			if err := writeSecretsAtomic(filepath.Join(filepath.Dir(path), "secrets.yml"), secrets); err != nil {
+			if err := writeSecretsAtomic(secretsPath, secrets); err != nil {
 				return nil, fmt.Errorf("secure contact webhook URLs: %w", err)
 			}
 			if configParsed {
@@ -1785,7 +1807,7 @@ func LoadFile(path string) (*ServerConfig, error) {
 	if !secrets.Unavailable && operatorTokenSecret != "" && containsString(secrets.GeneratedKeys, "server.operator_token") {
 		secrets.Server.Token = operatorTokenSecret
 		secrets.InvalidToken = !ValidOperatorToken(operatorTokenSecret)
-		if err := writeSecretsAtomic(filepath.Join(filepath.Dir(path), "secrets.yml"), secrets); err != nil {
+		if err := writeSecretsAtomic(secretsPath, secrets); err != nil {
 			return nil, fmt.Errorf("secure operator token: %w", err)
 		}
 	}
@@ -1856,14 +1878,14 @@ func LoadFile(path string) (*ServerConfig, error) {
 			return nil, fmt.Errorf("secure contact webhook secrets: %w", err)
 		}
 		if webhookSecretsChanged {
-			if err := writeSecretsAtomic(filepath.Join(filepath.Dir(path), "secrets.yml"), secrets); err != nil {
+			if err := writeSecretsAtomic(secretsPath, secrets); err != nil {
 				return nil, fmt.Errorf("persist contact webhook secrets: %w", err)
 			}
 		}
 	}
 	if !secrets.Unavailable && captchaSecret != "" && secrets.Server.Pages.Contact.CaptchaSecretKey == "" {
 		secrets.Server.Pages.Contact.CaptchaSecretKey = captchaSecret
-		if err := writeSecretsAtomic(filepath.Join(filepath.Dir(path), "secrets.yml"), secrets); err != nil {
+		if err := writeSecretsAtomic(secretsPath, secrets); err != nil {
 			return nil, fmt.Errorf("secure captcha secret: %w", err)
 		}
 	}
@@ -1882,7 +1904,7 @@ func LoadFile(path string) (*ServerConfig, error) {
 	}
 	databaseSecretChanged = databaseSecretChanged || databaseURLChanged
 	if databaseSecretChanged {
-		if err := writeSecretsAtomic(filepath.Join(filepath.Dir(path), "secrets.yml"), secrets); err != nil {
+		if err := writeSecretsAtomic(secretsPath, secrets); err != nil {
 			return nil, fmt.Errorf("secure database connection URL: %w", err)
 		}
 	}
@@ -1893,7 +1915,7 @@ func LoadFile(path string) (*ServerConfig, error) {
 		secrets.Server.Cache.URL = cacheURLSecret
 	}
 	if !secrets.Unavailable && ((cachePasswordSecret != "" && secrets.Server.Cache.Password == cachePasswordSecret) || (cacheURLSecret != "" && secrets.Server.Cache.URL == cacheURLSecret)) {
-		if err := writeSecretsAtomic(filepath.Join(filepath.Dir(path), "secrets.yml"), secrets); err != nil {
+		if err := writeSecretsAtomic(secretsPath, secrets); err != nil {
 			return nil, fmt.Errorf("secure cache credentials: %w", err)
 		}
 	}
@@ -1913,7 +1935,7 @@ func LoadFile(path string) (*ServerConfig, error) {
 		case existingToken == "" && strings.TrimSpace(databaseURLToken) != "":
 			secrets.Server.Database.Token = databaseURLToken
 			runtimeSecrets.Server.Database.Token = databaseURLToken
-			if err := writeSecretsAtomic(filepath.Join(filepath.Dir(path), "secrets.yml"), secrets); err != nil {
+			if err := writeSecretsAtomic(secretsPath, secrets); err != nil {
 				return nil, fmt.Errorf("secure libSQL token from database URL: %w", err)
 			}
 		case existingToken != "" && strings.TrimSpace(databaseURLToken) != "" && existingToken != databaseURLToken:
@@ -1967,7 +1989,7 @@ func LoadFile(path string) (*ServerConfig, error) {
 					secrets.Server.Database.Token = queryToken
 					runtimeSecrets.Server.Database.Token = queryToken
 					cfg.Secrets.Server.Database.Token = queryToken
-					if err := writeSecretsAtomic(filepath.Join(filepath.Dir(path), "secrets.yml"), secrets); err != nil {
+					if err := writeSecretsAtomic(secretsPath, secrets); err != nil {
 						return nil, fmt.Errorf("secure libSQL token from DATABASE_URL: %w", err)
 					}
 				case existingToken != "" && strings.TrimSpace(queryToken) != "" && existingToken != queryToken:
@@ -1987,7 +2009,7 @@ func LoadFile(path string) (*ServerConfig, error) {
 				runtimeSecrets = expandSecretsEnvironment(secrets)
 				cfg.Secrets = runtimeSecrets
 				cfg.Server.Database.URL = ""
-				if err := writeSecretsAtomic(filepath.Join(filepath.Dir(path), "secrets.yml"), secrets); err != nil {
+				if err := writeSecretsAtomic(secretsPath, secrets); err != nil {
 					return nil, fmt.Errorf("save initial database URL secret: %w", err)
 				}
 			} else {
@@ -2039,7 +2061,7 @@ func LoadFile(path string) (*ServerConfig, error) {
 					case currentToken == "":
 						secrets.Server.Database.Token = databaseEnv.token
 						cfg.Secrets.Server.Database.Token = databaseEnv.token
-						if err := writeSecretsAtomic(filepath.Join(filepath.Dir(path), "secrets.yml"), secrets); err != nil {
+						if err := writeSecretsAtomic(secretsPath, secrets); err != nil {
 							return nil, fmt.Errorf("save initial database token: %w", err)
 						}
 					case currentToken != databaseEnv.token:
@@ -2098,14 +2120,14 @@ func LoadFile(path string) (*ServerConfig, error) {
 					return nil, fmt.Errorf("save initial cache connection: %w", err)
 				}
 				if secrets.Server.Cache.URL != "" {
-					if err := writeSecretsAtomic(filepath.Join(filepath.Dir(path), "secrets.yml"), secrets); err != nil {
+					if err := writeSecretsAtomic(secretsPath, secrets); err != nil {
 						return nil, fmt.Errorf("save initial cache URL secret: %w", err)
 					}
 				}
 			case len(cacheEnv.SeparateNames) > 0:
 				applyCacheEnvironment(cfg, &secrets, cacheEnv, defaults.Server.Cache)
 				if cacheEnv.Password != "" {
-					if err := writeSecretsAtomic(filepath.Join(filepath.Dir(path), "secrets.yml"), secrets); err != nil {
+					if err := writeSecretsAtomic(secretsPath, secrets); err != nil {
 						return nil, fmt.Errorf("save initial cache password: %w", err)
 					}
 				}
@@ -3194,12 +3216,19 @@ func Save() error {
 // PersistDNSCredentials atomically replaces the encrypted credential map in secrets.yml.
 func PersistDNSCredentials(values map[string]string) error {
 	mu.RLock()
+	secretPath := configSecretsPath
 	base := configPath
 	mu.RUnlock()
-	if base == "" {
+	if secretPath == "" && base != "" {
+		var err error
+		secretPath, err = projectpaths.ResolveAppFileTarget(filepath.Join(filepath.Dir(base), "secrets.yml"))
+		if err != nil {
+			return fmt.Errorf("resolve secrets file: %w", err)
+		}
+	}
+	if base == "" || secretPath == "" {
 		return fmt.Errorf("configuration path is unavailable")
 	}
-	secretPath := filepath.Join(filepath.Dir(base), "secrets.yml")
 	secrets := SecretsConfig{}
 	data, err := os.ReadFile(secretPath)
 	if err == nil {
@@ -3266,7 +3295,10 @@ func ImportStartupDNSCredentials(cfg *ServerConfig, path string, imported map[st
 	if err != nil || len(key) != 32 {
 		return nil, fmt.Errorf("DNS credential encryption key is unavailable")
 	}
-	secretPath := filepath.Join(filepath.Dir(path), "secrets.yml")
+	secretPath, err := projectpaths.ResolveAppFileTarget(filepath.Join(filepath.Dir(path), "secrets.yml"))
+	if err != nil {
+		return nil, fmt.Errorf("resolve secrets file: %w", err)
+	}
 	secrets, err := loadSecrets(secretPath)
 	if err != nil || secrets.Unavailable {
 		return nil, fmt.Errorf("secrets.yml is unavailable for DNS credential import")
