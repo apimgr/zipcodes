@@ -1301,14 +1301,10 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 			if !pgpReady {
 				return nil
 			}
-			key, readErr := os.ReadFile(filepath.Join(*configDir, "security", "pgp.pub.asc"))
-			if readErr != nil {
-				return nil
-			}
-			return key
+			return readResolvedProjectPGPPublicKey(pgpSecurityDir)
 		},
 		PGPLock: func() (func(), error) {
-			return projectsecurity.LockProjectPGP(filepath.Join(*configDir, "security"))
+			return lockResolvedProjectPGP(pgpSecurityDir)
 		},
 		FQDN: staticFQDN(), AppName: cfg.Server.Branding.Title, AppVersion: runConfig.Version, Commit: runConfig.CommitID,
 		PublicAbuseEmail: PublicAbuseEmail(cfg), Captcha: captchaVerifier, IssueCaptcha: captchaIssuer,

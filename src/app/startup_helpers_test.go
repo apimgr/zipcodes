@@ -18,7 +18,6 @@ import (
 	"github.com/apimgr/zipcodes/src/logging"
 	"github.com/apimgr/zipcodes/src/paths"
 	"github.com/apimgr/zipcodes/src/scheduler"
-	projectsecurity "github.com/apimgr/zipcodes/src/security"
 	updatepkg "github.com/apimgr/zipcodes/src/update"
 )
 
@@ -233,6 +232,13 @@ func TestRuntimePGPSecurityDirectoryStaysPinnedAfterSymlinkRetarget(t *testing.T
 			t.Fatal(err)
 		}
 	}
+	firstPublicKey := []byte("first startup key")
+	if err := os.WriteFile(filepath.Join(firstTarget, "pgp.pub.asc"), firstPublicKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(secondTarget, "pgp.pub.asc"), []byte("retargeted key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(firstTarget, link); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
@@ -246,7 +252,10 @@ func TestRuntimePGPSecurityDirectoryStaysPinnedAfterSymlinkRetarget(t *testing.T
 	if err := os.Symlink(secondTarget, link); err != nil {
 		t.Fatal(err)
 	}
-	release, err := projectsecurity.LockProjectPGP(resolved)
+	if key := readResolvedProjectPGPPublicKey(resolved); !bytes.Equal(key, firstPublicKey) {
+		t.Fatalf("contact PGP public key followed the retargeted security directory: got %q, want startup target key %q", key, firstPublicKey)
+	}
+	release, err := lockResolvedProjectPGP(resolved)
 	if err != nil {
 		t.Fatal(err)
 	}

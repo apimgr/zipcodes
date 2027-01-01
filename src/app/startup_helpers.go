@@ -76,6 +76,18 @@ func resolveProjectPGPSecurityDir(configDir string) (string, error) {
 	return resolveRuntimeAppDirectory(filepath.Join(configDir, "security"))
 }
 
+func readResolvedProjectPGPPublicKey(securityDir string) []byte {
+	key, err := os.ReadFile(filepath.Join(securityDir, "pgp.pub.asc"))
+	if err != nil {
+		return nil
+	}
+	return key
+}
+
+func lockResolvedProjectPGP(securityDir string) (func(), error) {
+	return projectsecurity.LockProjectPGP(securityDir)
+}
+
 func ensureOptionalRuntimeDirectory(path, feature string, createdDirectories *[]string, logf func(string, ...any)) bool {
 	created, err := paths.EnsureDirWithCreated(path)
 	if err != nil {
