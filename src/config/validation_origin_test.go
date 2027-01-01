@@ -44,6 +44,36 @@ func TestSemanticValidationWarningIncludesSourceLocation(t *testing.T) {
 	}
 }
 
+func TestInvalidEmailEventWarningIncludesListItemSource(t *testing.T) {
+	directory := t.TempDir()
+	serverPath := filepath.Join(directory, "server.yml")
+	contents := "notify:\n  email:\n    events:\n      - security_alert\n      - invalid-event\n"
+	writeConfigTestFile(t, serverPath, contents)
+	var output bytes.Buffer
+	previousWriter := log.Writer()
+	previousFlags := log.Flags()
+	previousPrefix := log.Prefix()
+	log.SetOutput(&output)
+	log.SetFlags(0)
+	log.SetPrefix("")
+	t.Cleanup(func() {
+		log.SetOutput(previousWriter)
+		log.SetFlags(previousFlags)
+		log.SetPrefix(previousPrefix)
+	})
+
+	cfg, err := LoadFile(serverPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Server.Notifications.Email.Events) != 1 || cfg.Server.Notifications.Email.Events[0] != "security_alert" {
+		t.Fatalf("invalid event was not skipped while preserving valid entries: %#v", cfg.Server.Notifications.Email.Events)
+	}
+	if warning := output.String(); !strings.Contains(warning, `server.yml:7: "notify.email.events[1]"`) {
+		t.Fatalf("invalid email event warning lacks its exact source location: %s", warning)
+	}
+}
+
 func TestAllowlistEntryWithNonTextDescriptionUsesEmptyDefaultWithSourceWarning(t *testing.T) {
 	directory := t.TempDir()
 	serverPath := filepath.Join(directory, "server.yml")

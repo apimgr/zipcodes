@@ -1025,10 +1025,7 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 			return readErr
 		}
 		notificationReady := func() bool {
-			if !cfg.Server.Maintenance.Notify.OnExit || ResolveContactEmail(cfg, "admin") == "" {
-				return false
-			}
-			return ReloadNotifications(notificationManager, cfg, *configDir).Enabled
+			return maintenanceRecoveredEmailReady(cfg, ReloadNotifications(notificationManager, cfg, *configDir).Enabled, ResolveContactEmail(cfg, "admin") != "")
 		}
 		return completeMaintenanceRecovery(*dataDir, marker, cause, time.Now().UTC(), notificationReady, sendMaintenanceRecoveredEmail)
 	}
@@ -1292,23 +1289,19 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	srv := server.NewWithPaths(db, cfg, *address, *port, runConfig.Version, runConfig.BuildDate, runConfig.CommitID, runConfig.ZipcodeData, *dataDir, *configDir, assetsDir)
 	srv.SetWellKnownChallengeHandler(sslManager.GetHTTPHandler(http.NotFoundHandler()))
 	maintenanceRecoveryNotificationReady := func() bool {
-		if !cfg.Server.Maintenance.Notify.OnExit || ResolveContactEmail(cfg, "admin") == "" {
-			return false
-		}
-		return ReloadNotifications(notificationManager, cfg, *configDir).Enabled
+		return maintenanceRecoveredEmailReady(cfg, ReloadNotifications(notificationManager, cfg, *configDir).Enabled, ResolveContactEmail(cfg, "admin") != "")
 	}
 	startRuntimeDatabaseRecovery(ctx, cfg, db, srv, *dataDir, notifyStartupMaintenance, maintenanceRecoveryNotificationReady, sendMaintenanceRecoveredEmail)
 	srv.SetAbuseAlertHandler(func(address, details string) {
 		current := config.Get()
 		if strings.HasPrefix(details, "IP blocked:") {
-			SendOperatorNotification(notificationManager, current, "security_alert", map[string]string{"event": "Request flood detected (IP blocked)", "ip": address, "details": strings.TrimSpace(strings.TrimPrefix(details, "IP blocked:"))}, 5*time.Second)
+			SendOperatorNotification(notificationManager, current, "security_alert", map[string]string{"event": "Abuse Detection", "ip": address, "details": strings.TrimSpace(strings.TrimPrefix(details, "IP blocked:"))}, 5*time.Second)
 			return
 		}
-		event := "Request flood detected"
-		if strings.HasPrefix(details, "token-scoped API abuse") {
-			event = "Token-scoped API abuse detected"
-		}
-		SendOperatorNotification(notificationManager, current, "security_alert", map[string]string{"event": event, "ip": address, "details": details}, 5*time.Second)
+		SendOperatorNotification(notificationManager, current, "security_alert", map[string]string{"event": "Abuse Detection", "ip": address, "details": details}, 5*time.Second)
+	})
+	srv.SetIPBlockAlertHandler(func(address, reason string) {
+		SendOperatorNotification(notificationManager, config.Get(), "security_alert", map[string]string{"event": "IP blocked", "ip": address, "details": reason}, 5*time.Second)
 	})
 	srv.SetDebug(mode.IsDebugEnabled())
 	srv.SetDataDir(*dataDir)
@@ -2285,9 +2278,7 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	if err := db.RecordAuditEvent("server", "server.started", "", "server", runConfig.Version, map[string]any{"version": runConfig.Version, "mode": mode.GetAppModeString()}, true); err != nil {
 		log.Printf("WARN could not record server start audit event: %v", err)
 	}
-	if cfg.Server.Notifications.Email.Events.Startup {
-		SendOperatorNotification(notificationManager, cfg, "startup", map[string]string{"version": runConfig.Version, "mode": mode.GetAppModeString(), "hostname": notificationHostname(os.Hostname)}, 5*time.Second)
-	}
+	SendOperatorNotification(notificationManager, cfg, "startup", map[string]string{"version": runConfig.Version, "mode": mode.GetAppModeString(), "hostname": notificationHostname(os.Hostname)}, 5*time.Second)
 	restartForUpdate, runErr := RunProcess(ctx, ProcessConfig{
 		Restart: updateRestart,
 		Reload:  serverReload,
@@ -2370,18 +2361,12 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 					log.Printf("Server listener close failed: %v", err)
 				}
 			}
-			if cfg.Server.Notifications.Email.Events.Shutdown {
-				reason := "signal"
-				if restart {
-					reason = "update restart"
-				}
-				SendOperatorNotification(notificationManager, cfg, "shutdown", map[string]string{"version": runConfig.Version, "mode": mode.GetAppModeString(), "hostname": notificationHostname(os.Hostname), "reason": reason}, 5*time.Second)
-			}
-			log.Println("Server stopped")
 			reason := "signal"
 			if restart {
 				reason = "update restart"
 			}
+			SendOperatorNotification(notificationManager, cfg, "shutdown", map[string]string{"version": runConfig.Version, "mode": mode.GetAppModeString(), "hostname": notificationHostname(os.Hostname), "reason": reason}, 5*time.Second)
+			log.Println("Server stopped")
 			if err := db.RecordAuditEvent("server", "server.stopped", "", "server", runConfig.Version, map[string]any{"reason": reason, "uptime_seconds": int64(time.Since(runtimeStartedAt).Seconds())}, true); err != nil {
 				log.Printf("WARN could not record server stop audit event: %v", err)
 			}

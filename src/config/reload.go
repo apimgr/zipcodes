@@ -289,6 +289,7 @@ func (manager *ConfigReloadManager) loadMerged() (*ServerConfig, error) {
 			manager.lastGood[path] = append([]byte(nil), data...)
 		}
 		if parseErr == nil {
+			normalizeEmailEventsSource(fileValues, path)
 			mergeConfigMap(values, fileValues, defaultValues)
 		}
 	}

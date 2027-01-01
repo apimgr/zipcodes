@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -123,16 +124,10 @@ func containsFilesystemPath(message string) bool {
 	return len(message) > 1 && ((message[0] >= 'A' && message[0] <= 'Z') || (message[0] >= 'a' && message[0] <= 'z')) && message[1] == ':'
 }
 
-func updateNotificationTemplate(events config.EmailEventsConfig, name string) (string, bool) {
+func updateNotificationTemplate(events []string, name string) (string, bool) {
 	switch name {
-	case "update_available":
-		return name, events.UpdateAvailable
-	case "update_installed":
-		return name, events.UpdateInstalled
-	case "update_failed":
-		return name, events.UpdateFailed
-	case "update_staged":
-		return name, events.UpdateStaged
+	case "update_available", "update_installed", "update_failed", "update_staged":
+		return name, slices.Contains(events, name)
 	default:
 		return "", false
 	}

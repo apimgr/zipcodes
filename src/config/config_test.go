@@ -566,6 +566,86 @@ func TestLoadFilePreservesExplicitScheduleMatchingPreviousDefault(t *testing.T) 
 	}
 }
 
+func TestCanonicalEmailEventListUsesSpecNames(t *testing.T) {
+	cfg := DefaultConfig()
+	if err := yaml.Unmarshal([]byte(`notify:
+  email:
+    events: [backup_failed, ip_blocked]
+`), cfg); err != nil {
+		t.Fatalf("unmarshal canonical email event list: %v", err)
+	}
+	want := []string{"backup_failed", "ip_blocked"}
+	if !reflect.DeepEqual(cfg.Server.Notifications.Email.Events, want) {
+		t.Fatalf("email event list = %#v, want %#v", cfg.Server.Notifications.Email.Events, want)
+	}
+}
+
+func TestEmailEventListDefaultsMatchSpec(t *testing.T) {
+	want := []string{
+		"backup_failed", "ssl_expiring", "ssl_renewal_failed", "security_alert",
+		"scheduler_error", "update_installed", "update_failed", "update_staged",
+		"maintenance_entered", "maintenance_recovered",
+	}
+	if got := DefaultConfig().Server.Notifications.Email.Events; !reflect.DeepEqual(got, want) {
+		t.Fatalf("default email event list = %#v, want %#v", got, want)
+	}
+}
+
+func TestEmptyOrInvalidEmailEventListUsesLowerPrecedence(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		value string
+	}{
+		{name: "empty list is missing", value: "[]"},
+		{name: "all invalid entries are missing", value: "[retired_event]"},
+		{name: "wrong container type is missing", value: "retired_event"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			directory := t.TempDir()
+			serverPath := filepath.Join(directory, "server.yml")
+			writeConfigTestFile(t, serverPath, "notify:\n  email:\n    events: [security_alert]\n")
+			dropInDir := filepath.Join(directory, "server.d")
+			if err := os.MkdirAll(dropInDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeConfigTestFile(t, filepath.Join(dropInDir, "notifications.yml"), "notify:\n  email:\n    events: "+test.value+"\n")
+			cfg, err := LoadFile(serverPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"security_alert"}; !reflect.DeepEqual(cfg.Server.Notifications.Email.Events, want) {
+				t.Fatalf("effective email event list = %#v, want lower-precedence list %#v", cfg.Server.Notifications.Email.Events, want)
+			}
+		})
+	}
+}
+
+func TestEmptyEmailEventListUsesBuiltInDefault(t *testing.T) {
+	directory := t.TempDir()
+	serverPath := filepath.Join(directory, "server.yml")
+	writeConfigTestFile(t, serverPath, "notify:\n  email:\n    events: []\n")
+	cfg, err := LoadFile(serverPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := DefaultConfig().Server.Notifications.Email.Events; !reflect.DeepEqual(cfg.Server.Notifications.Email.Events, want) {
+		t.Fatalf("empty email event list = %#v, want built-in default %#v", cfg.Server.Notifications.Email.Events, want)
+	}
+}
+
+func TestRetiredEmailEventMapIsNotMigrated(t *testing.T) {
+	directory := t.TempDir()
+	serverPath := filepath.Join(directory, "server.yml")
+	writeConfigTestFile(t, serverPath, "notify:\n  email:\n    events:\n      security_alert: false\n      backup_failed: true\n")
+	cfg, err := LoadFile(serverPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := DefaultConfig().Server.Notifications.Email.Events; !reflect.DeepEqual(cfg.Server.Notifications.Email.Events, want) {
+		t.Fatalf("retired email event map was migrated: got %#v, want current default %#v", cfg.Server.Notifications.Email.Events, want)
+	}
+}
+
 func TestCanonicalNotifyKeysBridgeToRuntime(t *testing.T) {
 	cfg := DefaultConfig()
 	if err := yaml.Unmarshal([]byte(`notify:
@@ -583,9 +663,7 @@ func TestCanonicalNotifyKeysBridgeToRuntime(t *testing.T) {
       name: ZIPCODES
       address: mail@example.test
     reply_to: reply@example.test
-    events:
-      security_alert: false
-      backup_failed: true
+    events: [security_alert, backup_failed]
   database_error:
     enabled: false
     failures: 5
@@ -601,7 +679,7 @@ func TestCanonicalNotifyKeysBridgeToRuntime(t *testing.T) {
 	if notifications.WebUI.Position != "bottom-left" || notifications.Email.SMTP.Host != "mail.example.test" || notifications.Email.SMTP.Port != 2525 || notifications.Email.SMTP.Username != "relay-user" || notifications.Email.SMTP.TLS != "starttls" || notifications.Email.From.Name != "ZIPCODES" || notifications.Email.From.Email != "mail@example.test" || notifications.Email.ReplyTo != "reply@example.test" {
 		t.Fatalf("canonical notify settings were not bridged to runtime: %#v", notifications)
 	}
-	if notifications.Email.Events.SecurityAlert || !notifications.Email.Events.BackupFailed || notifications.DatabaseError.Enabled || notifications.DiskLow.ThresholdPercent != 90 {
+	if !reflect.DeepEqual(notifications.Email.Events, []string{"security_alert", "backup_failed"}) || notifications.DatabaseError.Enabled || notifications.DiskLow.ThresholdPercent != 90 {
 		t.Fatalf("canonical notify switches were not bridged to runtime: %#v", notifications)
 	}
 	encoded, err := yaml.Marshal(cfg)
@@ -620,9 +698,9 @@ func TestCanonicalNotifyKeysBridgeToRuntime(t *testing.T) {
 	email, _ := notify["email"].(map[string]any)
 	smtp, _ := email["smtp"].(map[string]any)
 	from, _ := email["from"].(map[string]any)
-	events, _ := email["events"].(map[string]any)
+	events, _ := email["events"].([]any)
 	tls, _ := smtp["tls"].(map[string]any)
-	if smtp["host"] != "mail.example.test" || smtp["port"] != 2525 || smtp["user"] != "relay-user" || tls["mode"] != "starttls" || from["address"] != "mail@example.test" || events["security_alert"] != false {
+	if smtp["host"] != "mail.example.test" || smtp["port"] != 2525 || smtp["user"] != "relay-user" || tls["mode"] != "starttls" || from["address"] != "mail@example.test" || !reflect.DeepEqual(events, []any{"security_alert", "backup_failed"}) {
 		t.Fatalf("nested notify keys were not serialized: %#v", email)
 	}
 	for _, flattened := range []string{"smtp_host", "smtp_port", "username", "email", "events_security_alert"} {

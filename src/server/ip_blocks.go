@@ -123,6 +123,22 @@ func auditIPPolicyChanges(db *database.DB, previous, next config.SecurityConfig)
 	auditEntries(previous.BlockedIPs, next.BlockedIPs, "security.ip_blocked", "security.ip_unblocked", "ip")
 }
 
+func addedPermanentIPBlocks(previous, next []config.AllowlistEntry) []config.AllowlistEntry {
+	existing := make(map[string]struct{}, len(previous))
+	for _, entry := range previous {
+		existing[entry.CIDR] = struct{}{}
+	}
+	added := make([]config.AllowlistEntry, 0)
+	for _, entry := range next {
+		if _, found := existing[entry.CIDR]; found {
+			continue
+		}
+		existing[entry.CIDR] = struct{}{}
+		added = append(added, entry)
+	}
+	return added
+}
+
 func releaseAllowlistedTemporaryIPBlocks(db *database.DB, cfg *config.ServerConfig) {
 	if db == nil || cfg == nil {
 		return

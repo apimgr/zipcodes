@@ -1143,7 +1143,7 @@ func registerBackupTask(taskScheduler *scheduler.Scheduler, db *database.DB, cfg
 		if err := db.SaveScheduledTaskWithScheduleContext(ctx, name, schedule, next(finished), current.Server.Scheduler.Tasks[name].Enabled); err != nil {
 			logSchedulerf("WARN could not persist %s schedule: %v", name, err)
 		}
-		if taskErr == nil && current.Server.Notifications.Email.Events.BackupComplete {
+		if taskErr == nil {
 			filename := name
 			size := "unknown"
 			if latest, lookupErr := backup.LatestFullPath(backupDirectorySet(dataDir, backupDir), paths.ProjectName); lookupErr == nil && latest != "" {

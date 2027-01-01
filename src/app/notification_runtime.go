@@ -38,14 +38,13 @@ func schedulerFailureNotification(taskName string, cfg *config.ServerConfig) str
 	if cfg == nil || taskName == "database_check" || taskName == "disk_check" {
 		return ""
 	}
-	events := cfg.Server.Notifications.Email.Events
-	if taskName == "ssl_renewal" && events.SSLRenewalFailed {
+	if taskName == "ssl_renewal" && emailEventListed(cfg, "ssl_renewal_failed") {
 		return "ssl_renewal_failed"
 	}
-	if strings.HasPrefix(taskName, "backup_") && events.BackupFailed {
+	if strings.HasPrefix(taskName, "backup_") && emailEventListed(cfg, "backup_failed") {
 		return "backup_failed"
 	}
-	if !events.SchedulerError {
+	if !emailEventListed(cfg, "scheduler_error") {
 		return ""
 	}
 	return "scheduler_error"
@@ -549,13 +548,35 @@ func emailEventEnabled(cfg *config.ServerConfig, templateName string, values map
 	}
 	switch templateName {
 	case "security_alert":
-		if strings.EqualFold(strings.TrimSpace(values["event"]), "IP blocked") {
-			return cfg.Server.Notifications.Email.Events.IPBlocked
+		event := strings.TrimSpace(values["event"])
+		if strings.EqualFold(event, "Abuse Detection") {
+			return true
 		}
-		return cfg.Server.Notifications.Email.Events.SecurityAlert
+		if strings.EqualFold(event, "IP blocked") {
+			return emailEventListed(cfg, "ip_blocked")
+		}
+		return emailEventListed(cfg, "security_alert")
+	case "startup", "shutdown", "backup_complete", "backup_failed", "ssl_expiring", "ssl_renewed", "ssl_renewal_failed", "scheduler_error", "update_available", "update_installed", "update_failed", "update_staged", "maintenance_entered", "maintenance_recovered":
+		return emailEventListed(cfg, templateName)
 	default:
 		return true
 	}
+}
+
+func emailEventListed(cfg *config.ServerConfig, event string) bool {
+	if cfg == nil {
+		return false
+	}
+	for _, listed := range cfg.Server.Notifications.Email.Events {
+		if listed == event {
+			return true
+		}
+	}
+	return false
+}
+
+func maintenanceRecoveredEmailReady(cfg *config.ServerConfig, emailEnabled, recipientAvailable bool) bool {
+	return cfg != nil && cfg.Server.Maintenance.Notify.OnExit && emailEnabled && recipientAvailable && emailEventListed(cfg, "maintenance_recovered")
 }
 
 type emailTestOptions struct {

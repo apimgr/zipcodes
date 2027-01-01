@@ -1020,7 +1020,7 @@ type EmailNotificationConfig struct {
 	SMTP    SMTPConfig        `yaml:"smtp"`
 	From    EmailSenderConfig `yaml:"from"`
 	ReplyTo string            `yaml:"reply_to"`
-	Events  EmailEventsConfig `yaml:"events"`
+	Events  []string          `yaml:"events"`
 }
 
 type SMTPConfig struct {
@@ -1065,23 +1065,6 @@ func (cfg SMTPConfig) MarshalYAML() (any, error) {
 type EmailSenderConfig struct {
 	Name  string `yaml:"name"`
 	Email string `yaml:"address"`
-}
-
-type EmailEventsConfig struct {
-	Startup          bool `yaml:"startup"`
-	Shutdown         bool `yaml:"shutdown"`
-	BackupComplete   bool `yaml:"backup_complete"`
-	BackupFailed     bool `yaml:"backup_failed"`
-	SSLExpiring      bool `yaml:"ssl_expiring"`
-	SSLRenewed       bool `yaml:"ssl_renewed"`
-	SSLRenewalFailed bool `yaml:"ssl_renewal_failed"`
-	SecurityAlert    bool `yaml:"security_alert"`
-	IPBlocked        bool `yaml:"ip_blocked"`
-	SchedulerError   bool `yaml:"scheduler_error"`
-	UpdateAvailable  bool `yaml:"update_available"`
-	UpdateInstalled  bool `yaml:"update_installed"`
-	UpdateFailed     bool `yaml:"update_failed"`
-	UpdateStaged     bool `yaml:"update_staged"`
 }
 
 type NotifyConfig struct {
@@ -1520,7 +1503,7 @@ func DefaultConfig() *ServerConfig {
 			},
 			CORS:          CORSConfig{AllowedOrigins: []string{"*"}, AllowCredentials: false, MaxAge: 86400},
 			SSL:           SSLConfig{LetsEncrypt: LetsEncryptConfig{Domains: []string{}}},
-			Notifications: ServerNotificationsConfig{WebUI: WebUINotificationConfig{Position: "top-right", Duration: 3, WarningDuration: 5}, Email: EmailNotificationConfig{SMTP: SMTPConfig{Port: 587, TLS: "auto"}, Events: EmailEventsConfig{BackupFailed: true, SSLExpiring: true, SSLRenewalFailed: true, SecurityAlert: true, IPBlocked: false, SchedulerError: true, UpdateInstalled: true, UpdateFailed: true, UpdateStaged: true}}, DatabaseError: DatabaseErrorNotificationConfig{Enabled: true, Failures: 3, Repeat: "24h"}, DiskLow: DiskLowNotificationConfig{Enabled: true, ThresholdPercent: 85, Repeat: "24h"}},
+			Notifications: ServerNotificationsConfig{WebUI: WebUINotificationConfig{Position: "top-right", Duration: 3, WarningDuration: 5}, Email: EmailNotificationConfig{SMTP: SMTPConfig{Port: 587, TLS: "auto"}, Events: []string{"backup_failed", "ssl_expiring", "ssl_renewal_failed", "security_alert", "scheduler_error", "update_installed", "update_failed", "update_staged", "maintenance_entered", "maintenance_recovered"}}, DatabaseError: DatabaseErrorNotificationConfig{Enabled: true, Failures: 3, Repeat: "24h"}, DiskLow: DiskLowNotificationConfig{Enabled: true, ThresholdPercent: 85, Repeat: "24h"}},
 			Restore:       RestoreConfig{MaxArchiveSize: "20GB", MaxExpandedSize: "50GB", MaxFiles: 1000000, MaxPathLength: 4096},
 			Scheduler: SchedulerConfig{Timezone: "America/New_York", CatchUpWindow: "1h", Tasks: map[string]ScheduledTaskConfig{
 				"backup_daily":        {Enabled: true, Schedule: "0 2 * * *"},
@@ -1772,6 +1755,7 @@ func LoadFileAtResolvedPaths(path, secretsPath string) (*ServerConfig, error) {
 			log.Printf("Warning: ignoring invalid config file %s", filepath.Base(path))
 			configParsed = false
 		} else {
+			normalizeEmailEventsSource(mainValues, path)
 			mergeConfigMap(values, mainValues, defaultValues)
 		}
 	}
@@ -3142,6 +3126,9 @@ func mergeDropInConfigWithFileChmod(values, defaults map[string]any, directory s
 			log.Printf("Warning: ignoring invalid config drop-in %s", name)
 			continue
 		}
+		if reportDuplicates {
+			normalizeEmailEventsSource(dropIn, resolved)
+		}
 		mergeConfigMap(values, dropIn, defaults)
 		log.Printf("Loaded config drop-in: %s", name)
 	}
@@ -3169,6 +3156,60 @@ func mergeConfigMap(destination, source, defaults map[string]any) {
 		}
 		destination[key] = value
 	}
+}
+
+func normalizeEmailEventsSource(source map[string]any, sourcePath string) {
+	notify, ok := source["notify"].(map[string]any)
+	if !ok {
+		return
+	}
+	email, ok := notify["email"].(map[string]any)
+	if !ok {
+		return
+	}
+	rawEvents, exists := email["events"]
+	if !exists || rawEvents == nil {
+		delete(email, "events")
+		return
+	}
+	events, ok := rawEvents.([]any)
+	if !ok {
+		logConfigValidationWarningAtPathWithSources(
+			[]string{"notify", "email", "events"}, []string{sourcePath},
+			"Warning: invalid notify.email.events; lower-precedence value applies",
+		)
+		delete(email, "events")
+		return
+	}
+	if len(events) == 0 {
+		delete(email, "events")
+		return
+	}
+	validNames := map[string]struct{}{
+		"startup": {}, "shutdown": {},
+		"backup_complete": {}, "backup_failed": {},
+		"ssl_expiring": {}, "ssl_renewed": {}, "ssl_renewal_failed": {},
+		"security_alert": {}, "scheduler_error": {}, "ip_blocked": {},
+		"update_available": {}, "update_installed": {}, "update_failed": {}, "update_staged": {},
+		"maintenance_entered": {}, "maintenance_recovered": {},
+	}
+	valid := make([]any, 0, len(events))
+	for index, value := range events {
+		name, isString := value.(string)
+		if _, found := validNames[name]; !isString || !found {
+			logConfigValidationWarningAtPathWithSources(
+				[]string{"notify", "email", "events", configPathIndex(index)}, []string{sourcePath},
+				"Warning: invalid notify.email.events[%d]; ignoring", index,
+			)
+			continue
+		}
+		valid = append(valid, name)
+	}
+	if len(valid) == 0 {
+		delete(email, "events")
+		return
+	}
+	email["events"] = valid
 }
 
 func cloneYAMLMap(source map[string]any) map[string]any {
@@ -3918,6 +3959,7 @@ func validateConfig(cfg *ServerConfig) {
 	validateLocalizedBrandingText(&cfg.Server.Branding.Tagline, defaults.Server.Branding.Tagline, "tagline", cfg.Server.I18N.AvailableLanguages)
 	validateLocalizedBrandingText(&cfg.Server.Branding.Description, defaults.Server.Branding.Description, "description", cfg.Server.I18N.AvailableLanguages)
 	validateWebUINotifications(&cfg.Server.Notifications.WebUI, defaults.Server.Notifications.WebUI)
+	validateEmailEvents(&cfg.Server.Notifications.Email.Events, defaults.Server.Notifications.Email.Events)
 	if invalidField := normalizeAnalyticsTracking(&cfg.Server.Tracking); invalidField != "" {
 		logConfigValidationWarningAtPath([]string{"server", "tracking", invalidField}, "Warning: invalid analytics tracking configuration; disabling tracking")
 	}
@@ -4425,6 +4467,33 @@ func validateWebUINotifications(settings *WebUINotificationConfig, defaults WebU
 		logConfigValidationWarning("Warning: invalid notify.webui.warning_duration; using %d", defaults.WarningDuration)
 		settings.WarningDuration = defaults.WarningDuration
 	}
+}
+
+func validateEmailEvents(events *[]string, defaults []string) {
+	if *events == nil {
+		*events = append([]string(nil), defaults...)
+		return
+	}
+	validNames := map[string]struct{}{
+		"startup": {}, "shutdown": {},
+		"backup_complete": {}, "backup_failed": {},
+		"ssl_expiring": {}, "ssl_renewed": {}, "ssl_renewal_failed": {},
+		"security_alert": {}, "scheduler_error": {}, "ip_blocked": {},
+		"update_available": {}, "update_installed": {}, "update_failed": {}, "update_staged": {},
+		"maintenance_entered": {}, "maintenance_recovered": {},
+	}
+	valid := make([]string, 0, len(*events))
+	for index, name := range *events {
+		if _, ok := validNames[name]; !ok {
+			logConfigValidationWarningAtPath(
+				[]string{"notify", "email", "events", configPathIndexPrefix + strconv.Itoa(index)},
+				"Warning: invalid notify.email.events[%d]; ignoring", index,
+			)
+			continue
+		}
+		valid = append(valid, name)
+	}
+	*events = valid
 }
 
 func validateLoggingConfig(logs, defaults *LoggingConfig) {

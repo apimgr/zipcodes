@@ -243,24 +243,38 @@ func TestNotificationFallbackAndInvalidEmailTestCommand(t *testing.T) {
 
 func TestSecurityAlertEmailUsesPerEventPreferences(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Server.Notifications.Email.Events.SecurityAlert = false
-	cfg.Server.Notifications.Email.Events.IPBlocked = false
+	cfg.Server.Notifications.Email.Events = nil
 	if emailEventEnabled(cfg, "security_alert", map[string]string{"event": "Request flood detected"}) {
 		t.Fatal("security alert email remained enabled when its event preference was disabled")
 	}
 	if emailEventEnabled(cfg, "security_alert", map[string]string{"event": "IP blocked"}) {
 		t.Fatal("IP-block email was enabled by the general security-alert preference")
 	}
-	cfg.Server.Notifications.Email.Events.IPBlocked = true
+	cfg.Server.Notifications.Email.Events = []string{"ip_blocked"}
 	if !emailEventEnabled(cfg, "security_alert", map[string]string{"event": "IP blocked"}) {
 		t.Fatal("IP-block email remained disabled after its opt-in preference was enabled")
 	}
-	cfg.Server.Notifications.Email.Events.SecurityAlert = true
+	cfg.Server.Notifications.Email.Events = []string{"security_alert"}
 	if !emailEventEnabled(cfg, "security_alert", map[string]string{"event": "Request flood detected"}) {
 		t.Fatal("security alert email remained disabled after its preference was enabled")
 	}
-	if !emailEventEnabled(cfg, "security_alert", map[string]string{"event": "Request flood detected (IP blocked)"}) {
-		t.Fatal("abuse-detection block email was suppressed by the ordinary IP-block preference")
+	if !emailEventEnabled(cfg, "security_alert", map[string]string{"event": "Abuse Detection"}) {
+		t.Fatal("abuse-detection email was suppressed by the ordinary preference list")
+	}
+}
+
+func TestMaintenanceRecoveryEmailRequiresConfiguredEvent(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.Maintenance.Notify.OnExit = true
+	if !maintenanceRecoveredEmailReady(cfg, true, true) {
+		t.Fatal("default maintenance recovery notification was not eligible")
+	}
+	cfg.Server.Notifications.Email.Events = []string{"maintenance_entered"}
+	if maintenanceRecoveredEmailReady(cfg, true, true) {
+		t.Fatal("maintenance recovery notification was eligible without its configured event")
+	}
+	if maintenanceRecoveredEmailReady(cfg, false, true) || maintenanceRecoveredEmailReady(cfg, true, false) {
+		t.Fatal("maintenance recovery notification was eligible without SMTP or an admin recipient")
 	}
 }
 
@@ -347,7 +361,7 @@ func TestUpdateNotificationQueueAndEventToggles(t *testing.T) {
 		t.Fatalf("queued startup update events = %d, want 1", len(updateNotificationState.pending))
 	}
 	cfg := config.DefaultConfig()
-	cfg.Server.Notifications.Email.Events.UpdateFailed = true
+	cfg.Server.Notifications.Email.Events = append(cfg.Server.Notifications.Email.Events, "update_failed")
 	manager := notification.New(BuildNotificationConfig(cfg, t.TempDir()), NotificationLogAdapter{})
 	ConfigureUpdateNotifications(manager, cfg, t.TempDir())
 	if len(updateNotificationState.pending) != 0 {

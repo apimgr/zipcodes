@@ -36,6 +36,7 @@ func LoadReadOnly(path string) (*ServerConfig, error) {
 		if err != nil {
 			log.Printf("Warning: ignoring invalid config file %s", filepath.Base(path))
 		} else {
+			normalizeEmailEventsSource(mainValues, path)
 			mergeConfigMap(values, mainValues, defaultValues)
 		}
 	}

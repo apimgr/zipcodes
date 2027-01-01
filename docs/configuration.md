@@ -461,20 +461,7 @@ Audit logging is required and has no switch. Rotated logs go to `{log_dir}/old/`
 | `notify.webui.position` | string | `top-right` | No | Toast position |
 | `notify.webui.duration` | number | `3` | No | Success and info toast seconds (0 = manual) |
 | `notify.webui.warning_duration` | number | `5` | No | Warning toast seconds (0 = manual) |
-| `notify.email.events_startup` | boolean | `false` | No | E-mail on startup |
-| `notify.email.events_shutdown` | boolean | `false` | No | E-mail on shutdown |
-| `notify.email.events_backup_complete` | boolean | `false` | No | E-mail on backup complete |
-| `notify.email.events_backup_failed` | boolean | `true` | No | E-mail on backup failed |
-| `notify.email.events_ssl_expiring` | boolean | `true` | No | E-mail on ssl expiring |
-| `notify.email.events_ssl_renewed` | boolean | `false` | No | E-mail on ssl renewed |
-| `notify.email.events_ssl_renewal_failed` | boolean | `true` | No | E-mail on ssl renewal failed |
-| `notify.email.events_security_alert` | boolean | `true` | No | E-mail on security alert |
-| `notify.email.events_scheduler_error` | boolean | `true` | No | E-mail on scheduler error |
-| `notify.email.events_update_available` | boolean | `false` | No | E-mail on update available |
-| `notify.email.events_update_installed` | boolean | `true` | No | E-mail on update installed |
-| `notify.email.events_update_failed` | boolean | `true` | No | E-mail on update failed |
-| `notify.email.events_update_staged` | boolean | `true` | No | E-mail on update staged |
-| `notify.email.events_ip_blocked` | boolean | `false` | No | E-mail on an IP block other than the abuse-detection block, which always emails (through the `security_alert` template) |
+| `notify.email.events` | list | `[backup_failed, ssl_expiring, ssl_renewal_failed, security_alert, scheduler_error, update_installed, update_failed, update_staged, maintenance_entered, maintenance_recovered]` | No | E-mail event names; optional entries include `startup`, `shutdown`, `backup_complete`, `ssl_renewed`, `update_available`, and `ip_blocked`. Empty lists and invalid-only entries use the next lower-precedence list; invalid entries are warned and ignored. Abuse-detection alerts always e-mail; ordinary `security_alert` and other IP-block mail follow this list. Webhook delivery is independent. |
 #### `contact.*`: Contacts
 
 | Key | Type | Default | Restart | Purpose |

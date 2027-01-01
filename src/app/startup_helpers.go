@@ -755,7 +755,7 @@ func registerSSLRenewalTaskWithReset(s *scheduler.Scheduler, manager *sslmanager
 				}
 				expiryDate := certificate.NotAfter.UTC().Format(time.RFC3339)
 				logSchedulerf("WARN ssl.expiring domain=%q expires_in_days=%d expiry_date=%q", domain, days, expiryDate)
-				if email && cfg != nil && cfg.Server.Notifications.Email.Events.SSLExpiring {
+				if email {
 					SendOperatorNotificationContext(ctx, notificationManager, cfg, "ssl_expiring", map[string]string{
 						"certificate_domain": domain,
 						"expires_in":         strconv.Itoa(days),
@@ -778,12 +778,10 @@ func registerSSLRenewalTaskWithReset(s *scheduler.Scheduler, manager *sslmanager
 				domain = domains[0]
 			}
 			logSchedulerf("INFO ssl.renewed domain=%q valid_until=%q", domain, validUntil)
-			if cfg != nil && cfg.Server.Notifications.Email.Events.SSLRenewed {
-				SendOperatorNotificationContext(ctx, notificationManager, cfg, "ssl_renewed", map[string]string{
-					"certificate_domain": domain,
-					"valid_until":        validUntil,
-				}, 5*time.Second)
-			}
+			SendOperatorNotificationContext(ctx, notificationManager, cfg, "ssl_renewed", map[string]string{
+				"certificate_domain": domain,
+				"valid_until":        validUntil,
+			}, 5*time.Second)
 		}
 		finished := time.Now()
 		if db != nil {

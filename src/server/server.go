@@ -109,6 +109,7 @@ type Server struct {
 	contactWorkflow         *ContactWorkflow
 	wellKnownChallenge      http.Handler
 	abuseAlert              func(string, string)
+	ipBlockAlert            func(string, string)
 	blocklists              *blocklist.Manager
 	blocklistChecks         []string
 	taskScheduler           *scheduler.Scheduler
@@ -267,6 +268,22 @@ func (s *Server) SetOwnerTokenCache(store runtimecache.Store) {
 	s.ownerTokenCache = store
 }
 
+// SetIPBlockAlertHandler installs the configured IP-block notification hook.
+func (s *Server) SetIPBlockAlertHandler(handler func(string, string)) {
+	s.configMu.Lock()
+	s.ipBlockAlert = handler
+	s.configMu.Unlock()
+}
+
+func (s *Server) notifyIPBlock(address, reason string) {
+	s.configMu.RLock()
+	handler := s.ipBlockAlert
+	s.configMu.RUnlock()
+	if handler != nil {
+		handler(address, reason)
+	}
+}
+
 // SetAbuseAlertHandler installs the runtime notification delivery hook.
 func (s *Server) SetAbuseAlertHandler(handler func(string, string)) {
 	s.configMu.Lock()
@@ -393,6 +410,9 @@ func (s *Server) ApplyConfig(next *config.ServerConfig) {
 	s.configMu.Unlock()
 	if previous != nil {
 		auditIPPolicyChanges(s.db, previous.Server.Security, next.Server.Security)
+		for _, entry := range addedPermanentIPBlocks(previous.Server.Security.BlockedIPs, next.Server.Security.BlockedIPs) {
+			s.notifyIPBlock(entry.CIDR, entry.Description)
+		}
 	}
 	if allowlistChanged {
 		releaseAllowlistedTemporaryIPBlocks(s.db, next)

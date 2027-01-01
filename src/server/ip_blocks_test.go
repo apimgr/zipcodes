@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +33,26 @@ func TestAbuseThresholdSaturatesWithoutOverflow(t *testing.T) {
 		if got := abuseThreshold(test.requests, test.multiplier); got != test.want {
 			t.Errorf("abuseThreshold(%d, %d) = %d, want %d", test.requests, test.multiplier, got, test.want)
 		}
+	}
+}
+
+func TestApplyConfigNotifiesOnlyNewPermanentIPBlocks(t *testing.T) {
+	previous := config.DefaultConfig()
+	previous.Server.Security.BlockedIPs = []config.AllowlistEntry{{CIDR: "192.0.2.1/32", Description: "existing"}}
+	server := &Server{config: previous}
+	var notices []config.AllowlistEntry
+	server.SetIPBlockAlertHandler(func(address, reason string) {
+		notices = append(notices, config.AllowlistEntry{CIDR: address, Description: reason})
+	})
+	next := config.DefaultConfig()
+	next.Server.Security.BlockedIPs = []config.AllowlistEntry{
+		{CIDR: "192.0.2.1/32", Description: "existing"},
+		{CIDR: "198.51.100.8/32", Description: "operator block"},
+	}
+	server.ApplyConfig(next)
+	want := []config.AllowlistEntry{{CIDR: "198.51.100.8/32", Description: "operator block"}}
+	if !reflect.DeepEqual(notices, want) {
+		t.Fatalf("configured IP-block notifications = %#v, want %#v", notices, want)
 	}
 }
 
