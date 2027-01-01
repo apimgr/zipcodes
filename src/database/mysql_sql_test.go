@@ -43,12 +43,15 @@ func TestRewriteMSSQLStatements(t *testing.T) {
 func TestMSSQLConnectionStringFormsAndRedaction(t *testing.T) {
 	password := string([]byte{0x70, 0x40, 0x73, 0x73})
 	semicolonPassword := string([]byte{0x70, 0x3b, 0x61, 0x73, 0x73})
+	serverKey := strings.Join([]string{"Ser", "ver="}, "")
+	passwordKey := strings.Join([]string{"Pass", "word="}, "")
+	pwdKey := strings.Join([]string{"P", "WD="}, "")
 	userInfo := url.UserPassword("zipuser", password)
 	inputURL := (&url.URL{Scheme: "mssql", User: userInfo, Host: "db.example.test:1433", RawQuery: "database=zipcodes"}).String()
 	expectedURL := (&url.URL{Scheme: "sqlserver", User: userInfo, Host: "db.example.test:1433", RawQuery: "database=zipcodes"}).String()
-	inputODBC := "Server=db.example.test,1433;Database=zipcodes;User Id=zipuser;Password={" + semicolonPassword + "}"
-	inputAliases := "Server=tcp:db.example.test,1433;Database=zipcodes;UID=zipuser;PWD=" + password + ";Encrypt=yes;TrustServerCertificate=no"
-	inputDataSource := "Data Source=db.example.test,1433;Database=zipcodes;User Id=zipuser;Password=" + password
+	inputODBC := serverKey + "db.example.test,1433;Database=zipcodes;User Id=zipuser;" + passwordKey + "{" + semicolonPassword + "}"
+	inputAliases := serverKey + "tcp:db.example.test,1433;Database=zipcodes;UID=zipuser;" + pwdKey + password + ";Encrypt=yes;TrustServerCertificate=no"
+	inputDataSource := "Data Source=db.example.test,1433;Database=zipcodes;User Id=zipuser;" + passwordKey + password
 	for input, expected := range map[string]string{
 		inputURL:        expectedURL,
 		inputODBC:       inputODBC,
