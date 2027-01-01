@@ -38,14 +38,14 @@ func TestAbuseThresholdSaturatesWithoutOverflow(t *testing.T) {
 
 func TestApplyConfigNotifiesOnlyNewPermanentIPBlocks(t *testing.T) {
 	previous := config.DefaultConfig()
-	previous.Server.Security.BlockedIPs = []config.AllowlistEntry{{CIDR: "192.0.2.1/32", Description: "existing"}}
+	previous.Server.Security.IPBlock.Addresses = []config.AllowlistEntry{{CIDR: "192.0.2.1/32", Description: "existing"}}
 	server := &Server{config: previous}
 	var notices []config.AllowlistEntry
 	server.SetIPBlockAlertHandler(func(address, reason string) {
 		notices = append(notices, config.AllowlistEntry{CIDR: address, Description: reason})
 	})
 	next := config.DefaultConfig()
-	next.Server.Security.BlockedIPs = []config.AllowlistEntry{
+	next.Server.Security.IPBlock.Addresses = []config.AllowlistEntry{
 		{CIDR: "192.0.2.1/32", Description: "existing"},
 		{CIDR: "198.51.100.8/32", Description: "operator block"},
 	}
@@ -63,7 +63,7 @@ func TestPermanentIPBlocksYieldToAllowlist(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	cfg := config.DefaultConfig()
-	cfg.Server.Security.BlockedIPs = []config.AllowlistEntry{{CIDR: "192.0.2.0/24", Description: "blocked range"}}
+	cfg.Server.Security.IPBlock.Addresses = []config.AllowlistEntry{{CIDR: "192.0.2.0/24", Description: "blocked range"}}
 	cfg.Server.Security.Allowlist = []config.AllowlistEntry{{CIDR: "192.0.2.44/32"}}
 	srv := &Server{db: db, config: cfg}
 	middleware := srv.ipBlockMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -85,7 +85,7 @@ func TestPermanentIPBlocksYieldToAllowlist(t *testing.T) {
 
 func TestPermanentIPBlockPageUsesRequestLanguage(t *testing.T) {
 	srv, _ := newTestServer(t, func(cfg *config.ServerConfig) {
-		cfg.Server.Security.BlockedIPs = []config.AllowlistEntry{{CIDR: "192.0.2.0/24"}}
+		cfg.Server.Security.IPBlock.Addresses = []config.AllowlistEntry{{CIDR: "192.0.2.0/24"}}
 	})
 	handler := i18n.LanguageContextMiddleware(srv.ipBlockMiddleware(http.NotFoundHandler()))
 	request := httptest.NewRequest(http.MethodGet, "/server/privacy", nil)

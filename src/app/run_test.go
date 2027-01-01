@@ -920,6 +920,13 @@ func TestRunScheduledTaskUsesTheCLIProcessAndSharedDatabase(t *testing.T) {
 	if err != nil || !exists || state.LastStatus != "success" || state.RunCount != 1 {
 		t.Fatalf("manual task state = %+v, exists=%t, err=%v", state, exists, err)
 	}
+	audit, err := os.ReadFile(filepath.Join(root, "logs", "audit.log"))
+	if err != nil {
+		t.Fatalf("read manual task audit log: %v", err)
+	}
+	if strings.Count(string(audit), `"event":"scheduler.task_run"`) != 1 || strings.Contains(string(audit), `"event":"scheduler.task_manual_run"`) || strings.Contains(string(audit), `"event":"scheduler.task_succeeded"`) {
+		t.Fatalf("manual task audit log has unexpected task events: %s", audit)
+	}
 }
 
 func TestRunValidatesItsConfiguration(t *testing.T) {

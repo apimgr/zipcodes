@@ -1199,9 +1199,14 @@ type TorConfig struct {
 
 type SecurityConfig struct {
 	Allowlist  []AllowlistEntry      `yaml:"allowlist"`
-	BlockedIPs []AllowlistEntry      `yaml:"blocked_ips"`
+	IPBlock    IPBlockConfig         `yaml:"ip_block"`
 	Blocklists BlocklistsConfig      `yaml:"blocklists"`
 	Reports    SecurityReportsConfig `yaml:"reports"`
+}
+
+// IPBlockConfig contains permanent IP block entries.
+type IPBlockConfig struct {
+	Addresses []AllowlistEntry `yaml:"addresses"`
 }
 
 type BlocklistsConfig struct {
@@ -1615,7 +1620,7 @@ func DefaultConfig() *ServerConfig {
 					Syslog: RemoteSyslogConfig{Transport: "udp", AppName: "zipcodes", Facility: "user", QueueCapacity: 10000, TLSVerifyPeer: true},
 				},
 			},
-			Security: SecurityConfig{Blocklists: BlocklistsConfig{Enabled: true, AutoUpdate: true, Action: "reject", LogBlocked: true, ExtraSources: []BlocklistSourceConfig{}}, Reports: SecurityReportsConfig{RetentionDays: 365}},
+			Security: SecurityConfig{IPBlock: IPBlockConfig{Addresses: []AllowlistEntry{}}, Blocklists: BlocklistsConfig{Enabled: true, AutoUpdate: true, Action: "reject", LogBlocked: true, ExtraSources: []BlocklistSourceConfig{}}, Reports: SecurityReportsConfig{RetentionDays: 365}},
 		},
 		WebUI: WebUIConfig{Theme: "dark"},
 		WebRobots: WebRobotsConfig{
@@ -2982,14 +2987,31 @@ func normalizeSMTPPort(values map[string]any, sources []string) {
 
 func normalizeSecurityIPPolicyEntries(values map[string]any, sources []string) {
 	security, _ := values["security"].(map[string]any)
-	for _, name := range []string{"allowlist", "blocked_ips"} {
-		entries, ok := security[name].([]any)
-		if !ok {
+	if security == nil {
+		return
+	}
+	type ipPolicyList struct {
+		key     string
+		entries []any
+		set     func([]any)
+	}
+	policies := []ipPolicyList{
+		{key: "security.allowlist", entries: anySlice(security["allowlist"]), set: func(entries []any) { security["allowlist"] = entries }},
+	}
+	ipBlock, _ := security["ip_block"].(map[string]any)
+	if ipBlock != nil {
+		policies = append(policies, ipPolicyList{key: "security.ip_block.addresses", entries: anySlice(ipBlock["addresses"]), set: func(entries []any) { ipBlock["addresses"] = entries }})
+	}
+	for _, policy := range policies {
+		if policy.entries == nil {
 			continue
 		}
+		name := policy.key
+		path := strings.Split(name, ".")
+		entries := policy.entries
 		retained := entries[:0]
 		for index, value := range entries {
-			entryPath := []string{"security", name, configPathIndex(index)}
+			entryPath := append(append([]string(nil), path...), configPathIndex(index))
 			entry, ok := value.(map[string]any)
 			if !ok {
 				logIPPolicyEntryWarning(entryPath, sources, name, "entry")
@@ -3019,8 +3041,13 @@ func normalizeSecurityIPPolicyEntries(values map[string]any, sources []string) {
 			}
 			retained = append(retained, value)
 		}
-		security[name] = retained
+		policy.set(retained)
 	}
+}
+
+func anySlice(value any) []any {
+	entries, _ := value.([]any)
+	return entries
 }
 
 func logIPPolicyEntryWarning(pathParts, sources []string, name, field string) {
@@ -4227,7 +4254,7 @@ func validateConfig(cfg *ServerConfig) {
 		cfg.Server.GeoIP.Presets[name] = normalizeCountryCodes(codes, "geoip.presets."+name)
 	}
 	cfg.Server.Security.Allowlist = validateIPEntries(cfg.Server.Security.Allowlist, "security.allowlist", true)
-	cfg.Server.Security.BlockedIPs = validateIPEntries(cfg.Server.Security.BlockedIPs, "security.blocked_ips", false)
+	cfg.Server.Security.IPBlock.Addresses = validateIPEntries(cfg.Server.Security.IPBlock.Addresses, "security.ip_block.addresses", false)
 	if cfg.Server.Port != "" {
 		ports, err := ParsePortSpec(cfg.Server.Port)
 		if err != nil {

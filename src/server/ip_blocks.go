@@ -72,7 +72,7 @@ func permanentIPBlockReason(cfg *config.ServerConfig, address string) string {
 	if err != nil {
 		return ""
 	}
-	for _, entry := range cfg.Server.Security.BlockedIPs {
+	for _, entry := range cfg.Server.Security.IPBlock.Addresses {
 		prefix, err := netip.ParsePrefix(entry.CIDR)
 		if err == nil && prefix.Masked().Contains(ip.Unmap()) {
 			reason := strings.TrimSpace(entry.Description)
@@ -120,7 +120,7 @@ func auditIPPolicyChanges(db *database.DB, previous, next config.SecurityConfig)
 		}
 	}
 	auditEntries(previous.Allowlist, next.Allowlist, "security.ip_allowlisted", "security.ip_allowlist_removed", "cidr")
-	auditEntries(previous.BlockedIPs, next.BlockedIPs, "security.ip_blocked", "security.ip_unblocked", "ip")
+	auditEntries(previous.IPBlock.Addresses, next.IPBlock.Addresses, "security.ip_blocked", "security.ip_unblocked", "ip")
 }
 
 func addedPermanentIPBlocks(previous, next []config.AllowlistEntry) []config.AllowlistEntry {

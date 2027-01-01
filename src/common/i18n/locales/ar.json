@@ -172,8 +172,8 @@
       "invalid_pager": "يجب أن تكون قيمة output.pager هي auto أو always أو never.",
       "invalid_server_settings": "إعدادات طلب الخادم غير صالحة",
       "invalid_zip": "يجب أن يكون ZIPCODE رمزًا بريديًا أمريكيًا من خمسة أرقام.",
-      "server_required": "عنوان الخادم مطلوب؛ اضبط --server أو ZIPCODES_SERVER_PRIMARY أو DOMAIN أو server.primary.",
-      "headless_setup_required": "لا يوجد خادم متوافق مضبوط. شغّل CLI في طرفية تفاعلية لإعداده أو اضبط server.primary في cli.yml.",
+      "server_required": "عنوان الخادم مطلوب؛ اضبط --server أو ZIPCODES_SERVER_URL أو DOMAIN أو server.url.",
+      "headless_setup_required": "لا يوجد خادم متوافق مضبوط. شغّل CLI في طرفية تفاعلية لإعداده أو اضبط server.url في cli.yml.",
       "interactive_required": "يلزم استخدام طرفية تفاعلية عند عدم توفير أمر أو استعلام بحث.",
       "run_help": "شغّل '{binary} --help' لعرض تعليمات الاستخدام.",
       "zip_command_required": "يلزم أمر ZIPCODE.",
@@ -221,7 +221,7 @@
       "lookup_handler_unavailable": "معالج البحث عن الرموز البريدية في العميل غير متاح.",
       "server_source_invalid": "يجب أن يكون عنوان {source} عنوان HTTP أو HTTPS مطلقًا.",
       "server_source_failed": "لم يعرّف الخادم من {source} نفسه على أنه هذا المشروع.",
-      "server_candidates_failed": "لم يعرّف أي من هذه العناوين نفسه على أنه هذا المشروع: {urls}. اضبط --server أو ZIPCODES_SERVER_PRIMARY أو DOMAIN أو server.primary.",
+      "server_candidates_failed": "لم يعرّف أي من هذه العناوين نفسه على أنه هذا المشروع: {urls}. اضبط --server أو ZIPCODES_SERVER_URL أو DOMAIN أو server.url.",
       "setup_server_not_compatible": "لم يعرّف الخادم المحدد نفسه على أنه هذا المشروع.",
       "owner_token_saved": "تم حفظ رمز المالك في {path}."
     },
@@ -1559,7 +1559,7 @@
       "paragraph": {
         "1": "ابحث عن رمز ZIP باستخدام GET /api/v1/zipcodes/{code}؛ وابحث حسب الرمز أو المدينة أو الولاية عبر النموذج.",
         "2": "استخدم GET /api/v1/zipcodes/nearby?zip=90210&radius=10 للبحث ضمن نطاق محدود، أو أدخل إحداثيي lat وlng.",
-        "3": "تتطلب CLI عنوان --server ما لم تتم تهيئته في ZIPCODES_SERVER_PRIMARY أو cli.yml.",
+        "3": "تتطلب CLI عنوان --server ما لم تتم تهيئته في ZIPCODES_SERVER_URL أو cli.yml.",
         "4": "ابحث حسب المدينة أو الولاية باستخدام GET /api/v1/zipcodes/city/{city} وGET /api/v1/zipcodes/state/{state}.",
         "5": "نزّل مجموعة البيانات باستخدام GET /api/v1/zipcodes.json. استخدم GET /api/v1/zipcodes/stats للإحصاءات وGET /api/v1/zipcodes/random لسجل عشوائي.",
         "6": "مثال: curl -H Accept: application/json {url}.",

@@ -18,7 +18,7 @@ The service worker keeps only eligible public about/help pages as offline fallba
 
 API clients can optionally use anonymous owner credentials to associate activity with an owner. A primary owner token manages linked tokens; linked tokens are for automation and cannot manage tokens. This is credential-based identity only: there are no user accounts, login sessions, or federated identity flows. See [API reference](api.md) and [Security](security.md) for token routes and handling.
 
-The project does not provide identity federation, user accounts, native app association links, or a hosted API address. The CLI server URL is supplied with `--server`, `ZIPCODES_SERVER_PRIMARY`, or `server.primary` in its `cli.yml`.
+The project does not provide identity federation, user accounts, native app association links, or a hosted API address. The CLI server URL is supplied with `--server`, `ZIPCODES_SERVER_URL`, or `server.url` in its `cli.yml`.
 
 ## I2P eepsite
 

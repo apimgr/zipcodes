@@ -33,7 +33,8 @@ func (db *instrumentedSQLDB) replayMirrorJournal(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if err := db.replayMirrorJournalEntry(ctx, entry); err != nil {
+		replayed, err := db.replayMirrorJournalEntry(ctx, entry)
+		if err != nil {
 			return fmt.Errorf("replay mirror journal sequence %d: %w", entry.seq, err)
 		}
 		localTx, err := db.cacheWriteDB.BeginTx(ctx, nil)
@@ -44,9 +45,11 @@ func (db *instrumentedSQLDB) replayMirrorJournal(ctx context.Context) error {
 			_ = localTx.Rollback()
 			return fmt.Errorf("remove committed mirror journal sequence %d: %w", entry.seq, err)
 		}
-		if _, err := localTx.ExecContext(ctx, `UPDATE mirror_control SET replayed_count=replayed_count+1 WHERE id=1`); err != nil {
-			_ = localTx.Rollback()
-			return fmt.Errorf("count replayed mirror sequence %d: %w", entry.seq, err)
+		if replayed {
+			if _, err := localTx.ExecContext(ctx, `UPDATE mirror_control SET replayed_count=replayed_count+1 WHERE id=1`); err != nil {
+				_ = localTx.Rollback()
+				return fmt.Errorf("count replayed mirror sequence %d: %w", entry.seq, err)
+			}
 		}
 		if err := localTx.Commit(); err != nil {
 			return fmt.Errorf("commit local replay accounting for sequence %d: %w", entry.seq, err)
@@ -60,37 +63,37 @@ func (db *instrumentedSQLDB) nextMirrorJournalEntry(ctx context.Context) (mirror
 	return entry, err
 }
 
-func (db *instrumentedSQLDB) replayMirrorJournalEntry(ctx context.Context, entry mirrorJournalEntry) error {
+func (db *instrumentedSQLDB) replayMirrorJournalEntry(ctx context.Context, entry mirrorJournalEntry) (bool, error) {
 	if !remoteCacheTableIncluded(entry.table) || !snapshotIdentifier.MatchString(entry.table) {
-		return fmt.Errorf("journal references an unsupported table")
+		return false, fmt.Errorf("journal references an unsupported table")
 	}
 	var keys []any
 	if err := json.Unmarshal([]byte(entry.rowKey), &keys); err != nil {
-		return fmt.Errorf("decode row key: %w", err)
+		return false, fmt.Errorf("decode row key: %w", err)
 	}
 	cacheTx, err := db.cacheWriteDB.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	schema, err := readCacheTableSchema(ctx, cacheTx, entry.table)
 	_ = cacheTx.Rollback()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if len(keys) != len(schema.primaryKey) || len(keys) == 0 {
-		return fmt.Errorf("journal row key does not match table primary key")
+		return false, fmt.Errorf("journal row key does not match table primary key")
 	}
 	base, err := decodeMirrorRow(entry.baseRow, schema.columns)
 	if err != nil {
-		return fmt.Errorf("decode base row: %w", err)
+		return false, fmt.Errorf("decode base row: %w", err)
 	}
 	updated, err := decodeMirrorRow(entry.rowData, schema.columns)
 	if err != nil {
-		return fmt.Errorf("decode updated row: %w", err)
+		return false, fmt.Errorf("decode updated row: %w", err)
 	}
 	remoteTx, err := db.writeDB.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	committed := false
 	defer func() {
@@ -101,14 +104,14 @@ func (db *instrumentedSQLDB) replayMirrorJournalEntry(ctx context.Context, entry
 	remoteTable := databaseObjectName(entry.table, true)
 	current, exists, err := readMirrorRemoteRow(ctx, remoteTx, remoteTable, schema, keys, db.postgres)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if mirrorRowsEqual(current, exists, updated, entry.op == "delete") {
 		if err := remoteTx.Commit(); err != nil {
-			return err
+			return false, err
 		}
 		committed = true
-		return nil
+		return true, nil
 	}
 	baseMatches := false
 	if entry.op == "insert" {
@@ -120,11 +123,11 @@ func (db *instrumentedSQLDB) replayMirrorJournalEntry(ctx context.Context, entry
 	}
 	if baseMatches {
 		if err := applyMirrorJournalRow(ctx, remoteTx, remoteTable, schema, keys, entry.op, updated, db.postgres); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if err := remoteTx.Commit(); err != nil {
-		return err
+		return false, err
 	}
 	committed = true
 	if !baseMatches {
@@ -138,13 +141,14 @@ func (db *instrumentedSQLDB) replayMirrorJournalEntry(ctx context.Context, entry
 		if db.mirrorConflictAudit == nil {
 			log.Printf("WARN database mirror journal conflict seq=%d table=%s operation=%s", entry.seq, entry.table, entry.op)
 		} else if err := db.mirrorConflictAudit(ctx, entry.table, entry.rowKey, localUpdatedAt, remoteUpdatedAt); err != nil {
-			return fmt.Errorf("record mirror conflict audit event: %w", err)
+			return false, fmt.Errorf("record mirror conflict audit event: %w", err)
 		}
 		if _, err := db.cacheWriteDB.ExecContext(ctx, `UPDATE mirror_control SET conflict_count=conflict_count+1 WHERE id=1`); err != nil {
-			return fmt.Errorf("count mirror conflict: %w", err)
+			return false, fmt.Errorf("count mirror conflict: %w", err)
 		}
+		return false, nil
 	}
-	return nil
+	return true, nil
 }
 
 func decodeMirrorRow(raw sql.NullString, columns []string) (map[string]any, error) {

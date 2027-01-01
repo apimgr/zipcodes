@@ -90,13 +90,14 @@ func TestAllowlistEntryWithNonTextDescriptionUsesEmptyDefaultWithSourceWarning(t
         description: 42
       - cidr: 192.0.2.3
         description: valid last
-    blocked_ips:
-      - cidr: 198.51.100.1
-        description: valid first
-      - cidr: 198.51.100.2
-        description: 42
-      - cidr: 198.51.100.3
-        description: valid last
+    ip_block:
+      addresses:
+        - cidr: 198.51.100.1
+          description: valid first
+        - cidr: 198.51.100.2
+          description: 42
+        - cidr: 198.51.100.3
+          description: valid last
 `)
 	var output bytes.Buffer
 	previousWriter := log.Writer()
@@ -118,14 +119,44 @@ func TestAllowlistEntryWithNonTextDescriptionUsesEmptyDefaultWithSourceWarning(t
 	if len(cfg.Server.Security.Allowlist) != 2 || cfg.Server.Security.Allowlist[0].CIDR != "192.0.2.1/32" || cfg.Server.Security.Allowlist[1].CIDR != "192.0.2.3/32" {
 		t.Fatalf("allowlist did not skip the malformed description and preserve valid neighbors: %#v", cfg.Server.Security.Allowlist)
 	}
-	if len(cfg.Server.Security.BlockedIPs) != 2 || cfg.Server.Security.BlockedIPs[0].CIDR != "198.51.100.1/32" || cfg.Server.Security.BlockedIPs[1].CIDR != "198.51.100.3/32" {
-		t.Fatalf("blocked IP list retained malformed entry or lost valid neighbors: %#v", cfg.Server.Security.BlockedIPs)
+	if len(cfg.Server.Security.IPBlock.Addresses) != 2 || cfg.Server.Security.IPBlock.Addresses[0].CIDR != "198.51.100.1/32" || cfg.Server.Security.IPBlock.Addresses[1].CIDR != "198.51.100.3/32" {
+		t.Fatalf("blocked IP list retained malformed entry or lost valid neighbors: %#v", cfg.Server.Security.IPBlock.Addresses)
 	}
 	warning := output.String()
-	for _, want := range []string{`security.yml:6: "security.allowlist[1].description"`, `security.yml:13: "security.blocked_ips[1].description"`} {
+	for _, want := range []string{`security.yml:6: "security.allowlist[1].description"`, `security.yml:14: "security.ip_block.addresses[1].description"`} {
 		if strings.Count(warning, want) != 1 {
 			t.Errorf("malformed entry warning should identify only its field and source %q: %s", want, warning)
 		}
+	}
+}
+
+func TestPermanentIPBlockUsesCurrentKeyWithoutLegacyMigration(t *testing.T) {
+	directory := t.TempDir()
+	serverPath := filepath.Join(directory, "server.yml")
+	original := []byte("server:\n  spec_version: \"" + SpecVersion + "\"\nsecurity:\n  blocked_ips:\n    - cidr: 192.0.2.1\n  ip_block:\n    addresses:\n      - cidr: 198.51.100.9\n")
+	writeConfigTestFile(t, serverPath, string(original))
+
+	cfg, err := LoadFile(serverPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Server.Security.IPBlock.Addresses) != 1 || cfg.Server.Security.IPBlock.Addresses[0].CIDR != "198.51.100.9/32" {
+		t.Fatalf("current permanent IP block setting = %#v", cfg.Server.Security.IPBlock.Addresses)
+	}
+
+	saved, err := os.ReadFile(serverPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(saved), "blocked_ips") || !strings.Contains(string(saved), "ip_block:") {
+		t.Fatalf("saved config did not remove the obsolete key and keep the current key: %s", saved)
+	}
+	backup, err := os.ReadFile(serverPath + ".bak")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(backup, original) {
+		t.Fatalf("obsolete-key backup = %q, want original config %q", backup, original)
 	}
 }
 
@@ -253,8 +284,9 @@ func TestDynamicSemanticValidationWarningsIncludeSourceLocation(t *testing.T) {
 		"    presets:\n" +
 		"      custom: [USA]\n" +
 		"security:\n" +
-		"    blocked_ips:\n" +
-		"      - cidr: invalid-network\n" +
+		"    ip_block:\n" +
+		"      addresses:\n" +
+		"        - cidr: invalid-network\n" +
 		"seo:\n" +
 		"    meta_tags:\n" +
 		"      Bad-Key: value\n" +
@@ -281,7 +313,7 @@ func TestDynamicSemanticValidationWarningsIncludeSourceLocation(t *testing.T) {
 	cfg.Server.GeoIP.DenyCountries = []string{"USA"}
 	cfg.Server.GeoIP.UnknownBehavior = "invalid"
 	cfg.Server.GeoIP.Presets["custom"] = []string{"USA"}
-	cfg.Server.Security.BlockedIPs = []AllowlistEntry{{CIDR: "invalid-network"}}
+	cfg.Server.Security.IPBlock.Addresses = []AllowlistEntry{{CIDR: "invalid-network"}}
 	cfg.Server.SEO.MetaTags["Bad-Key"] = "value"
 	cfg.Server.SEO.MetaTags["Bad.Key"] = "value"
 	cfg.Server.SEO.MetaTags["Bad/Key"] = "value"
@@ -292,10 +324,10 @@ func TestDynamicSemanticValidationWarningsIncludeSourceLocation(t *testing.T) {
 		`server.yml:4: "geoip.deny_countries[0]"`,
 		`server.yml:5: "geoip.unknown_behavior"`,
 		`server.yml:7: "geoip.presets.custom[0]"`,
-		`server.yml:10: "security.blocked_ips[0].cidr"`,
-		`server.yml:13: "seo.meta_tags.Bad-Key"`,
-		`server.yml:14: "seo.meta_tags.Bad.Key"`,
-		`server.yml:15: "seo.meta_tags.Bad/Key"`,
+		`server.yml:11: "security.ip_block.addresses[0].cidr"`,
+		`server.yml:14: "seo.meta_tags.Bad-Key"`,
+		`server.yml:15: "seo.meta_tags.Bad.Key"`,
+		`server.yml:16: "seo.meta_tags.Bad/Key"`,
 	} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("dynamic semantic validation warning lacks source %q: %s", want, output.String())

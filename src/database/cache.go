@@ -230,8 +230,12 @@ func (db *DB) ConfigureSQLiteCache(path string, syncInterval, maxAge time.Durati
 			"table": table, "row_key": rowKey, "local_updated_at": localUpdatedAt, "remote_updated_at": remoteUpdatedAt,
 		}, false)
 	}
-	cacheConnection.mirrorRecoveredAudit = func(_ context.Context, conflicts int64) error {
-		return appendMirrorAuditEvent("db.recovered", "database", "remote", map[string]any{"conflicts": conflicts}, true)
+	cacheConnection.mirrorRecoveredAudit = func(auditCtx context.Context, conflicts int64) error {
+		details, err := mirrorRecoveryAuditDetails(auditCtx, cacheWriteDB, conflicts)
+		if err != nil {
+			return err
+		}
+		return appendMirrorAuditEvent("db.recovered", "database", "remote", details, true)
 	}
 	cacheConnection.mirrorDegradedAudit = func(_ context.Context) error {
 		return appendMirrorAuditEvent("db.degraded", "database", "remote", map[string]any{"mode": "sqlite_mirror"}, false)
@@ -327,6 +331,23 @@ func appendMirrorAuditEvent(event, targetType, targetID string, details map[stri
 		return nil
 	}
 	return err
+}
+
+func mirrorRecoveryAuditDetails(ctx context.Context, mirror *sql.DB, conflicts int64) (map[string]any, error) {
+	var replayed int64
+	var degradedSince string
+	if err := mirror.QueryRowContext(ctx, `SELECT replayed_count,degraded_since FROM mirror_control WHERE id=1`).Scan(&replayed, &degradedSince); err != nil {
+		return nil, fmt.Errorf("read mirror recovery audit details: %w", err)
+	}
+	duration := time.Duration(0)
+	if since, err := time.Parse(time.RFC3339Nano, degradedSince); err == nil && !since.IsZero() {
+		duration = time.Since(since)
+	}
+	return map[string]any{
+		"duration":  duration.Round(time.Second).String(),
+		"replayed":  replayed,
+		"conflicts": conflicts,
+	}, nil
 }
 
 func (db *instrumentedSQLDB) runCacheSync() {

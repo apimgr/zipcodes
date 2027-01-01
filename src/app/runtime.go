@@ -2250,7 +2250,7 @@ func runRuntime(ctx context.Context, runConfig RunConfig) (runErr error) {
 	defer reloadManager.Stop()
 	if runConfig.SchedulerTask != "" {
 		taskErr := geoipScheduler.RunNow(runConfig.SchedulerTask)
-		auditErr := db.RecordAuditEventFromSource("scheduler", "scheduler.task_manual_run", "cli", "", "task", runConfig.SchedulerTask, map[string]any{"source": "cli"}, taskErr == nil)
+		auditErr := db.RecordAuditEventFromSource("scheduler", "scheduler.task_run", "cli", "", "task", runConfig.SchedulerTask, map[string]any{"source": "cli"}, taskErr == nil)
 		if auditErr != nil {
 			return errors.Join(taskErr, fmt.Errorf("record manual scheduler run audit event: %w", auditErr))
 		}

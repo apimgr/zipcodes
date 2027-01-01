@@ -495,6 +495,42 @@ func TestLoadCLIConfigRemovesUnknownKeysWithBackup(t *testing.T) {
 	}
 }
 
+func TestLoadCLIConfigDropsLegacyServerPrimaryWithoutMigration(t *testing.T) {
+	configRoot := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configRoot)
+	configDir := filepath.Join(configRoot, internalOrg, projectName)
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(configDir, "cli.yml")
+	original := []byte("server:\n  primary: https://old.example\n")
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, _, err := loadConfigFor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.URL != "" {
+		t.Fatalf("legacy server.primary was migrated to server.url: %q", cfg.Server.URL)
+	}
+	cleaned, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(cleaned), "primary:") {
+		t.Fatalf("legacy server.primary remains in cleaned config:\n%s", cleaned)
+	}
+	backup, err := os.ReadFile(path + ".bak")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(backup, original) {
+		t.Fatalf("legacy config backup = %q, want original %q", backup, original)
+	}
+}
+
 func TestCLIConfigUsesCanonicalLogKeys(t *testing.T) {
 	configRoot := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", configRoot)
@@ -885,7 +921,7 @@ func TestResolveServerAddressCandidatesSkipsIncompatibleFallback(t *testing.T) {
 	}))
 	defer correct.Close()
 	selected, discovery, tried, err := resolveServerAddressCandidates(&http.Client{}, []serverAddressCandidate{
-		{URL: wrong.URL, Source: "cli.yml server.primary"},
+		{URL: wrong.URL, Source: "cli.yml server.url"},
 		{URL: correct.URL, Source: "OfficialSite"},
 	})
 	if err != nil || selected == nil || selected.URL != correct.URL || discovery.Data.API.CurrentVersion != "v2" {
@@ -929,7 +965,7 @@ func TestServerSetupRejectsWrongProjectBeforeSaving(t *testing.T) {
 func TestRunUsesDomainCandidateWithoutPersistingIt(t *testing.T) {
 	configRoot := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", configRoot)
-	t.Setenv("ZIPCODES_SERVER_PRIMARY", "")
+	t.Setenv("ZIPCODES_SERVER_URL", "")
 	t.Setenv("ZIPCODES_TOKEN", "")
 	t.Setenv("DOMAIN", "")
 	t.Setenv("PORT", "")
@@ -957,8 +993,44 @@ func TestRunUsesDomainCandidateWithoutPersistingIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Server.Primary != "" {
-		t.Fatalf("DOMAIN candidate was persisted as server.primary: %q", cfg.Server.Primary)
+	if cfg.Server.URL != "" {
+		t.Fatalf("DOMAIN candidate was persisted as server.url: %q", cfg.Server.URL)
+	}
+}
+
+func TestRunUsesServerURLEnvironmentWithoutPersistingIt(t *testing.T) {
+	configRoot := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configRoot)
+	t.Setenv("ZIPCODES_SERVER_URL", "")
+	t.Setenv("ZIPCODES_TOKEN", "")
+	t.Setenv("DOMAIN", "")
+	t.Setenv("PORT", "")
+	previousSite := OfficialSite
+	OfficialSite = ""
+	t.Cleanup(func() { OfficialSite = previousSite })
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/autodiscover":
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"name":"zipcodes","api":{"current_version":"v1"}}}`)
+		case "/api/v1/zipcodes/90210":
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"zip":"90210","city":"Beverly Hills","state":"CA","county":"Los Angeles","area_codes":[]}}`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+	t.Setenv("ZIPCODES_SERVER_URL", api.URL)
+	var stdout, stderr strings.Builder
+	if err := run([]string{"lookup", "90210"}, &stdout, &stderr); err != nil {
+		t.Fatalf("server URL environment lookup failed: %v; stderr=%s", err, stderr.String())
+	}
+	cfg, _, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.URL != "" {
+		t.Fatalf("server URL environment candidate was persisted as server.url: %q", cfg.Server.URL)
 	}
 }
 
@@ -1044,7 +1116,7 @@ func TestRunDoesNotSaveOwnerTokenWhenTOKENEnvironmentIsUsed(t *testing.T) {
 	}))
 	defer api.Close()
 	t.Setenv("DOMAIN", "")
-	t.Setenv("ZIPCODES_SERVER_PRIMARY", "")
+	t.Setenv("ZIPCODES_SERVER_URL", "")
 	t.Setenv("TOKEN", supplied)
 	var stdout, stderr strings.Builder
 	args := []string{"--server", api.URL, "api", "post", "/api/v1/server/preferences/tokens/primary", `{}`}
@@ -1272,8 +1344,8 @@ func TestRunAutomaticallySelectsTUIAndRunsSetup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Server.Primary != api.URL {
-		t.Fatalf("setup server was not saved: %q", cfg.Server.Primary)
+	if cfg.Server.URL != api.URL {
+		t.Fatalf("setup server was not saved: %q", cfg.Server.URL)
 	}
 }
 
@@ -1639,7 +1711,7 @@ func TestWriteLookupFormats(t *testing.T) {
 
 func TestResolveConfigPath(t *testing.T) {
 	configDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(configDir, "dev.yaml"), []byte("server:\n  primary: https://example.test\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(configDir, "dev.yaml"), []byte("server:\n  url: https://example.test\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, test := range []struct {
@@ -1749,7 +1821,7 @@ func TestSaveSetupConnectionCanSetNamedProfileAsDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defaultConfig.Server.Primary = "https://old.example"
+	defaultConfig.Server.URL = "https://old.example"
 	defaultConfig.Auth.Token = "old-token"
 	if err := saveConfig(defaultConfig, defaultPath); err != nil {
 		t.Fatal(err)
@@ -1770,8 +1842,8 @@ func TestSaveSetupConnectionCanSetNamedProfileAsDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, cfg := range map[string]*cliConfig{"default": defaultConfig, "profile": profileConfig} {
-		if cfg.Server.Primary != "https://new.example" || cfg.Auth.Token != "new-token" {
-			t.Errorf("%s connection = %q/%q", name, cfg.Server.Primary, cfg.Auth.Token)
+		if cfg.Server.URL != "https://new.example" || cfg.Auth.Token != "new-token" {
+			t.Errorf("%s connection = %q/%q", name, cfg.Server.URL, cfg.Auth.Token)
 		}
 	}
 }

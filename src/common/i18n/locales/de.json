@@ -172,8 +172,8 @@
       "invalid_pager": "output.pager muss auto, always oder never sein.",
       "invalid_server_settings": "Ungültige Server-Anfrageeinstellungen",
       "invalid_zip": "ZIPCODE muss eine fünfstellige US-Postleitzahl sein.",
-      "server_required": "Eine Server-URL ist erforderlich; setzen Sie --server, ZIPCODES_SERVER_PRIMARY, DOMAIN oder server.primary.",
-      "headless_setup_required": "Es ist kein kompatibler Server konfiguriert. Starten Sie das CLI interaktiv oder setzen Sie server.primary in cli.yml.",
+      "server_required": "Eine Server-URL ist erforderlich; setzen Sie --server, ZIPCODES_SERVER_URL, DOMAIN oder server.url.",
+      "headless_setup_required": "Es ist kein kompatibler Server konfiguriert. Starten Sie das CLI interaktiv oder setzen Sie server.url in cli.yml.",
       "interactive_required": "Ohne Befehl oder Suchbegriff ist ein interaktives Terminal erforderlich.",
       "run_help": "Führen Sie '{binary} --help' für die Hilfe aus.",
       "zip_command_required": "Ein ZIPCODE-Befehl ist erforderlich.",
@@ -221,7 +221,7 @@
       "lookup_handler_unavailable": "Die ZIP-Code-Suchfunktion des Clients ist nicht verfügbar.",
       "server_source_invalid": "Die URL aus {source} muss eine absolute HTTP- oder HTTPS-URL sein.",
       "server_source_failed": "Der Server aus {source} hat sich nicht als dieses Projekt ausgewiesen.",
-      "server_candidates_failed": "Keine dieser URLs hat sich als dieses Projekt ausgewiesen: {urls}. Setzen Sie --server, ZIPCODES_SERVER_PRIMARY, DOMAIN oder server.primary.",
+      "server_candidates_failed": "Keine dieser URLs hat sich als dieses Projekt ausgewiesen: {urls}. Setzen Sie --server, ZIPCODES_SERVER_URL, DOMAIN oder server.url.",
       "setup_server_not_compatible": "Der ausgewählte Server hat sich nicht als dieses Projekt ausgewiesen.",
       "owner_token_saved": "Ihr Eigentümer-Token wurde unter {path} gespeichert."
     },
@@ -1543,7 +1543,7 @@
       "paragraph": {
         "1": "Rufen Sie einen ZIP-Code mit GET /api/v1/zipcodes/{code} ab; suchen Sie über das Formular nach ZIP, Stadt oder Bundesstaat.",
         "2": "Verwenden Sie GET /api/v1/zipcodes/nearby?zip=90210&radius=10 für eine Umkreissuche oder geben Sie lat- und lng-Koordinaten an.",
-        "3": "Die CLI benötigt eine --server-URL, sofern der Server nicht in ZIPCODES_SERVER_PRIMARY oder cli.yml konfiguriert ist.",
+        "3": "Die CLI benötigt eine --server-URL, sofern der Server nicht in ZIPCODES_SERVER_URL oder cli.yml konfiguriert ist.",
         "4": "Suchen Sie nach Stadt oder Bundesstaat mit GET /api/v1/zipcodes/city/{city} und GET /api/v1/zipcodes/state/{state}.",
         "5": "Laden Sie den Datensatz mit GET /api/v1/zipcodes.json herunter. GET /api/v1/zipcodes/stats liefert Zählungen, GET /api/v1/zipcodes/random einen zufälligen Eintrag.",
         "6": "Beispiel: curl -H Accept: application/json {url}.",

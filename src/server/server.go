@@ -410,7 +410,7 @@ func (s *Server) ApplyConfig(next *config.ServerConfig) {
 	s.configMu.Unlock()
 	if previous != nil {
 		auditIPPolicyChanges(s.db, previous.Server.Security, next.Server.Security)
-		for _, entry := range addedPermanentIPBlocks(previous.Server.Security.BlockedIPs, next.Server.Security.BlockedIPs) {
+		for _, entry := range addedPermanentIPBlocks(previous.Server.Security.IPBlock.Addresses, next.Server.Security.IPBlock.Addresses) {
 			s.notifyIPBlock(entry.CIDR, entry.Description)
 		}
 	}

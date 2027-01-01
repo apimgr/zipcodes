@@ -2042,7 +2042,7 @@ func (db *DB) RecordScheduledTaskRunContext(parent context.Context, name string,
 			return err
 		}
 		if runErr != nil {
-			return stageAuditOutbox(ctx, tx, scheduledTaskAuditEvent(name, status, duration, runErr))
+			return stageAuditOutbox(ctx, tx, scheduledTaskFailureAuditEvent(name, duration, runErr))
 		}
 		return nil
 	}); err != nil {
@@ -2125,24 +2125,23 @@ func (db *DB) CompleteScheduledTaskRun(name, owner string, started, finished tim
 		if err != nil {
 			return err
 		}
-		return stageAuditOutbox(ctx, tx, scheduledTaskAuditEvent(name, status, finished.Sub(started).Milliseconds(), runErr))
+		if runErr != nil {
+			return stageAuditOutbox(ctx, tx, scheduledTaskFailureAuditEvent(name, finished.Sub(started).Milliseconds(), runErr))
+		}
+		return nil
 	}); err != nil {
 		return err
 	}
-	if !completed {
+	if !completed || runErr == nil {
 		return nil
 	}
 	return db.FlushAuditOutbox(ctx)
 }
 
-func scheduledTaskAuditEvent(name, status string, durationMS int64, runErr error) logging.AuditEvent {
-	action := "scheduler.task_succeeded"
-	if runErr != nil {
-		action = "scheduler.task_failed"
-	}
+func scheduledTaskFailureAuditEvent(name string, durationMS int64, runErr error) logging.AuditEvent {
 	return logging.AuditEvent{
-		Event: action, Category: "scheduler", ActorType: "system", TargetType: "task", TargetID: name,
-		Details: map[string]any{"status": status, "duration_ms": durationMS}, Success: runErr == nil,
+		Event: "scheduler.task_failed", Category: "scheduler", ActorType: "system", TargetType: "task", TargetID: name,
+		Details: map[string]any{"status": "failed", "duration_ms": durationMS}, Success: false,
 	}
 }
 

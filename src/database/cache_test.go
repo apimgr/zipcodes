@@ -12,6 +12,33 @@ import (
 	"time"
 )
 
+func TestMirrorRecoveryAuditDetailsIncludeRequiredFields(t *testing.T) {
+	mirror, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mirror.Close() })
+	degradedSince := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
+	if _, err := mirror.Exec(`CREATE TABLE mirror_control (id INTEGER PRIMARY KEY, replayed_count INTEGER NOT NULL, degraded_since TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mirror.Exec(`INSERT INTO mirror_control(id,replayed_count,degraded_since) VALUES(1,3,?)`, degradedSince); err != nil {
+		t.Fatal(err)
+	}
+
+	details, err := mirrorRecoveryAuditDetails(context.Background(), mirror, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if details["replayed"] != int64(3) || details["conflicts"] != int64(2) {
+		t.Fatalf("mirror recovery audit counts = %#v, want replayed=3 and conflicts=2", details)
+	}
+	duration, ok := details["duration"].(string)
+	if !ok || duration == "" || duration == "0s" {
+		t.Fatalf("mirror recovery audit duration = %#v, want a non-zero duration string", details["duration"])
+	}
+}
+
 func TestCacheTableSelectQueryNamesColumnsExplicitly(t *testing.T) {
 	schema := cacheTableSchema{
 		columns:    []string{"id", `odd"name`, "updated_at"},
@@ -731,8 +758,8 @@ func TestRemoteSQLiteCacheReconcilesAndSupportsOfflineReads(t *testing.T) {
 	if recoveredConflictCount <= 0 {
 		t.Fatalf("recovery conflict count=%d, want conflicts from journal replay", recoveredConflictCount)
 	}
-	if recoveredNotification.Since.IsZero() || recoveredNotification.Replayed <= 0 || recoveredNotification.Conflicts != recoveredConflictCount || recoveredNotification.Duration < 0 {
-		t.Fatalf("recovery notification details=%+v, want outage time, replay count, conflict count, and duration", recoveredNotification)
+	if recoveredNotification.Since.IsZero() || recoveredNotification.Replayed != 2 || recoveredNotification.Conflicts != recoveredConflictCount || recoveredNotification.Duration < 0 {
+		t.Fatalf("recovery notification details=%+v, want outage time, two applied writes, conflict count, and duration", recoveredNotification)
 	}
 	if err := remoteDB.conn.cacheDB.QueryRow(`SELECT city FROM zipcodes WHERE zip_code=22222`).Scan(&cachedCity); err != nil || cachedCity != "Remote Only" {
 		t.Fatalf("full reconciliation did not pull remote-only row: city=%q error=%v", cachedCity, err)

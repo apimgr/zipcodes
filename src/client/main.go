@@ -51,7 +51,7 @@ type cliConfig struct {
 		SpecVersion string `yaml:"spec_version"`
 	} `yaml:"app"`
 	Server struct {
-		Primary    string `yaml:"primary"`
+		URL        string `yaml:"url"`
 		APIVersion string `yaml:"api_version"`
 		Timeout    string `yaml:"timeout"`
 		Retry      int    `yaml:"retry"`
@@ -473,8 +473,8 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 			return err
 		}
 	}
-	if value := strings.TrimSpace(os.Getenv("ZIPCODES_SERVER_PRIMARY")); value != "" {
-		if err := addCandidate(value, "ZIPCODES_SERVER_PRIMARY", true, false); err != nil {
+	if value := strings.TrimSpace(os.Getenv("ZIPCODES_SERVER_URL")); value != "" {
+		if err := addCandidate(value, "ZIPCODES_SERVER_URL", true, false); err != nil {
 			return err
 		}
 	}
@@ -487,7 +487,7 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 			return err
 		}
 	}
-	if err := addCandidate(cfg.Server.Primary, "cli.yml server.primary", false, false); err != nil {
+	if err := addCandidate(cfg.Server.URL, "cli.yml server.url", false, false); err != nil {
 		return err
 	}
 	if err := addCandidate(OfficialSite, "OfficialSite", false, false); err != nil {
@@ -543,8 +543,8 @@ func runWithDisplayEnvInput(args []string, input io.Reader, stdout, stderr io.Wr
 			return withCLIExitCode(69, errors.New(i18n.T(language, "client.messages.setup_server_not_compatible", nil)))
 		}
 	}
-	if serverFlagSelected && (strings.TrimSpace(cfg.Server.Primary) == "" || !isValidServerURL(strings.TrimSpace(cfg.Server.Primary))) {
-		cfg.Server.Primary = server
+	if serverFlagSelected && (strings.TrimSpace(cfg.Server.URL) == "" || !isValidServerURL(strings.TrimSpace(cfg.Server.URL))) {
+		cfg.Server.URL = server
 		if err := saveConfig(cfg, configPath); err != nil {
 			return withCLIExitCode(74, localizedClientFailure(language, "config_save_failed", err))
 		}
@@ -1371,7 +1371,7 @@ func runServerSetupWizard(input io.Reader, output io.Writer, cfg *cliConfig, con
 	if err != nil {
 		return "", err
 	}
-	cfg.Server.Primary = server
+	cfg.Server.URL = server
 	cfg.Auth.Token = token
 	if save {
 		if err := saveSetupConnection(cfg, configPath, server, token, setAsDefault); err != nil {
@@ -1486,7 +1486,7 @@ func runServerSetupWizardGUI(cfg *cliConfig, configPath, language string) (strin
 	options := clientgui.Options{
 		Title:        clientWindowTitle(language, "setup"),
 		Language:     language,
-		ServerURL:    strings.TrimSpace(cfg.Server.Primary),
+		ServerURL:    strings.TrimSpace(cfg.Server.URL),
 		Token:        strings.TrimSpace(cfg.Auth.Token),
 		StartOnLogin: startOnLogin,
 		SetupMode:    true,
@@ -1694,7 +1694,7 @@ func saveGUIConnection(cfg *cliConfig, configPath, language string, connection c
 		startupErr = setStartAtLogin(false)
 	}
 	if connection.SaveConfig {
-		cfg.Server.Primary = strings.TrimSpace(connection.ServerURL)
+		cfg.Server.URL = strings.TrimSpace(connection.ServerURL)
 		cfg.Auth.Token = strings.TrimSpace(connection.Token)
 		if err := saveConfig(cfg, configPath); err != nil {
 			return localizedClientFailure(language, "config_save_failed", err)
@@ -1720,7 +1720,7 @@ func saveGUIConnection(cfg *cliConfig, configPath, language string, connection c
 }
 
 func saveSetupConnection(cfg *cliConfig, configPath, server, token string, setAsDefault bool) error {
-	cfg.Server.Primary = strings.TrimSpace(server)
+	cfg.Server.URL = strings.TrimSpace(server)
 	cfg.Auth.Token = strings.TrimSpace(token)
 	if err := saveConfig(cfg, configPath); err != nil {
 		return err
@@ -1744,7 +1744,7 @@ func saveDefaultCLIConnection(server, token, currentConfigPath string) error {
 	if err != nil {
 		return err
 	}
-	defaultConfig.Server.Primary = strings.TrimSpace(server)
+	defaultConfig.Server.URL = strings.TrimSpace(server)
 	defaultConfig.Auth.Token = strings.TrimSpace(token)
 	return saveConfig(defaultConfig, resolvedPath)
 }

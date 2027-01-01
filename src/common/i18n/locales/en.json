@@ -172,8 +172,8 @@
       "invalid_pager": "output.pager must be auto, always, or never.",
       "invalid_server_settings": "Invalid server request settings",
       "invalid_zip": "ZIPCODE must be a five-digit US ZIP code.",
-      "server_required": "A server URL is required; set --server, ZIPCODES_SERVER_PRIMARY, DOMAIN, or server.primary.",
-      "headless_setup_required": "No compatible server is configured. Run the CLI in an interactive terminal to set one up, or configure server.primary in cli.yml.",
+      "server_required": "A server URL is required; set --server, ZIPCODES_SERVER_URL, DOMAIN, or server.url.",
+      "headless_setup_required": "No compatible server is configured. Run the CLI in an interactive terminal to set one up, or configure server.url in cli.yml.",
       "interactive_required": "An interactive terminal is required when no command or search query is provided.",
       "run_help": "Run '{binary} --help' for usage.",
       "zip_command_required": "A ZIPCODE command is required.",
@@ -221,7 +221,7 @@
       "lookup_handler_unavailable": "The client ZIP lookup handler is unavailable.",
       "server_source_invalid": "The URL from {source} must be an absolute HTTP or HTTPS URL.",
       "server_source_failed": "The server from {source} did not identify itself as this project.",
-      "server_candidates_failed": "None of these URLs identified this project: {urls}. Configure --server, ZIPCODES_SERVER_PRIMARY, DOMAIN, or server.primary.",
+      "server_candidates_failed": "None of these URLs identified this project: {urls}. Configure --server, ZIPCODES_SERVER_URL, DOMAIN, or server.url.",
       "setup_server_not_compatible": "The selected server did not identify itself as this project.",
       "owner_token_saved": "Saved your owner token to {path}."
     },
@@ -1543,7 +1543,7 @@
       "paragraph": {
         "1": "Look up a ZIP code with GET /api/v1/zipcodes/{code}; search by ZIP, city, or state using the search form.",
         "2": "Use GET /api/v1/zipcodes/nearby?zip=90210&radius=10 for a bounded radius search, or provide lat and lng coordinates.",
-        "3": "The CLI requires --server URL unless its server is configured in ZIPCODES_SERVER_PRIMARY or cli.yml.",
+        "3": "The CLI requires --server URL unless its server is configured in ZIPCODES_SERVER_URL or cli.yml.",
         "4": "Search by city or state with GET /api/v1/zipcodes/city/{city} and GET /api/v1/zipcodes/state/{state}.",
         "5": "Download the dataset with GET /api/v1/zipcodes.json. Use GET /api/v1/zipcodes/stats for counts and GET /api/v1/zipcodes/random for a random record.",
         "6": "Example: curl -H Accept: application/json {url}.",

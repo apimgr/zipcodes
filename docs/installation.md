@@ -45,4 +45,4 @@ The installer reads `${PROJECT_TMP_DIR}/go/bin/zipcodes`, or the path in `ZIPCOD
 
 ## CLI
 
-The companion `zipcodes-cli` binary requires `--server URL`, `ZIPCODES_SERVER_PRIMARY`, or `server.primary` in its per-user `cli.yml`. No hosted service URL is defined by this repository; see the [CLI reference](cli.md).
+The companion `zipcodes-cli` binary requires `--server URL`, `ZIPCODES_SERVER_URL`, or `server.url` in its per-user `cli.yml`. No hosted service URL is defined by this repository; see the [CLI reference](cli.md).

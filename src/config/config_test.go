@@ -1001,13 +1001,13 @@ func TestIPBlockAndAllowlistValidation(t *testing.T) {
 		{CIDR: "10.0.0.0/7", Description: "too broad"},
 		{CIDR: "not-an-ip", Description: "invalid"},
 	}
-	cfg.Server.Security.BlockedIPs = []AllowlistEntry{{CIDR: "203.0.113.9"}, {CIDR: "0.0.0.0/0", Description: "maintenance"}}
+	cfg.Server.Security.IPBlock.Addresses = []AllowlistEntry{{CIDR: "203.0.113.9"}, {CIDR: "0.0.0.0/0", Description: "maintenance"}}
 	validateConfig(cfg)
 	if len(cfg.Server.Security.Allowlist) != 1 || cfg.Server.Security.Allowlist[0].CIDR != "10.1.2.3/32" || cfg.Server.Security.Allowlist[0].Description != "(no description)" {
 		t.Fatalf("validated allowlist = %#v", cfg.Server.Security.Allowlist)
 	}
-	if len(cfg.Server.Security.BlockedIPs) != 2 || cfg.Server.Security.BlockedIPs[0].CIDR != "203.0.113.9/32" || cfg.Server.Security.BlockedIPs[0].Description != "(no description)" || cfg.Server.Security.BlockedIPs[1].CIDR != "0.0.0.0/0" {
-		t.Fatalf("validated permanent blocks = %#v", cfg.Server.Security.BlockedIPs)
+	if len(cfg.Server.Security.IPBlock.Addresses) != 2 || cfg.Server.Security.IPBlock.Addresses[0].CIDR != "203.0.113.9/32" || cfg.Server.Security.IPBlock.Addresses[0].Description != "(no description)" || cfg.Server.Security.IPBlock.Addresses[1].CIDR != "0.0.0.0/0" {
+		t.Fatalf("validated permanent blocks = %#v", cfg.Server.Security.IPBlock.Addresses)
 	}
 }
 

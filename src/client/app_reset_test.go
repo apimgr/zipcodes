@@ -67,7 +67,7 @@ func TestClientFirstRunRecordsVersionWithoutResettingHandWrittenConfig(t *testin
 	if err := os.MkdirAll(filepath.Dir(markerPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	data := []byte("server:\n  primary: https://example.test\n")
+	data := []byte("server:\n  url: https://example.test\n")
 	if err := os.WriteFile(markerPath, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestClientFirstRunRecordsVersionWithoutResettingHandWrittenConfig(t *testin
 	if err := yaml.Unmarshal(contents, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Server.Primary != "https://example.test" || cfg.App.SpecVersion != specversion.RecordedVersion(time.Now()) {
+	if cfg.Server.URL != "https://example.test" || cfg.App.SpecVersion != specversion.RecordedVersion(time.Now()) {
 		t.Fatalf("first-run config = %#v", cfg)
 	}
 }
